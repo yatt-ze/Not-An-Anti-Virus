@@ -1367,7 +1367,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                         }
                     }
                     "name" if parent_elem == Some("file") => {
-                        name_b64 = ns.attr(attrs, "enctype").as_deref() == Some("base64");
+                        name_b64 = ns.has_attr(attrs, "enctype", "base64");
                     }
                     // libxar locates an entry by its last direct `<data>` alone.
                     "data" if parent_elem == Some("file") => {
@@ -1650,6 +1650,15 @@ impl Prefixes {
         } else {
             name
         }
+    }
+
+    /// Whether any attribute whose name resolves to `want` decodes to
+    /// `value`, as libxar tests `enctype` (an `xmlns:enctype` counts too).
+    fn has_attr(&self, attrs: &[u8], want: &str, value: &str) -> bool {
+        xml::attrs(attrs).any(|(n, v)| {
+            std::str::from_utf8(n).is_ok_and(|n| self.local(n) == want)
+                && xml::decode_entities(v) == value
+        })
     }
 
     /// The decoded value of the attribute whose name resolves to `want`.
@@ -2148,6 +2157,28 @@ mod tests {
         );
         let sig = a.signature.expect("signature");
         assert_eq!((sig.offset, sig.size), (Some(20), Some(20)));
+    }
+
+    /// A `<name>` is base64 if any attribute whose local name is `enctype`
+    /// decodes to exactly `base64`, wherever it sits among the attributes
+    /// (§6.2).
+    #[test]
+    fn any_base64_enctype() {
+        let data = "<data><offset>200</offset><length>300</length></data>";
+        for (attrs, want) in [
+            (r#" p:enctype="x" enctype="base64""#, "Scripts"),
+            (r#" enctype="base64" p:enctype="x""#, "Scripts"),
+            (r#" enctype="x" p:enctype="base64""#, "Scripts"),
+            (r#" xmlns:enctype="base64""#, "Scripts"),
+            (r#" enctype="base&#54;4""#, "Scripts"),
+            (r#" enctype="Base64""#, "U2NyaXB0cw=="),
+            (r#" q:enctype="base64""#, "U2NyaXB0cw=="),
+        ] {
+            let a = toc_archive(&format!(
+                r#"<file id="1" xmlns:p="urn:p"><name{attrs}>U2NyaXB0cw==</name>{data}</file>"#
+            ));
+            assert_eq!(a.files[0].name, want, "{attrs}");
+        }
     }
 
     /// A zlib stream holding `toc` as one stored block.
