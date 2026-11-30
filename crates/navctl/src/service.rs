@@ -11,6 +11,14 @@ use nav_service::{
 };
 
 use crate::exit;
+use crate::lifecycle::{san, shell_word, Failure};
+use crate::ui::Ui;
+
+/// `sudo <this navctl> service <sub>`, by full path: sudo's PATH may lack it.
+fn sudo_cmd(sub: &str) -> String {
+    let exe = std::env::current_exe().map_or_else(|_| "navctl".into(), |p| p.display().to_string());
+    format!("sudo {} service {sub}", shell_word(&exe))
+}
 
 /// True when running with effective uid 0.
 pub(crate) fn is_root() -> bool {
@@ -23,21 +31,31 @@ pub fn run_install() -> ExitCode {
     let navd_src = match navd_beside_current_exe() {
         Ok(p) => p,
         Err(e) => {
-            nav_core::safe_eprintln!("navctl: {e:#}");
+            Ui::detect().error(&Failure::new(
+                format!("cannot locate navctl: {}", san(&format!("{e:#}"))),
+                "Nothing was changed. Rerun it by its full path.",
+            ));
             return exit::code(exit::OPERATIONAL_ERROR);
         }
     };
     if !navd_src.is_file() {
-        nav_core::safe_eprintln!(
-            "navctl: no navd found at {}: this install has only the standalone navctl CLI, \
-             so there is no navd service to install.",
-            navd_src.display()
-        );
+        let dir = navd_src.parent().unwrap_or(&navd_src);
+        Ui::detect().error(&Failure::new(
+            format!(
+                "no navd beside navctl in {}, so there is no service to install",
+                san(&dir.display().to_string())
+            ),
+            "This install has only the navctl CLI, and scanning needs no service.",
+        ));
         return exit::code(exit::OPERATIONAL_ERROR);
     }
     if !is_root() {
-        nav_core::safe_eprintln!(
-            "navctl: `service install` must run as root (try: sudo navctl service install)"
+        Ui::detect().error(
+            &Failure::new(
+                "`service install` must run as root",
+                "Nothing was changed. Run:",
+            )
+            .cmd(sudo_cmd("install")),
         );
         return exit::code(exit::OPERATIONAL_ERROR);
     }
@@ -57,7 +75,13 @@ pub fn run_install() -> ExitCode {
             exit::code(exit::CLEAN)
         }
         Err(e) => {
-            nav_core::safe_eprintln!("navctl: install failed: {e:#}");
+            Ui::detect().error(
+                &Failure::new(
+                    format!("install failed: {}", san(&format!("{e:#}"))),
+                    "Install is safe to rerun. Once the cause above is fixed, run:",
+                )
+                .cmd(sudo_cmd("install")),
+            );
             exit::code(exit::OPERATIONAL_ERROR)
         }
     }
@@ -65,8 +89,12 @@ pub fn run_install() -> ExitCode {
 
 pub fn run_uninstall() -> ExitCode {
     if !is_root() {
-        nav_core::safe_eprintln!(
-            "navctl: `service uninstall` must run as root (try: sudo navctl service uninstall)"
+        Ui::detect().error(
+            &Failure::new(
+                "`service uninstall` must run as root",
+                "Nothing was removed. Run:",
+            )
+            .cmd(sudo_cmd("uninstall")),
         );
         return exit::code(exit::OPERATIONAL_ERROR);
     }
@@ -95,9 +123,13 @@ pub fn run_uninstall() -> ExitCode {
         nav_core::safe_println!("navd uninstalled.");
         exit::code(exit::CLEAN)
     } else {
-        for err in &report.errors {
-            nav_core::safe_eprintln!("navctl: uninstall: {err}");
-        }
+        let mut failure = Failure::new(
+            "uninstall did not remove everything",
+            "Uninstall is safe to rerun. Once the causes above are fixed, run:",
+        )
+        .cmd(sudo_cmd("uninstall"));
+        failure.detail = report.errors.iter().map(|e| san(e)).collect();
+        Ui::detect().error(&failure);
         exit::code(exit::OPERATIONAL_ERROR)
     }
 }

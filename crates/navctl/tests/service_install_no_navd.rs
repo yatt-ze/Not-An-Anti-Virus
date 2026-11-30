@@ -22,7 +22,8 @@ fn missing_navd_refused() {
 
     assert_eq!(out.status.code(), Some(4));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("standalone navctl CLI"), "{err}");
+    assert!(err.starts_with("error: no navd beside navctl"), "{err}");
+    assert!(err.contains("only the navctl CLI"), "{err}");
     assert!(!err.contains("must run as root"), "{err}");
 }
 
@@ -47,5 +48,12 @@ fn navd_present_needs_root() {
 
     assert_eq!(out.status.code(), Some(4));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("must run as root"), "{err}");
+    assert!(
+        err.starts_with("error: `service install` must run as root"),
+        "{err}"
+    );
+    // By full path (maybe quoted): sudo's PATH may not hold navctl.
+    let name = dir.file_name().unwrap().to_string_lossy();
+    assert!(err.contains(&format!("{name}/navctl")), "{err}");
+    assert!(err.contains(" service install"), "{err}");
 }
