@@ -43,7 +43,7 @@ def build():
     c["hdrsize_absurd"]   = xar(OK_TOC, hdrsize=0xFFFF)  # TOC would start past EOF
     c["hdrsize_zero"]     = xar(OK_TOC, hdrsize=0)       # TOC overlaps the header
     c["toc_c_past_eof"]   = xar(OK_TOC, toc_c_override=1 << 40)
-    c["toc_u_absurd"]     = xar(OK_TOC, toc_u_override=1 << 40)  # declared-size bomb
+    c["toc_u_absurd"]     = xar(OK_TOC, toc_u_override=1 << 40)  # declared size libxar ignores
     c["toc_not_zlib"]     = xar(b"not a zlib stream at all", compress=False)
     c["toc_empty"]        = xar(b"", compress=False, toc_c_override=0, toc_u_override=0)
     c["version_absurd"]   = xar(OK_TOC, version=0xFFFF)

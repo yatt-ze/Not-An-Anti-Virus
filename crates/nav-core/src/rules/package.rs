@@ -295,8 +295,8 @@ impl InstallerScriptRule {
     }
 }
 
-/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its decoded
-/// bytes charged to `ctx`.
+/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
+/// work charged to `ctx`.
 fn parse_within(
     ctx: &ScanContext,
     content: &[u8],

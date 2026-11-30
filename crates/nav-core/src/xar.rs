@@ -23,6 +23,7 @@ use crate::inflate;
 use crate::source::ByteSource;
 use crate::xml::{self, Event, Next, Scanner};
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 /// `xar!`, read big-endian.
@@ -137,20 +138,27 @@ pub enum XarHalt {
     /// The TOC's byte range lies outside the data we hold (lying header, or a
     /// bounded read that stopped short).
     TocOutOfRange,
-    /// The TOC declares more than `max_toc_bytes`, inflates to more than it
-    /// declares, or exceeds inflate's work cap. Not a maliciousness finding
-    /// on its own (§6.2).
+    /// The TOC inflates to more than `max_toc_bytes` or exceeds inflate's
+    /// work cap; its declared size is ignored, as libxar ignores it. Not a
+    /// maliciousness finding on its own (§6.2).
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
-    /// The TOC inflated but is not well-formed XML we can walk, or holds a
-    /// base64 `<name>` that can't be decoded as libxar would.
+    /// The TOC inflated but is not well-formed XML we can walk, holds a
+    /// base64 `<name>` that can't be decoded as libxar would, or has more
+    /// namespace declarations in scope at once than NAV tracks.
     TocMalformed,
     /// Hit `max_entries`.
     EntryLimit,
     /// Hit `max_depth` — §6.2's bounded recursion for nested containers.
     DepthLimit,
+    /// The entries' full paths would total more than twice `max_toc_bytes`.
+    PathLimit,
 }
+
+/// Bytes of resolved [`XarFile::path`]s allowed per byte of `max_toc_bytes`
+/// (§6.2).
+const PATH_BYTES_PER_TOC_BYTE: usize = 2;
 
 /// A parsed container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,8 +171,8 @@ pub struct XarArchive {
     /// Absolute offset where the heap begins.
     pub heap_start: u64,
     pub halted: Option<XarHalt>,
-    /// Bytes the TOC decompressed to, its output ceiling if the inflate
-    /// failed; 0 if no inflate was attempted.
+    /// Work the TOC's inflate did, failed or not: bytes written plus
+    /// `inflate`'s block charges (§11.12); 0 if none was attempted.
     pub toc_bytes: usize,
 }
 
@@ -274,12 +282,6 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
     };
     archive.heap_start = toc_end as u64;
 
-    // Reject an absurd declared size before doing any work for it.
-    if header.toc_len_uncompressed > limits.max_toc_bytes as u64 {
-        archive.halted = Some(XarHalt::TocTooLarge);
-        return Some(archive);
-    }
-
     let Some(toc_compressed) = data.get(header_size..toc_end) else {
         archive.halted = Some(XarHalt::TocOutOfRange);
         return Some(archive);
@@ -289,24 +291,23 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
         return Some(archive);
     }
 
-    // The declared size, already within `max_toc_bytes`, is the output ceiling.
-    let toc_budget = usize::try_from(header.toc_len_uncompressed)
-        .unwrap_or(limits.max_toc_bytes)
-        .min(limits.max_toc_bytes);
-    let toc = match inflate::zlib_decompress(toc_compressed, toc_budget) {
-        Ok(t) => t,
-        Err(e) => {
-            // A failed inflate may have done up to its budget's work.
-            archive.toc_bytes = toc_budget;
-            archive.halted = Some(match e {
-                DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
-                _ => XarHalt::TocUndecodable,
-            });
-            return Some(archive);
-        }
-    };
+    // libxar ignores the declared uncompressed size, so only the cap bounds it.
+    let mut toc = Vec::new();
+    let (_, paid, result) = inflate::zlib_decompress_metered_to(
+        toc_compressed,
+        limits.max_toc_bytes,
+        usize::MAX,
+        &mut |b| toc.extend_from_slice(b),
+    );
+    archive.toc_bytes = paid.work;
+    if let Err(e) = result {
+        archive.halted = Some(match e {
+            DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
+            _ => XarHalt::TocUndecodable,
+        });
+        return Some(archive);
+    }
 
-    archive.toc_bytes = toc.len();
     walk_toc(&toc, limits, &mut archive);
     Some(archive)
 }
@@ -1322,7 +1323,10 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 attrs,
                 self_closing,
             }) => {
-                ns.declare(attrs, elems.len() + 1);
+                if !ns.declare(attrs, elems.len() + 1) {
+                    archive.halted = Some(XarHalt::TocMalformed);
+                    break;
+                }
                 let name = ns.local(name);
                 let parent_elem = elems.last().copied();
 
@@ -1460,37 +1464,36 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     }
 
     archive.signature = sig;
-    archive.files = resolve_paths(&nodes, limits);
+    let (files, cut) = resolve_paths(&nodes, limits);
+    archive.files = files;
+    if cut && archive.halted.is_none() {
+        archive.halted = Some(XarHalt::PathLimit);
+    }
 }
 
-/// Second pass: now that every node's name is known, build full paths.
-fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> Vec<XarFile> {
-    let name_of = |i: usize| -> &str {
-        nodes
-            .get(i)
-            .and_then(|n| n.name.as_deref())
-            .unwrap_or("<unnamed>")
-    };
-
-    let mut out = Vec::with_capacity(nodes.len());
-    for (i, n) in nodes.iter().enumerate() {
-        // Walk to the root, bounded by max_depth against a malformed chain.
-        let mut parts: Vec<&str> = vec![name_of(i)];
-        let mut cur = n.parent;
-        let mut guard = 0usize;
-        while let Some(p) = cur {
-            if guard > limits.max_depth {
-                break;
-            }
-            parts.push(name_of(p));
-            cur = nodes.get(p).and_then(|x| x.parent);
-            guard += 1;
+/// Second pass: now that every node's name is known, build full paths, in
+/// TOC order until their total would pass [`PATH_BYTES_PER_TOC_BYTE`] times
+/// `max_toc_bytes`. Returns the entries and whether that cut them short.
+/// A node's parent always precedes it in `nodes`.
+fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
+    let budget = limits.max_toc_bytes.saturating_mul(PATH_BYTES_PER_TOC_BYTE);
+    let mut spent = 0usize;
+    let mut out: Vec<XarFile> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let name = n.name.as_deref().unwrap_or("<unnamed>");
+        let parent = n.parent.and_then(|p| out.get(p)).map(|p| p.path.as_str());
+        let len = parent.map_or(0, |p| p.len() + 1) + name.len();
+        spent = spent.saturating_add(len);
+        if spent > budget {
+            return (out, true);
         }
-        parts.reverse();
-
+        let path = match parent {
+            Some(p) => format!("{p}/{name}"),
+            None => name.to_string(),
+        };
         out.push(XarFile {
-            path: parts.join("/"),
-            name: name_of(i).to_string(),
+            path,
+            name: name.to_string(),
             depth: n.depth,
             kind: n.kind.clone(),
             encoding: n.encoding.clone(),
@@ -1499,7 +1502,7 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> Vec<XarFile> {
             size: n.size,
         });
     }
-    out
+    (out, false)
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar
@@ -1520,6 +1523,9 @@ fn base64_name(text: &str) -> Option<String> {
     Some(String::from_utf8_lossy(name).into_owned())
 }
 
+/// Most namespace declarations in scope at once (§6.2).
+const MAX_NS_DECLARATIONS: usize = 256;
+
 /// Namespace prefixes declared on the open elements. libxml2 strips only a
 /// prefix declared in scope, so an undeclared `<x:name>` is a different
 /// element to libxar (#181).
@@ -1533,8 +1539,9 @@ struct Prefixes {
 
 impl Prefixes {
     /// Record an element's `xmlns:p` declarations at `depth`. An empty
-    /// namespace is an error to libxml2 and declares nothing.
-    fn declare(&mut self, attrs: &[u8], depth: usize) {
+    /// namespace is an error to libxml2 and declares nothing. False, past
+    /// the last one that fits, once [`MAX_NS_DECLARATIONS`] are in scope.
+    fn declare(&mut self, attrs: &[u8], depth: usize) -> bool {
         for (name, value) in xml::attrs(attrs) {
             let Some(p) = name.strip_prefix(b"xmlns:") else {
                 continue;
@@ -1542,18 +1549,27 @@ impl Prefixes {
             if xml::decode_entities(value).is_empty() {
                 continue;
             }
+            if self.stack.len() >= MAX_NS_DECLARATIONS {
+                return false;
+            }
             let p = String::from_utf8_lossy(p).into_owned();
             *self.count.entry(p.clone()).or_default() += 1;
             self.stack.push((p, depth));
         }
+        true
     }
 
     /// Drop declarations made deeper than `depth` (their element closed).
     fn close(&mut self, depth: usize) {
         while self.stack.last().is_some_and(|(_, d)| *d > depth) {
             if let Some((p, _)) = self.stack.pop() {
-                if let Some(n) = self.count.get_mut(&p) {
-                    *n = n.saturating_sub(1);
+                if let Entry::Occupied(mut n) = self.count.entry(p) {
+                    let left = n.get().saturating_sub(1);
+                    if left == 0 {
+                        n.remove();
+                    } else {
+                        *n.get_mut() = left;
+                    }
                 }
             }
         }
@@ -1890,13 +1906,19 @@ mod tests {
     /// as a clean archive. The excluded vectors have valid TOCs and hostile
     /// *heap* pointers only — those are `read_entry`'s job, covered by
     /// `heap_pointers_outside_the_buffer_are_out_of_range` and
-    /// `a_heap_entry_bomb_is_stopped_by_the_entry_budget`.
+    /// `a_heap_entry_bomb_is_stopped_by_the_entry_budget` — or, for
+    /// `toc_u_absurd`, only a declared size libxar ignores
+    /// (`declared_toc_size_is_ignored`).
     #[test]
     fn hostile_tocs_halt_rather_than_look_clean() {
         for (name, bytes) in adversarial_vectors() {
             if matches!(
                 name,
-                "valid_minimal" | "heap_past_eof" | "heap_entry_bomb" | "offset_overflow"
+                "valid_minimal"
+                    | "heap_past_eof"
+                    | "heap_entry_bomb"
+                    | "offset_overflow"
+                    | "toc_u_absurd"
             ) {
                 continue;
             }
@@ -1911,12 +1933,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn declared_toc_size_bomb_is_refused_without_inflating() {
-        let a = parse(adversarial!("toc_u_absurd"), &XarLimits::default()).expect("xar");
-        assert_eq!(a.halted, Some(XarHalt::TocTooLarge));
-    }
-
     /// A zlib stream holding `toc` as one stored block.
     fn stored_zlib(toc: &[u8]) -> Vec<u8> {
         let len = toc.len() as u16;
@@ -1928,41 +1944,79 @@ mod tests {
         z
     }
 
+    /// The header's declared uncompressed TOC size neither caps nor halts
+    /// the inflate, as libxar ignores it (§6.2).
     #[test]
-    fn toc_declared_length_is_the_inflate_ceiling() {
-        let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+    fn declared_toc_size_is_ignored() {
+        let toc = b"<?xml version=\"1.0\"?><xar><toc><file><name>x</name></file></toc></xar>";
         let z = stored_zlib(toc);
         let real = toc.len() as u64;
-        let limits = XarLimits::default();
-
-        let exact = parse(&xar_from_zlib_toc(&z, real), &limits).expect("xar");
-        assert_eq!(exact.halted, None);
-        assert!(exact.is_complete());
-
-        let short = parse(&xar_from_zlib_toc(&z, real - 1), &limits).expect("xar");
-        assert_eq!(short.halted, Some(XarHalt::TocTooLarge));
-        assert!(!short.is_complete());
-
-        let larger = parse(&xar_from_zlib_toc(&z, real + 100), &limits).expect("xar");
-        assert_eq!(larger.halted, None);
-        assert!(larger.is_complete());
+        for declared in [0, 1, real - 1, real, real + 100, 1 << 40, u64::MAX] {
+            let a = parse(&xar_from_zlib_toc(&z, declared), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "declared {declared}: {:?}", a.halted);
+            assert_eq!(a.files.len(), 1);
+        }
+        let absurd = parse(adversarial!("toc_u_absurd"), &XarLimits::default()).expect("xar");
+        assert!(absurd.is_complete(), "{:?}", absurd.halted);
     }
 
+    /// `max_toc_bytes` alone caps the inflated TOC, whatever is declared
+    /// (§6.2).
     #[test]
-    fn toc_bytes_is_the_decoded_size_or_the_ceiling_on_failure() {
+    fn toc_inflate_stops_at_the_cap() {
         let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
         let z = stored_zlib(toc);
         let real = toc.len() as u64;
+        let fits = XarLimits {
+            max_toc_bytes: toc.len(),
+            ..XarLimits::default()
+        };
+        let short = XarLimits {
+            max_toc_bytes: toc.len() - 1,
+            ..XarLimits::default()
+        };
+        for declared in [0, real, u64::MAX] {
+            let toc_of = |limits| parse(&xar_from_zlib_toc(&z, declared), limits).expect("xar");
+            assert!(toc_of(&fits).is_complete());
+            assert_eq!(toc_of(&short).halted, Some(XarHalt::TocTooLarge));
+        }
+    }
+
+    /// `toc_bytes` is the inflate's work, output plus block charges, whether
+    /// it succeeds or fails (§11.12).
+    #[test]
+    fn toc_bytes_is_the_work_done() {
         let limits = XarLimits::default();
-        let larger = parse(&xar_from_zlib_toc(&z, real + 100), &limits).expect("xar");
-        assert_eq!(larger.toc_bytes, toc.len());
-        let short = parse(&xar_from_zlib_toc(&z, real - 1), &limits).expect("xar");
-        assert_eq!(short.toc_bytes, toc.len() - 1);
+        let work = |z: &[u8]| {
+            inflate::zlib_decompress_metered(z, limits.max_toc_bytes, usize::MAX)
+                .1
+                .work
+        };
+        let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+        let z = stored_zlib(toc);
+        let ok = parse(&xar_from_zlib_toc(&z, 5000), &limits).expect("xar");
+        assert!(ok.is_complete());
+        assert_eq!(ok.toc_bytes, work(&z));
+        assert!(ok.toc_bytes >= toc.len());
+
+        // Blocks that decode to nothing are paid for too.
+        let mut padding = vec![0x78, 0x9c];
+        padding.extend_from_slice(&inflate::empty_dynamic_blocks(100));
+        padding.extend_from_slice(&1u32.to_be_bytes());
+        let empty = parse(&xar_from_zlib_toc(&padding, 0), &limits).expect("xar");
+        assert_eq!(empty.halted, Some(XarHalt::TocMalformed));
+        assert_eq!(empty.toc_bytes, work(&padding));
+        assert!(empty.toc_bytes >= 100 * inflate::DYNAMIC_BLOCK_WORK);
+
+        let mut cut = z.clone();
+        cut.truncate(z.len() - 10); // mid stored block
         let mut bad = z.clone();
         bad[2] = 0x07; // reserved block type
-        let failed = parse(&xar_from_zlib_toc(&bad, 5000), &limits).expect("xar");
-        assert_eq!(failed.halted, Some(XarHalt::TocUndecodable));
-        assert_eq!(failed.toc_bytes, 5000);
+        for broken in [cut, bad] {
+            let a = parse(&xar_from_zlib_toc(&broken, 5000), &limits).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocUndecodable));
+            assert_eq!(a.toc_bytes, work(&broken));
+        }
     }
 
     #[test]
@@ -3539,5 +3593,65 @@ mod tests {
         assert!(!budget.last_cut_by_share());
         assert!(!budget.last_input_over_share());
         assert_eq!(src.read.get(), MAX_RANGE_READ as u64);
+    }
+
+    /// Paths that would total more than twice `max_toc_bytes` halt the walk
+    /// as `PathLimit`, keeping the entries resolved before it (§6.2).
+    #[test]
+    fn path_bytes_are_bounded() {
+        let name = "a".repeat(4096);
+        let leaves = "<file><name>x</name></file>".repeat(1500);
+        let toc = format!(
+            "<file><name>{name}</name><file><name>{name}</name><file><name>{name}</name>{leaves}</file></file></file>"
+        );
+        let limits = XarLimits {
+            max_toc_bytes: 64 * 1024,
+            ..XarLimits::default()
+        };
+        let a = parse(&toc_xar_bytes(&toc), &limits).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::PathLimit));
+        let paths: usize = a.files.iter().map(|f| f.path.len()).sum();
+        assert!(paths <= 2 * limits.max_toc_bytes, "{paths}");
+        assert!(a.files.len() > 3, "{}", a.files.len());
+        assert_eq!(a.files[3].path, format!("{name}/{name}/{name}/x"));
+        // The same tree with short names is read in full.
+        let short = toc.replace(&name, "d");
+        assert!(parse(&toc_xar_bytes(&short), &limits)
+            .expect("xar")
+            .is_complete());
+    }
+
+    fn declaring(n: usize) -> String {
+        (0..n).map(|i| format!(r#" xmlns:p{i}="u""#)).collect()
+    }
+
+    /// More than [`MAX_NS_DECLARATIONS`] in scope halt the walk as
+    /// `TocMalformed`; declarations that went out of scope free their room
+    /// (§6.2).
+    #[test]
+    fn namespace_scope_is_bounded() {
+        let fits = toc_archive(&format!(
+            "<a{}><file><name>x</name></file></a>",
+            declaring(MAX_NS_DECLARATIONS)
+        ));
+        assert!(fits.is_complete(), "{:?}", fits.halted);
+        let over = toc_archive(&format!("<a{}/>", declaring(MAX_NS_DECLARATIONS + 1)));
+        assert_eq!(over.halted, Some(XarHalt::TocMalformed));
+        // Declarations that go out of scope free their room.
+        let siblings = format!("<a{}/>", declaring(MAX_NS_DECLARATIONS)).repeat(4);
+        assert!(toc_archive(&siblings).is_complete());
+    }
+
+    /// A prefix whose last declaration closed is forgotten, not kept at 0.
+    #[test]
+    fn closed_prefixes_are_dropped() {
+        let mut ns = Prefixes::default();
+        assert!(ns.declare(br#" xmlns:a="u" xmlns:b="u""#, 1));
+        assert!(ns.declare(br#" xmlns:a="v""#, 2));
+        ns.close(1);
+        assert_eq!(ns.count.get("a"), Some(&1));
+        ns.close(0);
+        assert!(ns.count.is_empty() && ns.stack.is_empty());
+        assert_eq!(ns.local("a:file"), "a:file");
     }
 }

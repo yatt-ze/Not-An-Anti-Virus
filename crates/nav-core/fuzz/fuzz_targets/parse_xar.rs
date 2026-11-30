@@ -4,7 +4,7 @@
 //! heap entries).
 //!
 //! Beyond no-panic/no-OOB/terminates, asserts: the §6.2 ceilings hold on what
-//! comes back (entry count, depth); `ReadBudget::read_entry_partial`
+//! comes back (entry count, depth, path bytes); `ReadBudget::read_entry_partial`
 //! respects the entry cap and a nested read's outer step its allowance; both
 //! and `read_entry_nested` never charge more than
 //! the entry's allowance (outer and nested layers together) or grow the
@@ -61,6 +61,12 @@ fuzz_target!(|data: &[u8]| {
         "returned {} files against a limit of {}",
         archive.files.len(),
         limits.max_entries
+    );
+    let paths: usize = archive.files.iter().map(|f| f.path.len()).sum();
+    assert!(
+        paths <= 2 * limits.max_toc_bytes,
+        "{paths} bytes of paths against a TOC cap of {}",
+        limits.max_toc_bytes
     );
 
     let mut budget = xar::ReadBudget::new(&limits);
