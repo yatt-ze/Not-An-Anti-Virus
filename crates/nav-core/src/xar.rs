@@ -23,6 +23,7 @@ use crate::inflate;
 use crate::source::ByteSource;
 use crate::xml::{self, Event, Next, Scanner};
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 /// `xar!`, read big-endian.
@@ -143,8 +144,9 @@ pub enum XarHalt {
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
-    /// The TOC inflated but is not well-formed XML we can walk, or holds a
-    /// base64 `<name>` that can't be decoded as libxar would.
+    /// The TOC inflated but is not well-formed XML we can walk, holds a
+    /// base64 `<name>` that can't be decoded as libxar would, or has more
+    /// namespace declarations in scope at once than NAV tracks.
     TocMalformed,
     /// Hit `max_entries`.
     EntryLimit,
@@ -1328,7 +1330,10 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 attrs,
                 self_closing,
             }) => {
-                ns.declare(attrs, elems.len() + 1);
+                if !ns.declare(attrs, elems.len() + 1) {
+                    archive.halted = Some(XarHalt::TocMalformed);
+                    break;
+                }
                 let name = ns.local(name);
                 let parent_elem = elems.last().copied();
 
@@ -1525,6 +1530,9 @@ fn base64_name(text: &str) -> Option<String> {
     Some(String::from_utf8_lossy(name).into_owned())
 }
 
+/// Most namespace declarations in scope at once (§6.2).
+const MAX_NS_DECLARATIONS: usize = 256;
+
 /// Namespace prefixes declared on the open elements. libxml2 strips only a
 /// prefix declared in scope, so an undeclared `<x:name>` is a different
 /// element to libxar (#181).
@@ -1538,8 +1546,9 @@ struct Prefixes {
 
 impl Prefixes {
     /// Record an element's `xmlns:p` declarations at `depth`. An empty
-    /// namespace is an error to libxml2 and declares nothing.
-    fn declare(&mut self, attrs: &[u8], depth: usize) {
+    /// namespace is an error to libxml2 and declares nothing. False, past
+    /// the last one that fits, once [`MAX_NS_DECLARATIONS`] are in scope.
+    fn declare(&mut self, attrs: &[u8], depth: usize) -> bool {
         for (name, value) in xml::attrs(attrs) {
             let Some(p) = name.strip_prefix(b"xmlns:") else {
                 continue;
@@ -1547,18 +1556,27 @@ impl Prefixes {
             if xml::decode_entities(value).is_empty() {
                 continue;
             }
+            if self.stack.len() >= MAX_NS_DECLARATIONS {
+                return false;
+            }
             let p = String::from_utf8_lossy(p).into_owned();
             *self.count.entry(p.clone()).or_default() += 1;
             self.stack.push((p, depth));
         }
+        true
     }
 
     /// Drop declarations made deeper than `depth` (their element closed).
     fn close(&mut self, depth: usize) {
         while self.stack.last().is_some_and(|(_, d)| *d > depth) {
             if let Some((p, _)) = self.stack.pop() {
-                if let Some(n) = self.count.get_mut(&p) {
-                    *n = n.saturating_sub(1);
+                if let Entry::Occupied(mut n) = self.count.entry(p) {
+                    let left = n.get().saturating_sub(1);
+                    if left == 0 {
+                        n.remove();
+                    } else {
+                        *n.get_mut() = left;
+                    }
                 }
             }
         }
@@ -3570,5 +3588,39 @@ mod tests {
         assert!(parse(&toc_xar_bytes(&short), &limits)
             .expect("xar")
             .is_complete());
+    }
+
+    fn declaring(n: usize) -> String {
+        (0..n).map(|i| format!(r#" xmlns:p{i}="u""#)).collect()
+    }
+
+    /// More than [`MAX_NS_DECLARATIONS`] in scope halt the walk as
+    /// `TocMalformed`; declarations that went out of scope free their room
+    /// (§6.2).
+    #[test]
+    fn namespace_scope_is_bounded() {
+        let fits = toc_archive(&format!(
+            "<a{}><file><name>x</name></file></a>",
+            declaring(MAX_NS_DECLARATIONS)
+        ));
+        assert!(fits.is_complete(), "{:?}", fits.halted);
+        let over = toc_archive(&format!("<a{}/>", declaring(MAX_NS_DECLARATIONS + 1)));
+        assert_eq!(over.halted, Some(XarHalt::TocMalformed));
+        // Declarations that go out of scope free their room.
+        let siblings = format!("<a{}/>", declaring(MAX_NS_DECLARATIONS)).repeat(4);
+        assert!(toc_archive(&siblings).is_complete());
+    }
+
+    /// A prefix whose last declaration closed is forgotten, not kept at 0.
+    #[test]
+    fn closed_prefixes_are_dropped() {
+        let mut ns = Prefixes::default();
+        assert!(ns.declare(br#" xmlns:a="u" xmlns:b="u""#, 1));
+        assert!(ns.declare(br#" xmlns:a="v""#, 2));
+        ns.close(1);
+        assert_eq!(ns.count.get("a"), Some(&1));
+        ns.close(0);
+        assert!(ns.count.is_empty() && ns.stack.is_empty());
+        assert_eq!(ns.local("a:file"), "a:file");
     }
 }

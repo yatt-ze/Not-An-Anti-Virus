@@ -59,13 +59,14 @@ Each item has one class, by what changing it puts at risk.
 
 | Option | Value | Location | Controls | Class |
 |---|---|---|---|---|
-| XarLimits.max_toc_bytes | 8 MiB | nav-core/src/xar.rs:57 | Inflated TOC size | Resource |
-| PATH_BYTES_PER_TOC_BYTE | 2 | nav-core/src/xar.rs:159 | Resolved entry paths per byte of the TOC cap | Resource |
-| XarLimits.max_entries | 10,000 | nav-core/src/xar.rs:58 | TOC `<file>` nodes | Resource |
-| XarLimits.max_depth | 4 | nav-core/src/xar.rs:59 | TOC nesting | Resource |
-| XarLimits.max_entry_bytes | 4 MiB | nav-core/src/xar.rs:60 | One heap entry decoded; per-script scan cap | Resource |
-| XarLimits.max_read_back_bytes | 256 MiB | nav-core/src/xar.rs:61 | Read-back budget per archive | Resource |
-| HELD_ENTRY_MULTIPLE | 4 | nav-core/src/xar.rs:736 | Nested gzip hold = 4 × entry cap | Resource |
+| XarLimits.max_toc_bytes | 8 MiB | nav-core/src/xar.rs:58 | Inflated TOC size | Resource |
+| PATH_BYTES_PER_TOC_BYTE | 2 | nav-core/src/xar.rs:161 | Resolved entry paths per byte of the TOC cap | Resource |
+| MAX_NS_DECLARATIONS | 256 | nav-core/src/xar.rs:1534 | TOC namespace declarations in scope at once | Resource |
+| XarLimits.max_entries | 10,000 | nav-core/src/xar.rs:59 | TOC `<file>` nodes | Resource |
+| XarLimits.max_depth | 4 | nav-core/src/xar.rs:60 | TOC nesting | Resource |
+| XarLimits.max_entry_bytes | 4 MiB | nav-core/src/xar.rs:61 | One heap entry decoded; per-script scan cap | Resource |
+| XarLimits.max_read_back_bytes | 256 MiB | nav-core/src/xar.rs:62 | Read-back budget per archive | Resource |
+| HELD_ENTRY_MULTIPLE | 4 | nav-core/src/xar.rs:738 | Nested gzip hold = 4 × entry cap | Resource |
 | SCANNED_ENTRY_MULTIPLE | 4 | nav-core/src/rules/package.rs:458 | Scripts text scanned per entry | Resource |
 | ZipLimits.max_entries | 10,000 | nav-core/src/zip.rs:79 | Headers across views and nesting | Resource |
 | ZipLimits.max_depth | 4 | nav-core/src/zip.rs:80 | Zip nesting | Resource |
