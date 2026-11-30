@@ -662,7 +662,7 @@ mod tests {
         let cases = [
             (
                 "suspicious-strings",
-                "matched 3 indicator(s): download piped to a shell; references curl invocation; curl/download-pipe-to-shell pattern",
+                "matched 3 indicator(s): download piped to a shell; references curl (URL transfer tool); pipes output into sh",
                 "download piped to a shell",
             ),
             (
@@ -672,7 +672,7 @@ mod tests {
             ),
             (
                 "installer-script-suspicious",
-                "install script ./preinstall: matched 2 indicator(s): download piped to a shell; references curl invocation",
+                "install script ./preinstall: matched 2 indicator(s): download piped to a shell; references curl (URL transfer tool)",
                 "install script ./preinstall: download piped to a shell",
             ),
             (
