@@ -60,17 +60,17 @@ const MARKERS: &[Marker] = &[
     },
     Marker {
         needle: "curl ",
-        note: "references curl invocation",
+        note: "references curl (URL transfer tool)",
         bounded: false,
     },
     Marker {
         needle: "| sh",
-        note: "curl/download-pipe-to-shell pattern",
+        note: "pipes output into sh",
         bounded: true,
     },
     Marker {
         needle: "| bash",
-        note: "curl/download-pipe-to-shell pattern",
+        note: "pipes output into bash",
         bounded: true,
     },
 ];
@@ -1653,6 +1653,23 @@ mod tests {
             ),
             Some(COMMENT_PATTERN_CAP + NAME_FLOOR_CAP)
         );
+    }
+
+    /// No two markers or patterns share a label, in any variant (#351).
+    #[test]
+    fn indicator_labels_distinct() {
+        let mut notes: Vec<&str> = MARKERS.iter().map(|m| m.note).collect();
+        for p in PATTERNS {
+            // One pattern may use the same text for its variants (TCC).
+            let mut own = vec![p.note, p.comment_note, p.doc_note];
+            own.sort_unstable();
+            own.dedup();
+            notes.extend(own);
+        }
+        let total = notes.len();
+        notes.sort_unstable();
+        notes.dedup();
+        assert_eq!(notes.len(), total);
     }
 
     #[test]

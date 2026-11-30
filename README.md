@@ -18,7 +18,7 @@ Suspicious  crates/nav-core/fixtures/suspicious/packed_payload.sh
    +19  suspicious-strings
         decoded payload piped to a shell
         references osascript (AppleScript/JXA interpreter)
-        curl/download-pipe-to-shell pattern
+        pipes output into sh
    +15  high-entropy-content
         binary data embedded in a script/text file (entropy: 7.9 bits/byte over 4369 bytes)
 ```

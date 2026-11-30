@@ -1048,7 +1048,7 @@ mod tests {
         sig(
             "suspicious-strings",
             weight,
-            "matched 2 indicator(s): download piped to a shell; references curl invocation",
+            "matched 2 indicator(s): download piped to a shell; references curl (URL transfer tool)",
         )
     }
 
@@ -1434,7 +1434,7 @@ Not fully checked  /i/Foo.dmg
                 sig(
                     "installer-script-suspicious",
                     19,
-                    "install script ./preinstall: matched 2 indicator(s): download piped to a shell; references curl invocation",
+                    "install script ./preinstall: matched 2 indicator(s): download piped to a shell; references curl (URL transfer tool)",
                 ),
                 zip_sig(),
             ],
@@ -1451,7 +1451,7 @@ Suspicious  /d/x.pkg (not fully checked)
 
    +19  installer-script-suspicious
         install script ./preinstall: download piped to a shell
-        references curl invocation
+        references curl (URL transfer tool)
     +6  unsigned-installer-package
         installer package carries no signature
   Not inspected: ZIP-format file not fully inspected (setup.sh: encrypted member not inspected)
@@ -1471,12 +1471,12 @@ Suspicious  /A/X.app
   Contents/Resources/a.icns  Suspicious, score 19
      +19  suspicious-strings
           download piped to a shell
-          references curl invocation
+          references curl (URL transfer tool)
 
   Contents/Resources/b  Suspicious, score 19
      +19  suspicious-strings
           download piped to a shell
-          references curl invocation
+          references curl (URL transfer tool)
 
   Contents/z.dat  Minor signals, score 6
       +6  unsigned-installer-package
