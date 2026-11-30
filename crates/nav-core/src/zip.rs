@@ -771,7 +771,8 @@ impl Reader<'_> {
     /// may start: where the end record says, and where it actually is when a
     /// prefix shifted it (as Info-ZIP adjusts). The entry count is advisory,
     /// as unzip and Python read it: records past it are read while they
-    /// parse and end before the end record.
+    /// parse and end before the end record; one that runs past it is not
+    /// read, and makes the directory short.
     fn central(
         &mut self,
         data: &[u8],
@@ -802,10 +803,13 @@ impl Reader<'_> {
             let mut n = 0u64;
             loop {
                 let counted = n < end.entries;
-                let entry =
-                    central_at(data, at).filter(|e| counted || at.saturating_add(e.len) <= ends_at);
-                let Some(entry) = entry else {
-                    if counted {
+                let parsed = central_at(data, at);
+                let overrun = !counted
+                    && parsed
+                        .as_ref()
+                        .is_some_and(|e| at.saturating_add(e.len) > ends_at);
+                let Some(entry) = parsed.filter(|_| !overrun) else {
+                    if counted || overrun {
                         self.gap(archive, GapKind::Damaged(Damage::CentralDirectoryShort));
                     }
                     break;
@@ -2660,13 +2664,23 @@ mod tests {
         }
     }
 
-    /// `testdata/zip/` holds [`disagreement_cases`] as fuzz seeds; this keeps
-    /// them in step. `UPDATE_ZIP_SEEDS=1` rewrites them.
+    /// Crafted zips NAV reports a gap for instead of reading in full, by
+    /// name: fuzz seeds, kept out of the extractor check.
+    fn gap_cases() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("zip64 end decoy before the directory", zip64_decoy_end()),
+            ("record over the end record", straddling_record()),
+        ]
+    }
+
+    /// `testdata/zip/` holds [`disagreement_cases`] and [`gap_cases`] as
+    /// fuzz seeds; this keeps them in step. `UPDATE_ZIP_SEEDS=1` rewrites
+    /// them.
     #[test]
     fn seed_vectors_match_the_cases() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/zip");
         let update = std::env::var_os("UPDATE_ZIP_SEEDS").is_some();
-        for (case, zip) in disagreement_cases() {
+        for (case, zip) in disagreement_cases().into_iter().chain(gap_cases()) {
             let path = dir.join(format!("{}.zip", case.replace([' ', ','], "_")));
             if update {
                 std::fs::create_dir_all(&dir).unwrap();
@@ -3009,5 +3023,89 @@ mod tests {
         assert!(has_bytes(&seen, b"alpha"));
         let short = GapKind::Damaged(Damage::CentralDirectoryShort);
         assert!(kinds(&r).contains(&short), "{r:?}");
+    }
+
+    /// [`walk_blocked`] with `a.txt` holding a Zip64 end record that the
+    /// locator names, saying 1 entry: the end position falls before the
+    /// directory, so `run.sh`'s record runs past it.
+    fn zip64_decoy_end() -> Vec<u8> {
+        let layout = |text: &[u8]| {
+            let mut hidden = Spec::deflated("run.sh", DECOYED);
+            hidden.gap_before = CENTRAL_SIG.to_vec();
+            plain(&[Spec::stored("a.txt", text), hidden])
+        };
+        let probe = layout(&[0; 5 + END64_LEN]);
+        let end = probe.len() - END_LEN;
+        let size = u64::from(le_u32(&probe, end + 12).unwrap());
+        let start = u64::from(le_u32(&probe, end + 16).unwrap());
+        let mut text = b"note\n".to_vec();
+        text.extend(END64_SIG);
+        text.extend(44u64.to_le_bytes());
+        text.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for value in [1, 1, size, start] {
+            text.extend(value.to_le_bytes());
+        }
+        let mut zip = layout(&text);
+        let decoy = (LOCAL_LEN + "a.txt".len() + 5) as u64;
+        let mut locator = LOCATOR_SIG.to_vec();
+        locator.extend([0; 4]);
+        locator.extend(decoy.to_le_bytes());
+        locator.extend(1u32.to_le_bytes());
+        zip.splice(end..end, locator);
+        zip
+    }
+
+    /// `a.txt`, then a directory record past the count of 1 named `ghost`,
+    /// pointing at no local header, whose comment is the end record.
+    fn straddling_record() -> Vec<u8> {
+        let mut zip = plain(&[Spec::stored("a.txt", b"a")]);
+        let mut ghost = CENTRAL_SIG.to_vec();
+        ghost.extend([0; 24]); // versions, flags, method, time, CRC, sizes
+        ghost.extend(5u16.to_le_bytes());
+        ghost.extend(0u16.to_le_bytes());
+        ghost.extend((END_LEN as u16).to_le_bytes());
+        ghost.extend([0; 8]); // disk, attributes
+        ghost.extend(0x7FFFu32.to_le_bytes());
+        ghost.extend(b"ghost");
+        let at = zip.len() - END_LEN;
+        zip.splice(at..at, ghost.iter().copied());
+        let eocd = at + ghost.len();
+        let size = le_u32(&zip, eocd + 12).unwrap() + ghost.len() as u32;
+        zip[eocd + 12..eocd + 16].copy_from_slice(&size.to_le_bytes());
+        zip
+    }
+
+    /// A record past the count that runs past the end position makes the
+    /// directory short rather than being dropped without a word.
+    #[test]
+    fn past_end_record_gap() {
+        let (_, r) = read_all(&zip64_decoy_end());
+        let short = GapKind::Damaged(Damage::CentralDirectoryShort);
+        assert!(kinds(&r).contains(&short), "{r:?}");
+    }
+
+    /// A record straddling the end record is not read, so it leaves no gap
+    /// under its name, but the directory is short.
+    #[test]
+    fn straddling_record_rejected() {
+        let (seen, r) = read_all(&straddling_record());
+        assert!(has_bytes(&seen, b"a"));
+        assert!(!r.gaps.iter().any(|g| g.member.contains("ghost")), "{r:?}");
+        let short = GapKind::Damaged(Damage::CentralDirectoryShort);
+        assert!(kinds(&r).contains(&short), "{r:?}");
+    }
+
+    /// A Zip64 archive whose count is right reads no record past it.
+    #[test]
+    fn zip64_count_exact() {
+        let specs = [Spec::stored("a", b"one"), Spec::deflated("b", b"two")];
+        let layout = Layout {
+            zip64: true,
+            ..Layout::default()
+        };
+        let (seen, r) = read_all(&build(&specs, &layout));
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        let missing = GapKind::Damaged(Damage::LocalHeaderMissing);
+        assert!(!kinds(&r).contains(&missing), "{r:?}");
     }
 }
