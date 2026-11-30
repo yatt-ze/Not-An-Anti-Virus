@@ -738,6 +738,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_nested_data_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/installer_curl_pipe_preinstall_octal_offset.pkg": {
     "score": 25,
     "recommendation": "notify",

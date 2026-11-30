@@ -1339,7 +1339,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     break;
                 }
                 let name = ns.local(name);
-                let parent_elem = elems.last().copied();
+                let parent_elem = ancestor(&elems, 1);
 
                 match name {
                     "file" => {
@@ -1369,11 +1369,20 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     "name" if parent_elem == Some("file") => {
                         name_b64 = ns.attr(attrs, "enctype").as_deref() == Some("base64");
                     }
-                    "encoding" if parent_elem == Some("data") => {
-                        if let Some(i) = open_files.last().copied() {
-                            if let Some(n) = nodes.get_mut(i) {
-                                n.encoding = ns.attr(attrs, "style");
-                            }
+                    // libxar locates an entry by its last direct `<data>` alone.
+                    "data" if parent_elem == Some("file") => {
+                        if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
+                            n.offset = None;
+                            n.length = None;
+                            n.size = None;
+                            n.encoding = None;
+                        }
+                    }
+                    "encoding"
+                        if parent_elem == Some("data") && ancestor(&elems, 2) == Some("file") =>
+                    {
+                        if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
+                            n.encoding = ns.attr(attrs, "style");
                         }
                     }
                     "signature" if sig.is_none() && elems.as_slice() == ["xar", "toc"] => {
@@ -1416,12 +1425,10 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
             Next::Event(Event::CData(_)) => {}
             Next::Event(Event::Text(raw)) if is_blank(raw) => {}
             Next::Event(Event::Text(raw)) => {
-                let Some(&elem) = elems.last() else { continue };
-                let parent = elems
-                    .len()
-                    .checked_sub(2)
-                    .and_then(|i| elems.get(i))
-                    .copied();
+                let Some(elem) = ancestor(&elems, 1) else {
+                    continue;
+                };
+                let parent = ancestor(&elems, 2);
 
                 // Offset/size of the recorded signature only; any other
                 // <signature> never fills it in.
@@ -1443,6 +1450,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     continue;
                 };
 
+                let in_data = parent == Some("data") && ancestor(&elems, 3) == Some("file");
                 match (parent, elem) {
                     (Some("file"), "name") => {
                         let text = xml::decode_entities(raw);
@@ -1461,9 +1469,9 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                             other => XarKind::Other(other.to_string()),
                         }
                     }
-                    (Some("data"), "offset") => node.offset = strtoll(raw, 0),
-                    (Some("data"), "length") => node.length = strtoll(raw, 10),
-                    (Some("data"), "size") => node.size = parse_u64(raw),
+                    (_, "offset") if in_data => node.offset = strtoll(raw, 0),
+                    (_, "length") if in_data => node.length = strtoll(raw, 10),
+                    (_, "size") if in_data => node.size = parse_u64(raw),
                     _ => {}
                 }
             }
@@ -1480,6 +1488,15 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     if cut && archive.halted.is_none() {
         archive.halted = Some(XarHalt::PathLimit);
     }
+}
+
+/// The `n`th innermost open element: 1 is the current one, 2 its parent.
+fn ancestor<'a>(elems: &[&'a str], n: usize) -> Option<&'a str> {
+    elems
+        .len()
+        .checked_sub(n)
+        .and_then(|i| elems.get(i))
+        .copied()
 }
 
 /// Second pass: now that every node's name is known, build full paths, in
@@ -2069,6 +2086,45 @@ mod tests {
             let a = parse(&doc_xar(format!("{decl}{real}")), &XarLimits::default()).expect("xar");
             assert!(a.is_complete(), "{decl}: {:?}", a.halted);
             assert_eq!(a.files[0].offset, Some(200), "{decl}");
+        }
+    }
+
+    /// An entry's location and encoding come from its last direct `<data>`
+    /// alone: a `<data>` deeper in the file, or inside that `<data>`, is
+    /// ignored, and a later direct `<data>` replaces it whole (§6.2).
+    #[test]
+    fn only_direct_data_counts() {
+        let data = |off: u64, len: u64, enc: &str| {
+            format!(
+                r#"<data><offset>{off}</offset><length>{len}</length><size>{len}</size><encoding style="{enc}"/></data>"#
+            )
+        };
+        let real = data(200, 300, "application/x-gzip");
+        let decoy = data(1, 2, "application/x-bzip2");
+        let gz = Some("application/x-gzip");
+        let bz = Some("application/x-bzip2");
+        for (body, want) in [
+            (
+                format!("{real}<x-meta>{decoy}</x-meta>"),
+                (Some(200), Some(300), gz),
+            ),
+            (
+                real.replace("<length>", &format!("{decoy}<length>")),
+                (Some(200), Some(300), gz),
+            ),
+            (format!("{decoy}{real}"), (Some(200), Some(300), gz)),
+            (format!("{real}{decoy}"), (Some(1), Some(2), bz)),
+            (
+                format!("{real}<data><size>5</size></data>"),
+                (None, None, None),
+            ),
+            (format!("{real}<data/>"), (None, None, None)),
+        ] {
+            let a = toc_archive(&format!(
+                r#"<file id="1"><name>Scripts</name><type>file</type>{body}</file>"#
+            ));
+            let f = &a.files[0];
+            assert_eq!((f.offset, f.length, f.encoding.as_deref()), want, "{body}");
         }
     }
 
