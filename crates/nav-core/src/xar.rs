@@ -150,7 +150,13 @@ pub enum XarHalt {
     EntryLimit,
     /// Hit `max_depth` — §6.2's bounded recursion for nested containers.
     DepthLimit,
+    /// The entries' full paths would total more than twice `max_toc_bytes`.
+    PathLimit,
 }
+
+/// Bytes of resolved [`XarFile::path`]s allowed per byte of `max_toc_bytes`
+/// (§6.2).
+const PATH_BYTES_PER_TOC_BYTE: usize = 2;
 
 /// A parsed container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1460,37 +1466,36 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     }
 
     archive.signature = sig;
-    archive.files = resolve_paths(&nodes, limits);
+    let (files, cut) = resolve_paths(&nodes, limits);
+    archive.files = files;
+    if cut && archive.halted.is_none() {
+        archive.halted = Some(XarHalt::PathLimit);
+    }
 }
 
-/// Second pass: now that every node's name is known, build full paths.
-fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> Vec<XarFile> {
-    let name_of = |i: usize| -> &str {
-        nodes
-            .get(i)
-            .and_then(|n| n.name.as_deref())
-            .unwrap_or("<unnamed>")
-    };
-
-    let mut out = Vec::with_capacity(nodes.len());
-    for (i, n) in nodes.iter().enumerate() {
-        // Walk to the root, bounded by max_depth against a malformed chain.
-        let mut parts: Vec<&str> = vec![name_of(i)];
-        let mut cur = n.parent;
-        let mut guard = 0usize;
-        while let Some(p) = cur {
-            if guard > limits.max_depth {
-                break;
-            }
-            parts.push(name_of(p));
-            cur = nodes.get(p).and_then(|x| x.parent);
-            guard += 1;
+/// Second pass: now that every node's name is known, build full paths, in
+/// TOC order until their total would pass [`PATH_BYTES_PER_TOC_BYTE`] times
+/// `max_toc_bytes`. Returns the entries and whether that cut them short.
+/// A node's parent always precedes it in `nodes`.
+fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
+    let budget = limits.max_toc_bytes.saturating_mul(PATH_BYTES_PER_TOC_BYTE);
+    let mut spent = 0usize;
+    let mut out: Vec<XarFile> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let name = n.name.as_deref().unwrap_or("<unnamed>");
+        let parent = n.parent.and_then(|p| out.get(p)).map(|p| p.path.as_str());
+        let len = parent.map_or(0, |p| p.len() + 1) + name.len();
+        spent = spent.saturating_add(len);
+        if spent > budget {
+            return (out, true);
         }
-        parts.reverse();
-
+        let path = match parent {
+            Some(p) => format!("{p}/{name}"),
+            None => name.to_string(),
+        };
         out.push(XarFile {
-            path: parts.join("/"),
-            name: name_of(i).to_string(),
+            path,
+            name: name.to_string(),
             depth: n.depth,
             kind: n.kind.clone(),
             encoding: n.encoding.clone(),
@@ -1499,7 +1504,7 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> Vec<XarFile> {
             size: n.size,
         });
     }
-    out
+    (out, false)
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar
@@ -3539,5 +3544,31 @@ mod tests {
         assert!(!budget.last_cut_by_share());
         assert!(!budget.last_input_over_share());
         assert_eq!(src.read.get(), MAX_RANGE_READ as u64);
+    }
+
+    /// Paths that would total more than twice `max_toc_bytes` halt the walk
+    /// as `PathLimit`, keeping the entries resolved before it (§6.2).
+    #[test]
+    fn path_bytes_are_bounded() {
+        let name = "a".repeat(4096);
+        let leaves = "<file><name>x</name></file>".repeat(1500);
+        let toc = format!(
+            "<file><name>{name}</name><file><name>{name}</name><file><name>{name}</name>{leaves}</file></file></file>"
+        );
+        let limits = XarLimits {
+            max_toc_bytes: 64 * 1024,
+            ..XarLimits::default()
+        };
+        let a = parse(&toc_xar_bytes(&toc), &limits).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::PathLimit));
+        let paths: usize = a.files.iter().map(|f| f.path.len()).sum();
+        assert!(paths <= 2 * limits.max_toc_bytes, "{paths}");
+        assert!(a.files.len() > 3, "{}", a.files.len());
+        assert_eq!(a.files[3].path, format!("{name}/{name}/{name}/x"));
+        // The same tree with short names is read in full.
+        let short = toc.replace(&name, "d");
+        assert!(parse(&toc_xar_bytes(&short), &limits)
+            .expect("xar")
+            .is_complete());
     }
 }
