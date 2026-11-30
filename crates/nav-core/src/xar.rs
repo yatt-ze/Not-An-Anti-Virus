@@ -138,9 +138,9 @@ pub enum XarHalt {
     /// The TOC's byte range lies outside the data we hold (lying header, or a
     /// bounded read that stopped short).
     TocOutOfRange,
-    /// The TOC declares more than `max_toc_bytes`, inflates to more than it
-    /// declares, or exceeds inflate's work cap. Not a maliciousness finding
-    /// on its own (§6.2).
+    /// The TOC inflates to more than `max_toc_bytes` or exceeds inflate's
+    /// work cap; its declared size is ignored, as libxar ignores it. Not a
+    /// maliciousness finding on its own (§6.2).
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
@@ -171,8 +171,8 @@ pub struct XarArchive {
     /// Absolute offset where the heap begins.
     pub heap_start: u64,
     pub halted: Option<XarHalt>,
-    /// Bytes the TOC decompressed to, its output ceiling if the inflate
-    /// failed; 0 if no inflate was attempted.
+    /// Work the TOC's inflate did, failed or not: bytes written plus
+    /// `inflate`'s block charges (§11.12); 0 if none was attempted.
     pub toc_bytes: usize,
 }
 
@@ -282,12 +282,6 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
     };
     archive.heap_start = toc_end as u64;
 
-    // Reject an absurd declared size before doing any work for it.
-    if header.toc_len_uncompressed > limits.max_toc_bytes as u64 {
-        archive.halted = Some(XarHalt::TocTooLarge);
-        return Some(archive);
-    }
-
     let Some(toc_compressed) = data.get(header_size..toc_end) else {
         archive.halted = Some(XarHalt::TocOutOfRange);
         return Some(archive);
@@ -297,24 +291,23 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
         return Some(archive);
     }
 
-    // The declared size, already within `max_toc_bytes`, is the output ceiling.
-    let toc_budget = usize::try_from(header.toc_len_uncompressed)
-        .unwrap_or(limits.max_toc_bytes)
-        .min(limits.max_toc_bytes);
-    let toc = match inflate::zlib_decompress(toc_compressed, toc_budget) {
-        Ok(t) => t,
-        Err(e) => {
-            // A failed inflate may have done up to its budget's work.
-            archive.toc_bytes = toc_budget;
-            archive.halted = Some(match e {
-                DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
-                _ => XarHalt::TocUndecodable,
-            });
-            return Some(archive);
-        }
-    };
+    // libxar ignores the declared uncompressed size, so only the cap bounds it.
+    let mut toc = Vec::new();
+    let (_, paid, result) = inflate::zlib_decompress_metered_to(
+        toc_compressed,
+        limits.max_toc_bytes,
+        usize::MAX,
+        &mut |b| toc.extend_from_slice(b),
+    );
+    archive.toc_bytes = paid.work;
+    if let Err(e) = result {
+        archive.halted = Some(match e {
+            DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
+            _ => XarHalt::TocUndecodable,
+        });
+        return Some(archive);
+    }
 
-    archive.toc_bytes = toc.len();
     walk_toc(&toc, limits, &mut archive);
     Some(archive)
 }
@@ -1913,13 +1906,19 @@ mod tests {
     /// as a clean archive. The excluded vectors have valid TOCs and hostile
     /// *heap* pointers only — those are `read_entry`'s job, covered by
     /// `heap_pointers_outside_the_buffer_are_out_of_range` and
-    /// `a_heap_entry_bomb_is_stopped_by_the_entry_budget`.
+    /// `a_heap_entry_bomb_is_stopped_by_the_entry_budget` — or, for
+    /// `toc_u_absurd`, only a declared size libxar ignores
+    /// (`declared_toc_size_is_ignored`).
     #[test]
     fn hostile_tocs_halt_rather_than_look_clean() {
         for (name, bytes) in adversarial_vectors() {
             if matches!(
                 name,
-                "valid_minimal" | "heap_past_eof" | "heap_entry_bomb" | "offset_overflow"
+                "valid_minimal"
+                    | "heap_past_eof"
+                    | "heap_entry_bomb"
+                    | "offset_overflow"
+                    | "toc_u_absurd"
             ) {
                 continue;
             }
@@ -1934,12 +1933,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn declared_toc_size_bomb_is_refused_without_inflating() {
-        let a = parse(adversarial!("toc_u_absurd"), &XarLimits::default()).expect("xar");
-        assert_eq!(a.halted, Some(XarHalt::TocTooLarge));
-    }
-
     /// A zlib stream holding `toc` as one stored block.
     fn stored_zlib(toc: &[u8]) -> Vec<u8> {
         let len = toc.len() as u16;
@@ -1951,41 +1944,79 @@ mod tests {
         z
     }
 
+    /// The header's declared uncompressed TOC size neither caps nor halts
+    /// the inflate, as libxar ignores it (§6.2).
     #[test]
-    fn toc_declared_length_is_the_inflate_ceiling() {
-        let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+    fn declared_toc_size_is_ignored() {
+        let toc = b"<?xml version=\"1.0\"?><xar><toc><file><name>x</name></file></toc></xar>";
         let z = stored_zlib(toc);
         let real = toc.len() as u64;
-        let limits = XarLimits::default();
-
-        let exact = parse(&xar_from_zlib_toc(&z, real), &limits).expect("xar");
-        assert_eq!(exact.halted, None);
-        assert!(exact.is_complete());
-
-        let short = parse(&xar_from_zlib_toc(&z, real - 1), &limits).expect("xar");
-        assert_eq!(short.halted, Some(XarHalt::TocTooLarge));
-        assert!(!short.is_complete());
-
-        let larger = parse(&xar_from_zlib_toc(&z, real + 100), &limits).expect("xar");
-        assert_eq!(larger.halted, None);
-        assert!(larger.is_complete());
+        for declared in [0, 1, real - 1, real, real + 100, 1 << 40, u64::MAX] {
+            let a = parse(&xar_from_zlib_toc(&z, declared), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "declared {declared}: {:?}", a.halted);
+            assert_eq!(a.files.len(), 1);
+        }
+        let absurd = parse(adversarial!("toc_u_absurd"), &XarLimits::default()).expect("xar");
+        assert!(absurd.is_complete(), "{:?}", absurd.halted);
     }
 
+    /// `max_toc_bytes` alone caps the inflated TOC, whatever is declared
+    /// (§6.2).
     #[test]
-    fn toc_bytes_is_the_decoded_size_or_the_ceiling_on_failure() {
+    fn toc_inflate_stops_at_the_cap() {
         let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
         let z = stored_zlib(toc);
         let real = toc.len() as u64;
+        let fits = XarLimits {
+            max_toc_bytes: toc.len(),
+            ..XarLimits::default()
+        };
+        let short = XarLimits {
+            max_toc_bytes: toc.len() - 1,
+            ..XarLimits::default()
+        };
+        for declared in [0, real, u64::MAX] {
+            let toc_of = |limits| parse(&xar_from_zlib_toc(&z, declared), limits).expect("xar");
+            assert!(toc_of(&fits).is_complete());
+            assert_eq!(toc_of(&short).halted, Some(XarHalt::TocTooLarge));
+        }
+    }
+
+    /// `toc_bytes` is the inflate's work, output plus block charges, whether
+    /// it succeeds or fails (§11.12).
+    #[test]
+    fn toc_bytes_is_the_work_done() {
         let limits = XarLimits::default();
-        let larger = parse(&xar_from_zlib_toc(&z, real + 100), &limits).expect("xar");
-        assert_eq!(larger.toc_bytes, toc.len());
-        let short = parse(&xar_from_zlib_toc(&z, real - 1), &limits).expect("xar");
-        assert_eq!(short.toc_bytes, toc.len() - 1);
+        let work = |z: &[u8]| {
+            inflate::zlib_decompress_metered(z, limits.max_toc_bytes, usize::MAX)
+                .1
+                .work
+        };
+        let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+        let z = stored_zlib(toc);
+        let ok = parse(&xar_from_zlib_toc(&z, 5000), &limits).expect("xar");
+        assert!(ok.is_complete());
+        assert_eq!(ok.toc_bytes, work(&z));
+        assert!(ok.toc_bytes >= toc.len());
+
+        // Blocks that decode to nothing are paid for too.
+        let mut padding = vec![0x78, 0x9c];
+        padding.extend_from_slice(&inflate::empty_dynamic_blocks(100));
+        padding.extend_from_slice(&1u32.to_be_bytes());
+        let empty = parse(&xar_from_zlib_toc(&padding, 0), &limits).expect("xar");
+        assert_eq!(empty.halted, Some(XarHalt::TocMalformed));
+        assert_eq!(empty.toc_bytes, work(&padding));
+        assert!(empty.toc_bytes >= 100 * inflate::DYNAMIC_BLOCK_WORK);
+
+        let mut cut = z.clone();
+        cut.truncate(z.len() - 10); // mid stored block
         let mut bad = z.clone();
         bad[2] = 0x07; // reserved block type
-        let failed = parse(&xar_from_zlib_toc(&bad, 5000), &limits).expect("xar");
-        assert_eq!(failed.halted, Some(XarHalt::TocUndecodable));
-        assert_eq!(failed.toc_bytes, 5000);
+        for broken in [cut, bad] {
+            let a = parse(&xar_from_zlib_toc(&broken, 5000), &limits).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocUndecodable));
+            assert_eq!(a.toc_bytes, work(&broken));
+        }
     }
 
     #[test]
