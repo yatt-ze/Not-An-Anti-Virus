@@ -15,6 +15,7 @@ use std::fmt;
 
 use crate::budget::ShareBudget;
 use crate::decode::DecodeError;
+use crate::source::ByteSource;
 use crate::{bzip2, inflate};
 
 const LOCAL_SIG: &[u8] = b"PK\x03\x04";
@@ -32,7 +33,7 @@ const END64_LEN: usize = 56;
 
 /// How far back from the end an end-of-central-directory record can start:
 /// the record plus the longest archive comment.
-pub const END_SEARCH_LEN: usize = END_LEN + 0xFFFF;
+const END_SEARCH_LEN: usize = END_LEN + 0xFFFF;
 
 const FLAG_ENCRYPTED: u16 = 1;
 const FLAG_DESCRIPTOR: u16 = 1 << 3;
@@ -201,27 +202,35 @@ pub struct ZipRead {
     pub decoded: usize,
 }
 
-/// True for ZIP-format bytes: a local header at offset 0, or an end record
-/// whose comment ends exactly at the end of `tail` and that has entries or a
-/// directory where it puts one ([`directory_before`]). `head` is the first
-/// bytes, `tail` the last [`END_SEARCH_LEN`] (or all) bytes.
-pub fn is_zip_format(head: &[u8], tail: &[u8]) -> bool {
+/// Whether `src` is ZIP-format: a local header at offset 0, or an end record
+/// whose comment ends exactly at the end and that has entries or a directory
+/// where it puts one ([`directory_before`]). Reads the first 4 bytes, the
+/// last [`END_LEN`] and, when those do not decide, the last
+/// [`END_SEARCH_LEN`]. `None` if a read fails.
+pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
+    let len = src.source_len();
+    let head = src.read_range(0, len.min(4) as usize)?;
     if head.starts_with(LOCAL_SIG) {
-        return true;
+        return Some(true);
     }
-    if let Some(decided) = decided_by_last_end(tail) {
-        return decided;
+    let last_len = len.min(END_LEN as u64);
+    let last = src.read_range(len - last_len, last_len as usize)?;
+    if let Some(decided) = decided_by_last_end(&last) {
+        return Some(decided);
     }
-    end_candidates(tail)
-        .find(|&p| comment_end(tail, p) == Some(tail.len()))
-        .is_some_and(|p| le_u16(tail, p + 10) != Some(0) || directory_before(tail, p))
+    let tail_len = len.min(END_SEARCH_LEN as u64);
+    let tail = src.read_range(len - tail_len, tail_len as usize)?;
+    let zip = end_candidates(&tail)
+        .find(|&p| comment_end(&tail, p) == Some(tail.len()))
+        .is_some_and(|p| le_u16(&tail, p + 10) != Some(0) || directory_before(&tail, p));
+    Some(zip)
 }
 
 /// [`is_zip_format`]'s answer from the last [`END_LEN`] bytes of `tail`
 /// alone, when they are an end record with no comment (the nearest one that
 /// reaches the end): yes with entries, no with neither entries nor a
 /// directory size; `None` when the wider search is needed.
-pub fn decided_by_last_end(tail: &[u8]) -> Option<bool> {
+fn decided_by_last_end(tail: &[u8]) -> Option<bool> {
     let pos = tail.len().checked_sub(END_LEN)?;
     if !sig_at(tail, pos, END_SIG) || le_u16(tail, pos + 20) != Some(0) {
         return None;
@@ -299,34 +308,58 @@ struct End {
     size: u64,
     entries: u64,
     /// Where the central directory actually ends: the (Zip64) end record.
-    ends_at: usize,
+    ends_at: u64,
 }
 
-fn end_record(data: &[u8], pos: usize) -> Option<End> {
+/// The end record at `pos` in `src`, its values taken from the Zip64 record
+/// when a locator precedes it. `None` if a record is cut short or a locator
+/// names no Zip64 record.
+fn end_record<S: ByteSource + ?Sized>(src: &S, pos: u64) -> Option<End> {
+    let record = src.read_range(pos, END_LEN)?;
     let mut end = End {
-        entries: u64::from(le_u16(data, pos + 10)?),
-        size: u64::from(le_u32(data, pos + 12)?),
-        stated_start: u64::from(le_u32(data, pos + 16)?),
+        entries: u64::from(le_u16(&record, 10)?),
+        size: u64::from(le_u32(&record, 12)?),
+        stated_start: u64::from(le_u32(&record, 16)?),
         ends_at: pos,
     };
-    let Some(locator) = pos.checked_sub(LOCATOR_LEN) else {
+    let locator = pos
+        .checked_sub(LOCATOR_LEN as u64)
+        .and_then(|at| src.read_range(at, LOCATOR_LEN))
+        .filter(|l| l.starts_with(LOCATOR_SIG));
+    let Some(locator) = locator else {
         return Some(end);
     };
-    if !sig_at(data, locator, LOCATOR_SIG) {
-        return Some(end);
-    }
     // The Zip64 record: where the locator says, else just before the locator.
-    let stated = usize::try_from(le_u64(data, locator + 8)?).ok();
-    let before = locator.checked_sub(END64_LEN);
-    let at = [stated, before]
+    let before = pos.checked_sub((LOCATOR_LEN + END64_LEN) as u64);
+    let at = [le_u64(&locator, 8), before]
         .into_iter()
         .flatten()
-        .find(|&p| sig_at(data, p, END64_SIG))?;
-    end.entries = le_u64(data, at + 32)?;
-    end.size = le_u64(data, at + 40)?;
-    end.stated_start = le_u64(data, at + 48)?;
+        .find(|&p| {
+            src.read_range(p, END64_SIG.len())
+                .is_some_and(|s| *s == *END64_SIG)
+        })?;
+    let record = src.read_range(at, END64_LEN)?;
+    end.entries = le_u64(&record, 32)?;
+    end.size = le_u64(&record, 40)?;
+    end.stated_start = le_u64(&record, 48)?;
     end.ends_at = at;
     Some(end)
+}
+
+/// Where a reader looks for the central directory, as (start, shift): where
+/// its size puts it before the end record, if that is past the stated start
+/// (the shift a prefix adds, as Info-ZIP adjusts), then the stated start
+/// unless that is the same place.
+fn directory_starts(end: &End) -> Vec<(u64, u64)> {
+    let mut starts = Vec::new();
+    let actual = end.ends_at.checked_sub(end.size);
+    if let Some(delta) = actual.and_then(|a| a.checked_sub(end.stated_start)) {
+        starts.push((end.stated_start + delta, delta));
+    }
+    if !matches!(starts.first(), Some(&(_, 0))) {
+        starts.push((end.stated_start, 0));
+    }
+    starts
 }
 
 /// A local file header.
@@ -745,27 +778,20 @@ impl Reader<'_> {
         queue: &mut Vec<Item>,
         by_header: &mut HashMap<usize, Sizes>,
     ) {
-        let Some(end) = end_record(data, pos) else {
+        let Some(end) = end_record(data, pos as u64) else {
             self.gap(archive, GapKind::Damaged(Damage::NoCentralDirectory));
             return;
         };
-        let stated = usize::try_from(end.stated_start).unwrap_or(usize::MAX);
+        let index = |at: u64| usize::try_from(at).unwrap_or(usize::MAX);
         // Empty, unless a directory starts where it points (unzip reads that).
+        let stated = index(end.stated_start);
         if end.entries == 0 && end.size == 0 && !sig_at(data, stated, CENTRAL_SIG) {
             return;
         }
-        let actual = usize::try_from(end.size)
-            .ok()
-            .and_then(|size| end.ends_at.checked_sub(size));
-        let mut starts = Vec::new();
-        if let Some(delta) = actual.and_then(|a| a.checked_sub(stated)) {
-            starts.push((stated + delta, delta));
-        }
-        if !matches!(starts.first(), Some(&(_, 0))) {
-            starts.push((stated, 0));
-        }
+        let ends_at = index(end.ends_at);
         let mut found = false;
-        for (start, delta) in starts {
+        for (start, delta) in directory_starts(&end) {
+            let (start, delta) = (index(start), index(delta));
             if !sig_at(data, start, CENTRAL_SIG) {
                 continue;
             }
@@ -774,8 +800,8 @@ impl Reader<'_> {
             let mut n = 0u64;
             loop {
                 let counted = n < end.entries;
-                let entry = central_at(data, at)
-                    .filter(|e| counted || at.saturating_add(e.len) <= end.ends_at);
+                let entry =
+                    central_at(data, at).filter(|e| counted || at.saturating_add(e.len) <= ends_at);
                 let Some(entry) = entry else {
                     if counted {
                         self.gap(archive, GapKind::Damaged(Damage::CentralDirectoryShort));
@@ -1121,8 +1147,7 @@ impl Reader<'_> {
         depth: usize,
         shares: &mut ShareBudget,
     ) {
-        let tail = &bytes[bytes.len().saturating_sub(END_SEARCH_LEN)..];
-        let nested = is_zip_format(&bytes, tail);
+        let nested = is_zip_format(bytes.as_slice()) == Some(true);
         let past_depth = nested && depth >= self.limits.max_depth;
         if past_depth {
             self.gap(label, GapKind::Limit(Limit::Depth));
@@ -1684,8 +1709,7 @@ mod tests {
     }
 
     fn is_zip(data: &[u8]) -> bool {
-        let tail = &data[data.len().saturating_sub(END_SEARCH_LEN)..];
-        is_zip_format(data, tail)
+        is_zip_format(data).unwrap()
     }
 
     #[test]
@@ -1768,8 +1792,7 @@ mod tests {
         far.extend(vec![0u8; 0xFFFF]);
         assert!(is_zip(&far));
         far.push(0);
-        let tail = &far[far.len() - END_SEARCH_LEN..];
-        assert!(!is_zip_format(b"", tail));
+        assert!(!is_zip(&far));
     }
 
     #[test]
