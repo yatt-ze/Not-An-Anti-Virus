@@ -1435,8 +1435,8 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 if parent == Some("signature") {
                     if let (Some(s), true) = (sig.as_mut(), in_sig && elems.len() == 4) {
                         match elem {
-                            "offset" => s.offset = parse_u64(raw),
-                            "size" => s.size = parse_u64(raw),
+                            "offset" => s.offset = parse_u64(xml::decode_entities(raw).as_bytes()),
+                            "size" => s.size = parse_u64(xml::decode_entities(raw).as_bytes()),
                             _ => {}
                         }
                     }
@@ -1469,9 +1469,15 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                             other => XarKind::Other(other.to_string()),
                         }
                     }
-                    (_, "offset") if in_data => node.offset = strtoll(raw, 0),
-                    (_, "length") if in_data => node.length = strtoll(raw, 10),
-                    (_, "size") if in_data => node.size = parse_u64(raw),
+                    (_, "offset") if in_data => {
+                        node.offset = strtoll(xml::decode_entities(raw).as_bytes(), 0);
+                    }
+                    (_, "length") if in_data => {
+                        node.length = strtoll(xml::decode_entities(raw).as_bytes(), 10);
+                    }
+                    (_, "size") if in_data => {
+                        node.size = parse_u64(xml::decode_entities(raw).as_bytes())
+                    }
                     _ => {}
                 }
             }
@@ -2126,6 +2132,22 @@ mod tests {
             let f = &a.files[0];
             assert_eq!((f.offset, f.length, f.encoding.as_deref()), want, "{body}");
         }
+    }
+
+    /// Heap and signature numbers are parsed after entity decoding, as
+    /// libxml2 hands libxar decoded text (§6.2).
+    #[test]
+    fn numbers_decode_entities() {
+        let a = toc_archive(
+            r#"<signature style="RSA"><offset>&#50;0</offset><size>2&#x30;</size></signature><file id="1"><name>Scripts</name><data><offset>20&#48;</offset><length>3&#x30;6</length><size>&#51;06</size></data></file>"#,
+        );
+        let f = &a.files[0];
+        assert_eq!(
+            (f.offset, f.length, f.size),
+            (Some(200), Some(306), Some(306))
+        );
+        let sig = a.signature.expect("signature");
+        assert_eq!((sig.offset, sig.size), (Some(20), Some(20)));
     }
 
     /// A zlib stream holding `toc` as one stored block.
