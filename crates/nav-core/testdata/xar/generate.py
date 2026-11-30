@@ -64,6 +64,13 @@ def build():
                                 b'<p:file id="1"><p:name enctype="&b;">U2NyaXB0cw==</p:name>'
                                 b'</p:file></toc></xar>')
 
+    # Encodings libxml2 decodes and a byte scanner doesn't. In UTF-7 the decoy
+    # sits in a comment (+ADwAIQAtAC0- is '<!--') and +ADw- is '<'.
+    c["toc_utf7"]         = xar(b'<?xml version="1.0" encoding="UTF-7"?>+ADwAIQAtAC0-'
+                                + scripts(b"1") + b"+AC0ALQA+-"
+                                + scripts(b"200").replace(b"<", b"+ADw-"))
+    c["toc_utf16_bom"]    = xar(b"\xff\xfe" + scripts(b"200").decode().encode("utf-16-le"))
+
     # 400 bytes -> 2000 nesting levels. Exercises the §6.2 recursion ceiling.
     deep = (b'<?xml version="1.0"?><xar><toc>'
             + b'<file><name>d</name><type>directory</type>' * 2000

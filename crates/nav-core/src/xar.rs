@@ -144,7 +144,7 @@ pub enum XarHalt {
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
-    /// The TOC inflated but is not well-formed XML we can walk, holds a
+    /// The TOC inflated but is not well-formed UTF-8 XML we can walk, holds a
     /// `<!DOCTYPE>` or other declaration, holds a base64 `<name>` that can't
     /// be decoded as libxar would, or has more namespace declarations in
     /// scope at once than NAV tracks (§6.2).
@@ -1288,6 +1288,10 @@ struct Node {
 }
 
 fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
+    if !reads_as_utf8(toc) {
+        archive.halted = Some(XarHalt::TocMalformed);
+        return;
+    }
     let mut sc = Scanner::new(toc);
     // Stack of open elements, so text is attributed to the right parent
     // (`<offset>` under `<data>` vs. under `<checksum>`).
@@ -1510,6 +1514,35 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
         });
     }
     (out, false)
+}
+
+/// Whether libxml2 reads `toc` as UTF-8, as NAV does: no UTF-16/32 byte
+/// order mark or other signature libxml2 detects in the first four bytes,
+/// and no XML declaration naming an encoding but UTF-8 or US-ASCII (§6.2).
+fn reads_as_utf8(toc: &[u8]) -> bool {
+    let b = toc.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(toc);
+    let head = b.get(..4).unwrap_or(b);
+    // UTF-16 and UCS-4, with or without a BOM, put a NUL in the first four
+    // bytes; `Lo\xA7\x94` is `<?xm` in EBCDIC.
+    if b.starts_with(b"\xFE\xFF")
+        || b.starts_with(b"\xFF\xFE")
+        || head.contains(&0)
+        || head == b"Lo\xA7\x94"
+    {
+        return false;
+    }
+    let Some(decl) = b.strip_prefix(b"<?xml") else {
+        return true;
+    };
+    if !decl.first().is_some_and(u8::is_ascii_whitespace) {
+        return true; // another processing instruction, e.g. `<?xml-stylesheet`
+    }
+    let decl = decl
+        .get(..xml::find(decl, b"?>").unwrap_or(decl.len()))
+        .unwrap_or(decl);
+    xml::attrs(decl)
+        .filter(|(name, _)| *name == b"encoding")
+        .all(|(_, v)| v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII"))
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar
@@ -1752,6 +1785,8 @@ mod tests {
             ("toc_unclosed", adversarial!("toc_unclosed")),
             ("toc_doctype_literal", adversarial!("toc_doctype_literal")),
             ("toc_dtd_subset", adversarial!("toc_dtd_subset")),
+            ("toc_utf7", adversarial!("toc_utf7")),
+            ("toc_utf16_bom", adversarial!("toc_utf16_bom")),
             ("deep_nesting", adversarial!("deep_nesting")),
             ("wide_toc", adversarial!("wide_toc")),
             ("heap_past_eof", adversarial!("heap_past_eof")),
@@ -1943,8 +1978,9 @@ mod tests {
     }
 
     /// A xar whose whole TOC document, prolog included, is `doc`.
-    fn doc_xar(doc: &str) -> Vec<u8> {
-        xar_from_zlib_toc(&stored_zlib(doc.as_bytes()), doc.len() as u64)
+    fn doc_xar(doc: impl AsRef<[u8]>) -> Vec<u8> {
+        let doc = doc.as_ref();
+        xar_from_zlib_toc(&stored_zlib(doc), doc.len() as u64)
     }
 
     /// A `<file>` named `Scripts` whose data is at heap offset `off`.
@@ -1982,10 +2018,58 @@ mod tests {
             assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{doc}");
         }
         let ok = parse(
-            &doc_xar(&format!("<?xml version=\"1.0\"?><!-- x -->{real}")),
+            &doc_xar(format!("<?xml version=\"1.0\"?><!-- x -->{real}")),
             &XarLimits::default(),
         );
         assert!(ok.expect("xar").is_complete());
+    }
+
+    /// A TOC libxml2 would decode as anything but UTF-8 halts as
+    /// `TocMalformed`; UTF-8 and US-ASCII, declared or not, read (§6.2).
+    #[test]
+    fn foreign_encodings_halt() {
+        let decoy = format!("<xar><toc>{}</toc></xar>", scripts_at(1));
+        let real = format!("<xar><toc>{}</toc></xar>", scripts_at(200));
+        // `+ADwAIQAtAC0-` and `+AC0ALQA+-` are UTF-7 for `<!--` and `-->`.
+        let utf7 = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-7\"?>+ADwAIQAtAC0-{decoy}+AC0ALQA+-{}",
+            real.replace('<', "+ADw-")
+        );
+        let utf16le: Vec<u8> = real.bytes().flat_map(|c| [c, 0]).collect();
+        let mut halts: Vec<Vec<u8>> = vec![utf7.into_bytes(), utf16le.clone()];
+        for enc in ["UTF-16", "utf-7", "ISO-8859-1", "UTF8", "EBCDIC-US"] {
+            halts.push(format!("<?xml version='1.0' encoding = '{enc}'?>{real}").into_bytes());
+        }
+        for bom in [
+            &b"\xFF\xFE"[..],
+            b"\xFE\xFF",
+            b"\xEF\xBB\xBF\xFF\xFE",
+            b"Lo\xA7\x94",
+        ] {
+            halts.push([bom, real.as_bytes()].concat());
+        }
+        halts.push([&b"\xFF\xFE"[..], &utf16le].concat());
+        for doc in &halts {
+            let a = parse(&doc_xar(doc), &XarLimits::default()).expect("xar");
+            assert_eq!(
+                a.halted,
+                Some(XarHalt::TocMalformed),
+                "{}",
+                doc.escape_ascii()
+            );
+        }
+        for decl in [
+            "",
+            "<?xml version=\"1.0\"?>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<?xml version=\"1.0\" encoding='utf-8' standalone=\"yes\"?>",
+            "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>",
+            "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        ] {
+            let a = parse(&doc_xar(format!("{decl}{real}")), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "{decl}: {:?}", a.halted);
+            assert_eq!(a.files[0].offset, Some(200), "{decl}");
+        }
     }
 
     /// A zlib stream holding `toc` as one stored block.
