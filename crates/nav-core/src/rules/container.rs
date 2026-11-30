@@ -136,12 +136,9 @@ pub(super) fn unread_container_reasons(ctx: &ScanContext) -> Vec<String> {
     reasons
 }
 
-/// True when `ctx` is ZIP-format ([`zip::is_zip_format`], read through the
-/// file): a local file header at 0, or an end record whose comment reaches
-/// the end of the file, with entries or a directory where the reader looks
-/// (prefixed, self-extracting and commented zips). Reads up to the last
-/// 64 KiB plus the end records and 4 bytes at each place the directory may
-/// start; memoized per scan. `None` if an in-range read failed.
+/// Whether `ctx` is ZIP-format ([`zip::is_zip_format`], read through the
+/// file), memoized per scan. `None` if the length is unknown or a read
+/// failed.
 pub(super) fn is_zip(ctx: &ScanContext) -> Option<bool> {
     *ctx.zip_format_cache
         .get_or_init(|| ctx.file_len.and_then(|_| zip::is_zip_format(ctx)))

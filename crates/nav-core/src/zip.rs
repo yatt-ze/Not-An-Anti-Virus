@@ -10,6 +10,7 @@
 //! disagreement between views) is reported; none of them is a finding.
 //! Hand-written per §3: every offset is bounds-checked and nothing panics.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -202,13 +203,10 @@ pub struct ZipRead {
     pub decoded: usize,
 }
 
-/// Whether `src` is ZIP-format: a local header at offset 0, or an end record
-/// whose comment ends exactly at the end and that has entries or a central
-/// directory signature where the reader looks for one ([`end_record`],
-/// [`directory_starts`]; the count may be 0, as unzip and Python ignore it).
-/// Reads the first 4 bytes, the last [`END_LEN`] and, when those do not
-/// decide, the last [`END_SEARCH_LEN`], the end records and 4 bytes at each
-/// place the directory may start. `None` if a read fails.
+/// Whether `src` is ZIP-format (§6.2): a local header at offset 0, or an end
+/// record whose comment ends at the end of `src` and whose classic or Zip64
+/// values, any of them, say it has entries or put a directory record where
+/// a reader looks. `None` if a read in range fails.
 pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
     let len = src.source_len();
     let head = src.read_range(0, len.min(4) as usize)?;
@@ -226,22 +224,60 @@ pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
     else {
         return Some(false);
     };
-    // A locator naming no Zip64 record: the reader reports that as damage.
-    let Some(end) = end_record(src, tail_at + pos as u64) else {
-        return Some(le_u16(&tail, pos + 10) != Some(0));
-    };
-    if end.entries != 0 {
+    let end_at = tail_at + pos as u64;
+    if finds_directory(src, &classic_end(&tail[pos..], end_at)?)? {
         return Some(true);
     }
-    for (start, _) in directory_starts(&end) {
-        let fits = start
-            .checked_add(CENTRAL_SIG.len() as u64)
-            .is_some_and(|end| end <= len);
-        if fits && *src.read_range(start, CENTRAL_SIG.len())? == *CENTRAL_SIG {
+    let Some(locator_at) = end_at.checked_sub(LOCATOR_LEN as u64) else {
+        return Some(false);
+    };
+    let locator = src.read_range(locator_at, LOCATOR_LEN)?;
+    if !locator.starts_with(LOCATOR_SIG) {
+        return Some(false);
+    }
+    // Where the locator says (unzip), then just before it (Python 3.9).
+    let before = locator_at.checked_sub(END64_LEN as u64);
+    for at in [le_u64(&locator, 8), before].into_iter().flatten() {
+        let Some(record) = read_within(src, at, END64_LEN)? else {
+            continue;
+        };
+        if record.starts_with(END64_SIG) && finds_directory(src, &zip64_end(&record, at)?)? {
             return Some(true);
         }
     }
     Some(false)
+}
+
+/// Whether `end` has entries or a directory record where its size puts the
+/// directory (before or after the stated start) or where it says the
+/// directory starts. `None` if a read in range fails.
+fn finds_directory<S: ByteSource + ?Sized>(src: &S, end: &End) -> Option<bool> {
+    if end.entries != 0 {
+        return Some(true);
+    }
+    let starts = [end.ends_at.checked_sub(end.size), Some(end.stated_start)];
+    for start in starts.into_iter().flatten() {
+        if read_within(src, start, CENTRAL_SIG.len())?.is_some_and(|s| *s == *CENTRAL_SIG) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// The `len` bytes at `off`: `Some(None)` if they are not all in `src`,
+/// `None` if the read fails.
+fn read_within<S: ByteSource + ?Sized>(
+    src: &S,
+    off: u64,
+    len: usize,
+) -> Option<Option<Cow<'_, [u8]>>> {
+    let fits = off
+        .checked_add(len as u64)
+        .is_some_and(|end| end <= src.source_len());
+    if !fits {
+        return Some(None);
+    }
+    src.read_range(off, len).map(Some)
 }
 
 /// The last [`END_LEN`] bytes are an end record with no comment and entries,
@@ -317,13 +353,7 @@ struct End {
 /// when a locator precedes it. `None` if a record is cut short or a locator
 /// names no Zip64 record.
 fn end_record<S: ByteSource + ?Sized>(src: &S, pos: u64) -> Option<End> {
-    let record = src.read_range(pos, END_LEN)?;
-    let mut end = End {
-        entries: u64::from(le_u16(&record, 10)?),
-        size: u64::from(le_u32(&record, 12)?),
-        stated_start: u64::from(le_u32(&record, 16)?),
-        ends_at: pos,
-    };
+    let end = classic_end(&src.read_range(pos, END_LEN)?, pos)?;
     let locator = pos
         .checked_sub(LOCATOR_LEN as u64)
         .and_then(|at| src.read_range(at, LOCATOR_LEN))
@@ -340,15 +370,30 @@ fn end_record<S: ByteSource + ?Sized>(src: &S, pos: u64) -> Option<End> {
             src.read_range(p, END64_SIG.len())
                 .is_some_and(|s| *s == *END64_SIG)
         })?;
-    let record = src.read_range(at, END64_LEN)?;
-    end.entries = le_u64(&record, 32)?;
-    end.size = le_u64(&record, 40)?;
-    end.stated_start = le_u64(&record, 48)?;
-    end.ends_at = at;
-    Some(end)
+    zip64_end(&src.read_range(at, END64_LEN)?, at)
 }
 
-/// Where a reader looks for the central directory, as (start, shift): where
+/// The values of the classic end record `record`, which is at `pos`.
+fn classic_end(record: &[u8], pos: u64) -> Option<End> {
+    Some(End {
+        entries: u64::from(le_u16(record, 10)?),
+        size: u64::from(le_u32(record, 12)?),
+        stated_start: u64::from(le_u32(record, 16)?),
+        ends_at: pos,
+    })
+}
+
+/// The values of the Zip64 end record `record`, which is at `at`.
+fn zip64_end(record: &[u8], at: u64) -> Option<End> {
+    Some(End {
+        entries: le_u64(record, 32)?,
+        size: le_u64(record, 40)?,
+        stated_start: le_u64(record, 48)?,
+        ends_at: at,
+    })
+}
+
+/// Where the reader looks for the central directory, as (start, shift): where
 /// its size puts it before the end record, if that is past the stated start
 /// (the shift a prefix adds, as Info-ZIP adjusts), then the stated start
 /// unless that is the same place.
@@ -767,12 +812,10 @@ impl Reader<'_> {
         }
     }
 
-    /// Queues every central-directory entry, from each place the directory
-    /// may start: where the end record says, and where it actually is when a
-    /// prefix shifted it (as Info-ZIP adjusts). The entry count is advisory,
-    /// as unzip and Python read it: records past it are read while they
-    /// parse and end before the end record; one that runs past it is not
-    /// read, and makes the directory short.
+    /// Queues every central-directory entry, from each of the end record's
+    /// [`directory_starts`]. Records past the entry count are read while they
+    /// parse and end before the end record; one that runs past it makes the
+    /// directory short (§6.2).
     fn central(
         &mut self,
         data: &[u8],
@@ -2584,6 +2627,10 @@ mod tests {
         cases.push(("padded directory, no entry count", padded_zero_count()));
         cases.push(("zip64, no classic entry count", zip64_zero_count(0)));
         cases.push(("directory at its stated start, no count", stated_zero()));
+        cases.push(("zip64 decoy in the prefix", zip64_prefix_decoy(1)));
+        cases.push(("zip64 decoy in the prefix, no count", zip64_prefix_decoy(0)));
+        cases.push(("dangling zip64 locator, no count", dangling_locator()));
+        cases.push(("negative prefix shift, no count", negative_shift()));
         cases
     }
 
@@ -2636,7 +2683,7 @@ mod tests {
     }
 
     /// Every file unzip, ditto or bsdtar extracts from a crafted zip is one we
-    /// scanned (§11.8). Each tool is skipped where it is missing.
+    /// detect and scan (§11.8). Each tool is skipped where it is missing.
     #[test]
     fn every_member_a_tool_extracts_is_scanned() {
         for (case, zip) in disagreement_cases() {
@@ -2647,6 +2694,9 @@ mod tests {
                 };
                 let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
                 println!("{case:<34} {tool:<15} {names:?}");
+                if !files.is_empty() {
+                    assert!(is_zip(&zip), "{case}: {tool} extracts it, not detected");
+                }
                 for (path, bytes) in &files {
                     let scanned = seen
                         .iter()
@@ -2797,29 +2847,47 @@ mod tests {
         plain(&[Spec::stored("a.txt", b"a"), hidden])
     }
 
-    /// [`walk_blocked`] with a Zip64 end record and locator whose entry
-    /// count is 1.
-    fn zip64_undercount() -> Vec<u8> {
-        let mut zip = walk_blocked();
+    /// A Zip64 end record saying `entries`, `size` and `start`.
+    fn zip64_record(entries: u64, size: u64, start: u64) -> Vec<u8> {
+        let mut record = END64_SIG.to_vec();
+        record.extend(44u64.to_le_bytes());
+        record.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for value in [entries, entries, size, start] {
+            record.extend(value.to_le_bytes());
+        }
+        record
+    }
+
+    /// A Zip64 locator naming offset `at`.
+    fn locator(at: u64) -> Vec<u8> {
+        let mut locator = LOCATOR_SIG.to_vec();
+        locator.extend([0; 4]);
+        locator.extend(at.to_le_bytes());
+        locator.extend(1u32.to_le_bytes());
+        locator
+    }
+
+    /// `zip` with a Zip64 end record saying `entries` and the classic
+    /// record's size and start, then a locator naming `named`, or the
+    /// record when `None`, before its end record.
+    fn with_zip64_end(mut zip: Vec<u8>, entries: u64, named: Option<u64>) -> Vec<u8> {
         let end = zip.len() - END_LEN;
         let size = u64::from(le_u32(&zip, end + 12).unwrap());
         let start = u64::from(le_u32(&zip, end + 16).unwrap());
-        let mut records = END64_SIG.to_vec();
-        records.extend(44u64.to_le_bytes());
-        records.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        for value in [1, 1, size, start] {
-            records.extend(value.to_le_bytes());
-        }
-        records.extend(LOCATOR_SIG);
-        records.extend([0; 4]);
-        records.extend((end as u64).to_le_bytes());
-        records.extend(1u32.to_le_bytes());
+        let mut records = zip64_record(entries, size, start);
+        records.extend(locator(named.unwrap_or(end as u64)));
         zip.splice(end..end, records);
         zip
     }
 
-    /// `a.txt` holding text, then a local record of `run.sh` ([`DECOYED`]),
-    /// and a directory record past the count of 1 that points at it.
+    /// [`walk_blocked`] with a Zip64 end record and locator whose entry
+    /// count is 1.
+    fn zip64_undercount() -> Vec<u8> {
+        with_zip64_end(walk_blocked(), 1, None)
+    }
+
+    /// `a.txt`, whose data holds a local record of `run.sh` ([`DECOYED`]),
+    /// listed by a directory record past the count of 1.
     fn overlap_undercount() -> Vec<u8> {
         let streaming = Layout {
             no_end: true,
@@ -2854,8 +2922,8 @@ mod tests {
         zip
     }
 
-    /// The entry count is advisory: a directory record past it is read, as
-    /// unzip and Python read it, though the walk cannot reach its member.
+    /// A directory record past the entry count is read, though the walk
+    /// cannot reach its member.
     #[test]
     fn undercount_is_read() {
         let (seen, r) = read_all(&with_count(walk_blocked(), 1));
@@ -2880,7 +2948,7 @@ mod tests {
     }
 
     /// An end record with no count or size still has the directory it
-    /// points at read, as unzip reads it.
+    /// points at read.
     #[test]
     fn zero_count_is_read() {
         let (seen, r) = read_all(&zero_count());
@@ -2900,9 +2968,7 @@ mod tests {
         with_count(zip, 0)
     }
 
-    /// A prefixed zip whose end record says 0 entries is found by the
-    /// directory where the record puts it, and read, as unzip and Python
-    /// read it.
+    /// A prefixed zip whose end record says 0 entries is detected and read.
     #[test]
     fn prefixed_zero_count_detected() {
         let zip = prefixed_zero_count();
@@ -2912,7 +2978,8 @@ mod tests {
     }
 
     /// An end record with no entries at the end of a file with no directory
-    /// where it points stays non-zip, from its last bytes or the wider search.
+    /// where it points stays non-zip, from its last bytes or the wider search,
+    /// with or without a locator naming nothing.
     #[test]
     fn stray_end_not_zip() {
         let mut data = b"#!/bin/sh\nexit 0\n".to_vec();
@@ -2923,21 +2990,24 @@ mod tests {
             (4096, 0),
             (120_000, 99),
             (0, 140_000),
+            (8, u32::MAX),
         ] {
-            let mut file = data.clone();
-            file.extend(END_SIG);
-            file.extend([0; 8]);
-            file.extend(size.to_le_bytes());
-            file.extend(start.to_le_bytes());
-            file.extend([0; 2]);
-            assert!(!ends_with_entries(&file[file.len() - END_LEN..]));
-            assert!(!is_zip(&file), "size {size}, start {start}");
+            for named in [None, Some(0), Some(u64::MAX)] {
+                let mut file = data.clone();
+                file.extend(named.map(locator).unwrap_or_default());
+                file.extend(END_SIG);
+                file.extend([0; 8]);
+                file.extend(size.to_le_bytes());
+                file.extend(start.to_le_bytes());
+                file.extend([0; 2]);
+                assert!(!ends_with_entries(&file[file.len() - END_LEN..]));
+                assert!(!is_zip(&file), "size {size}, start {start}, {named:?}");
+            }
         }
     }
 
-    /// `run.sh` holding [`DECOYED`] in a prefixed zip whose end record says
-    /// 0 entries and whose one directory record carries a 65,535-byte
-    /// comment, so the directory starts before the last 64 KiB.
+    /// [`prefixed_zero_count`] with a 65,535-byte record comment, so the
+    /// directory starts before the last 64 KiB.
     fn padded_zero_count() -> Vec<u8> {
         let mut zip = prefixed_zero_count();
         let cd = zip.windows(4).position(|w| w == CENTRAL_SIG).unwrap();
@@ -3025,9 +3095,8 @@ mod tests {
         assert!(kinds(&r).contains(&short), "{r:?}");
     }
 
-    /// [`walk_blocked`] with `a.txt` holding a Zip64 end record that the
-    /// locator names, saying 1 entry: the end position falls before the
-    /// directory, so `run.sh`'s record runs past it.
+    /// [`walk_blocked`] with a Zip64 end record (1 entry) in `a.txt` that
+    /// the locator names, so `run.sh`'s record runs past the end position.
     fn zip64_decoy_end() -> Vec<u8> {
         let layout = |text: &[u8]| {
             let mut hidden = Spec::deflated("run.sh", DECOYED);
@@ -3039,20 +3108,135 @@ mod tests {
         let size = u64::from(le_u32(&probe, end + 12).unwrap());
         let start = u64::from(le_u32(&probe, end + 16).unwrap());
         let mut text = b"note\n".to_vec();
-        text.extend(END64_SIG);
-        text.extend(44u64.to_le_bytes());
-        text.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        for value in [1, 1, size, start] {
-            text.extend(value.to_le_bytes());
-        }
+        text.extend(zip64_record(1, size, start));
         let mut zip = layout(&text);
         let decoy = (LOCAL_LEN + "a.txt".len() + 5) as u64;
-        let mut locator = LOCATOR_SIG.to_vec();
-        locator.extend([0; 4]);
-        locator.extend(decoy.to_le_bytes());
-        locator.extend(1u32.to_le_bytes());
-        zip.splice(end..end, locator);
+        zip.splice(end..end, locator(decoy));
         zip
+    }
+
+    /// `run.sh` ([`DECOYED`]) after a prefix holding an empty Zip64 record
+    /// the locator names; the real one (1 entry) sits before the locator,
+    /// and the commented classic record says `count`.
+    fn zip64_prefix_decoy(count: u16) -> Vec<u8> {
+        let head = b"#!/bin/sh\n";
+        let mut prefix = head.to_vec();
+        prefix.extend(zip64_record(0, 0, 0));
+        prefix.extend(b"\nexit 0\n");
+        let layout = Layout {
+            prefix,
+            ..Layout::default()
+        };
+        let zip = with_count(build(&[Spec::deflated("run.sh", DECOYED)], &layout), count);
+        let mut zip = with_zip64_end(zip, 1, Some(head.len() as u64));
+        let end = zip.len() - END_LEN;
+        zip[end + 20..].copy_from_slice(&1u16.to_le_bytes());
+        zip.push(b'c');
+        zip
+    }
+
+    /// [`prefixed_zero_count`] with a locator naming no Zip64 record before
+    /// its end record, as the comment of its one directory record.
+    fn dangling_locator() -> Vec<u8> {
+        let mut zip = prefixed_zero_count();
+        let cd = zip.windows(4).position(|w| w == CENTRAL_SIG).unwrap();
+        zip[cd + 32..cd + 34].copy_from_slice(&(LOCATOR_LEN as u16).to_le_bytes());
+        let eocd = zip.len() - END_LEN;
+        zip.splice(eocd..eocd, locator(0));
+        let eocd = zip.len() - END_LEN;
+        let size = le_u32(&zip, eocd + 12).unwrap() + LOCATOR_LEN as u32;
+        zip[eocd + 12..eocd + 16].copy_from_slice(&size.to_le_bytes());
+        zip
+    }
+
+    /// A decoy Zip64 record the locator names hides neither the classic
+    /// count nor the Zip64 record before the locator (Python 3.9's reading).
+    #[test]
+    fn zip64_decoy_detected() {
+        for count in [1, 0] {
+            let zip = zip64_prefix_decoy(count);
+            assert!(is_zip(&zip), "classic count {count}");
+            let (seen, r) = read_all(&zip);
+            assert!(has_bytes(&seen, DECOYED), "{r:?}");
+        }
+    }
+
+    /// [`prefixed_zero_count`] with its stated start and header offset 64
+    /// bytes past where they are.
+    fn negative_shift() -> Vec<u8> {
+        let mut zip = prefixed_zero_count();
+        let bias = 64 + b"#!/bin/sh\nexit 0\n".len() as u32;
+        let cd = zip.windows(4).position(|w| w == CENTRAL_SIG).unwrap();
+        let eocd = zip.len() - END_LEN;
+        for at in [cd + 42, eocd + 16] {
+            let value = le_u32(&zip, at).unwrap() + bias;
+            zip[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        zip
+    }
+
+    /// A zero-count directory before its stated start is detected; the
+    /// reader finds no directory there, a gap, and walks to the member.
+    #[test]
+    fn negative_shift_detected() {
+        let zip = negative_shift();
+        assert!(is_zip(&zip));
+        let (seen, r) = read_all(&zip);
+        assert!(has_bytes(&seen, DECOYED), "{r:?}");
+        let none = GapKind::Damaged(Damage::NoCentralDirectory);
+        assert!(kinds(&r).contains(&none), "{r:?}");
+    }
+
+    /// A locator naming no Zip64 record leaves the classic values (Python
+    /// 3.9's and bsdtar's reading).
+    #[test]
+    fn dangling_locator_detected() {
+        let zip = dangling_locator();
+        assert!(is_zip(&zip));
+        let (seen, r) = read_all(&zip);
+        assert!(has_bytes(&seen, DECOYED), "{r:?}");
+    }
+
+    /// `data` with its `fail`th read failing, as an I/O error or a refused
+    /// allowance does.
+    struct FailingRead<'d> {
+        data: &'d [u8],
+        fail: usize,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl ByteSource for FailingRead<'_> {
+        fn source_len(&self) -> u64 {
+            self.data.source_len()
+        }
+
+        fn read_range(&self, off: u64, len: usize) -> Option<Cow<'_, [u8]>> {
+            let n = self.reads.replace(self.reads.get() + 1);
+            (n != self.fail).then(|| self.data.read_range(off, len))?
+        }
+    }
+
+    /// A failed read leaves the format unknown, never "not a zip" (§11.8).
+    #[test]
+    fn failed_read_unknown() {
+        let zips = [
+            prefixed_zero_count(),
+            zip64_zero_count(0),
+            zip64_prefix_decoy(0),
+            dangling_locator(),
+            negative_shift(),
+        ];
+        for (i, zip) in zips.iter().enumerate() {
+            for fail in 0..12 {
+                let reads = std::cell::Cell::new(0);
+                let src = FailingRead {
+                    data: zip,
+                    fail,
+                    reads,
+                };
+                assert_ne!(is_zip_format(&src), Some(false), "zip {i}, read {fail}");
+            }
+        }
     }
 
     /// `a.txt`, then a directory record past the count of 1 named `ghost`,
