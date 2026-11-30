@@ -328,11 +328,23 @@ pub enum Next<'a> {
 pub struct Scanner<'a> {
     b: &'a [u8],
     pos: usize,
+    saw_declaration: bool,
 }
 
 impl<'a> Scanner<'a> {
     pub fn new(b: &'a [u8]) -> Self {
-        Scanner { b, pos: 0 }
+        Scanner {
+            b,
+            pos: 0,
+            saw_declaration: false,
+        }
+    }
+
+    /// Whether a `<!` declaration (`<!DOCTYPE`, `<!ENTITY`, …) outside
+    /// comments and CDATA has been skipped. It is skipped to its first `>`,
+    /// not parsed.
+    pub fn saw_declaration(&self) -> bool {
+        self.saw_declaration
     }
 
     /// The bytes not yet consumed.
@@ -395,6 +407,7 @@ impl<'a> Scanner<'a> {
                 }
             }
             if rest.starts_with(b"<!") {
+                self.saw_declaration = true;
                 match find(rest, b">") {
                     Some(i) => {
                         self.pos = self.pos.saturating_add(i + 1);
@@ -639,6 +652,21 @@ mod tests {
             sc.next_event(),
             Next::Event(Event::Open { name: "a", .. })
         ));
+    }
+
+    /// `saw_declaration` is set by a skipped `<!DOCTYPE>`/`<!ENTITY>`, not by
+    /// a comment, CDATA section or processing instruction.
+    #[test]
+    fn declarations_are_flagged() {
+        for (doc, flagged) in [
+            ("<?xml version=\"1.0\"?><!-- c --><![CDATA[x]]><a/>", false),
+            ("<!DOCTYPE a><a/>", true),
+            ("<a><!ENTITY e 'x'></a>", true),
+        ] {
+            let mut sc = Scanner::new(doc.as_bytes());
+            while !matches!(sc.next_event(), Next::End | Next::Bad) {}
+            assert_eq!(sc.saw_declaration(), flagged, "{doc}");
+        }
     }
 
     #[test]

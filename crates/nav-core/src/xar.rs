@@ -145,8 +145,9 @@ pub enum XarHalt {
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
     /// The TOC inflated but is not well-formed XML we can walk, holds a
-    /// base64 `<name>` that can't be decoded as libxar would, or has more
-    /// namespace declarations in scope at once than NAV tracks.
+    /// `<!DOCTYPE>` or other declaration, holds a base64 `<name>` that can't
+    /// be decoded as libxar would, or has more namespace declarations in
+    /// scope at once than NAV tracks (§6.2).
     TocMalformed,
     /// Hit `max_entries`.
     EntryLimit,
@@ -1306,7 +1307,13 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     let mut ns = Prefixes::default();
 
     loop {
-        match sc.next_event() {
+        let next = sc.next_event();
+        // libxml2 applies a DTD's entities and attribute defaults; NAV skips it.
+        if sc.saw_declaration() {
+            archive.halted = Some(XarHalt::TocMalformed);
+            break;
+        }
+        match next {
             Next::End => {
                 // Elements still open at EOF => the TOC was cut short.
                 if !elems.is_empty() {
@@ -1743,6 +1750,8 @@ mod tests {
             ("version_absurd", adversarial!("version_absurd")),
             ("toc_not_xml", adversarial!("toc_not_xml")),
             ("toc_unclosed", adversarial!("toc_unclosed")),
+            ("toc_doctype_literal", adversarial!("toc_doctype_literal")),
+            ("toc_dtd_subset", adversarial!("toc_dtd_subset")),
             ("deep_nesting", adversarial!("deep_nesting")),
             ("wide_toc", adversarial!("wide_toc")),
             ("heap_past_eof", adversarial!("heap_past_eof")),
@@ -1931,6 +1940,52 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// A xar whose whole TOC document, prolog included, is `doc`.
+    fn doc_xar(doc: &str) -> Vec<u8> {
+        xar_from_zlib_toc(&stored_zlib(doc.as_bytes()), doc.len() as u64)
+    }
+
+    /// A `<file>` named `Scripts` whose data is at heap offset `off`.
+    fn scripts_at(off: u64) -> String {
+        format!(
+            r#"<file id="1"><name>Scripts</name><type>file</type><data><offset>{off}</offset><length>300</length></data></file>"#
+        )
+    }
+
+    /// A `<!DOCTYPE>` or other declaration halts the walk as `TocMalformed`:
+    /// libxml2 reads its literals whole and applies its entities and
+    /// attribute defaults (§6.2).
+    #[test]
+    fn declarations_halt_the_walk() {
+        let decoy = format!("<xar><toc>{}</toc></xar>", scripts_at(1));
+        let real = format!("<xar><toc>{}</toc></xar>", scripts_at(200));
+        let p = "<p:file id=\"1\"><p:name>Scripts</p:name><p:data><p:offset>200</p:offset>\
+                 <p:length>300</p:length></p:data></p:file>";
+        let data = "<data><offset>200</offset><length>300</length></data>";
+        for doc in [
+            format!("<!DOCTYPE xar SYSTEM 'x>{decoy}<!--'>{real}<!--x-->"),
+            format!("<!DOCTYPE xar [<!ENTITY e 'x>{decoy}<!--'>]>{real}<!--x-->"),
+            format!(
+                "<!DOCTYPE xar [<!ATTLIST toc xmlns:p CDATA #FIXED \"urn:x\">]>\
+                 <xar><toc>{p}</toc></xar>"
+            ),
+            format!(
+                "<!DOCTYPE xar [<!ENTITY b \"base64\">]><xar><toc>\
+                 <file id=\"1\"><name enctype=\"&b;\">U2NyaXB0cw==</name>{data}</file></toc></xar>"
+            ),
+            format!("{real}<!DOCTYPE x>"),
+        ] {
+            let doc = format!("<?xml version=\"1.0\"?>{doc}");
+            let a = parse(&doc_xar(&doc), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{doc}");
+        }
+        let ok = parse(
+            &doc_xar(&format!("<?xml version=\"1.0\"?><!-- x -->{real}")),
+            &XarLimits::default(),
+        );
+        assert!(ok.expect("xar").is_complete());
     }
 
     /// A zlib stream holding `toc` as one stored block.
