@@ -137,8 +137,9 @@ pub(super) fn unread_container_reasons(ctx: &ScanContext) -> Vec<String> {
 }
 
 /// True when `ctx` is ZIP-format ([`zip::is_zip_format`]): a local file
-/// header at 0, or an end record with entries whose comment reaches the end
-/// of the file (prefixed, self-extracting and commented zips). Reads up to
+/// header at 0, or an end record whose comment reaches the end of the file,
+/// with entries or a directory where it puts one (prefixed, self-extracting
+/// and commented zips). Reads up to
 /// the last 64 KiB from the file; memoized per scan. `None` if an in-range
 /// probe could not be read.
 pub(super) fn is_zip(ctx: &ScanContext) -> Option<bool> {
