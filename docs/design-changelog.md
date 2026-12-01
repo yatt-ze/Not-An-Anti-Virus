@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.49 (2026-12-01):** §5.2: `notarized-binary` can no longer be forged by a certificate name. For a rejected binary, `spctl -a -t exec -vv` prints the signing certificate's common name verbatim as `origin=<CN>` and no `source=` line, so a self-signed certificate whose name held a newline and `source=Notarized Developer ID` made `spctl` print a forged `source=` line, and the rule took −3 off the score ("signed and notarized by Apple") while the scan stayed `Complete`. `source=` is now read only between the verdict line and the first `origin=` line, and `Notarized Developer ID` counts only on an `accepted` verdict.
+
+---
+
 **Changelog from v1.48 (2026-12-01):** §5.2, §6.2: a xar TOC is no longer read past a `<!DOCTYPE>` or other `<!` declaration, and the package is `Partial`. NAV skipped a declaration to its first `>`, while libxml2 reads a quoted literal or internal subset whole and applies the DTD's entities and `#FIXED` attribute defaults, so a DOCTYPE literal could hide the real TOC behind a decoy that only NAV read, and an entity or an `xmlns:` default could rename or relocate an entry for libxar alone. Real TOCs carry no declarations; plists and `Distribution` files keep their own handling. Nor is a TOC read when libxml2 would decode it as anything but UTF-8: an XML declaration naming an encoding other than UTF-8 or US-ASCII, a UTF-16 or UTF-32 byte order mark, or a first four bytes libxml2 takes for UTF-16, UCS-4 or EBCDIC. libxar honours the declared encoding, so a UTF-7 TOC (`+ADw-` is `<`) showed NAV a decoy in what libxar reads as a comment while libxar extracted the real `Scripts`.
 
 ---
