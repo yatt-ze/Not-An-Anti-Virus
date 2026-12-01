@@ -1029,6 +1029,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/macho_rpath_climbs_to_tmp": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_rpath_install_command": {
     "score": 23,
     "recommendation": "notify",
