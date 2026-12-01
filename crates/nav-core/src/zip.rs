@@ -814,8 +814,8 @@ impl Reader<'_> {
 
     /// Queues every central-directory entry, from each of the end record's
     /// [`directory_starts`]. Records past the entry count are read while they
-    /// parse and end before the end record; one that runs past it makes the
-    /// directory short (§6.2).
+    /// parse and end before the end record; a record signature past the count
+    /// that is not read makes the directory short (§6.2).
     fn central(
         &mut self,
         data: &[u8],
@@ -852,7 +852,8 @@ impl Reader<'_> {
                         .as_ref()
                         .is_some_and(|e| at.saturating_add(e.len) > ends_at);
                 let Some(entry) = parsed.filter(|_| !overrun) else {
-                    if counted || overrun {
+                    // Short: fewer records than the count, or a record left unread.
+                    if counted || sig_at(data, at, CENTRAL_SIG) {
                         self.gap(archive, GapKind::Damaged(Damage::CentralDirectoryShort));
                     }
                     break;
@@ -2720,6 +2721,7 @@ mod tests {
         vec![
             ("zip64 end decoy before the directory", zip64_decoy_end()),
             ("record over the end record", straddling_record()),
+            ("record past the count cut short", cut_record(32)),
         ]
     }
 
@@ -3277,6 +3279,28 @@ mod tests {
         assert!(!r.gaps.iter().any(|g| g.member.contains("ghost")), "{r:?}");
         let short = GapKind::Damaged(Damage::CentralDirectoryShort);
         assert!(kinds(&r).contains(&short), "{r:?}");
+    }
+
+    /// [`walk_blocked`] with a count of 1 and the 16-bit length at `field`
+    /// of `run.sh`'s directory record (28 name, 30 extra, 32 comment) set to
+    /// run past the end of the file.
+    fn cut_record(field: usize) -> Vec<u8> {
+        let mut zip = with_count(walk_blocked(), 1);
+        let record = zip.windows(4).rposition(|w| w == CENTRAL_SIG).unwrap();
+        zip[record + field..record + field + 2].copy_from_slice(&1000u16.to_le_bytes());
+        zip
+    }
+
+    /// A record past the count that does not parse makes the directory
+    /// short rather than ending it without a word.
+    #[test]
+    fn cut_record_gap() {
+        for field in [28, 30, 32] {
+            let (seen, r) = read_all(&cut_record(field));
+            assert!(has_bytes(&seen, b"a"), "field {field}: {r:?}");
+            let short = GapKind::Damaged(Damage::CentralDirectoryShort);
+            assert!(kinds(&r).contains(&short), "field {field}: {r:?}");
+        }
     }
 
     /// A Zip64 archive whose count is right reads no record past it.

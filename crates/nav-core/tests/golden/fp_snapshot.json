@@ -599,6 +599,14 @@
     ],
     "completeness": "partial"
   },
+  "suspicious/dropper_in_zip_past_count_cut_record.zip": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "uninspected-container"
+    ],
+    "completeness": "partial"
+  },
   "suspicious/dropper_in_zip_past_entry_count.zip": {
     "score": 20,
     "recommendation": "notify",
