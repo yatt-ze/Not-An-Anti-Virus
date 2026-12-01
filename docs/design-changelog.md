@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.54 (2026-12-01):** §5.2: an 8-bit XML plist whose declaration names an encoding other than UTF-8 or US-ASCII is no longer read as UTF-8. CoreFoundation decodes the declared encoding, so a UTF-7 `+…-` run in a LaunchAgent's `Label` carried a `Program` key that `plutil -p` and launchd saw and NAV did not; the scan read a decoy `ProgramArguments` and said no findings, `Complete`. Such a plist is now refused, so a launchd plist path is `Partial`, and `Info.plist` and entitlements are left unread, as other unreadable plists are. The check is the one xar TOCs already used (#365), now shared in `nav_core::xml`. It also refuses a malformed declaration (an unquoted or unterminated value, junk between attributes, or no closing `?>`), for plists and xar TOCs, since how CoreFoundation reads one was not measured; the declaration is read with a strict tokenizer, so a `?>` inside a quoted value no longer ends it early (#373).
+
+---
+
 **Changelog from v1.53 (2026-12-01):** §5.2: `macho-loader-anomaly` now reads `LC_DYLD_ENVIRONMENT`. dyld honours it in a main executable without the hardened runtime, so `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH` or `DYLD_FALLBACK_LIBRARY_PATH` pointing into `/tmp` took effect, yet the scan said no findings, `Complete`, while the same path as an `LC_RPATH` scored 15. Each `:`-separated element of a `DYLD_*` entry in an `MH_EXECUTE` image now goes through the same location check as dylib and rpath paths and is shown as `NAME=path`; other variable names and non-executable images (where dyld ignores the command) are skipped. Like rpaths, entries are judged whatever the hardened-runtime flag. An entry is read whole rather than to 4,096 bytes, since a `:` list has no length limit and a `/tmp` element after 4 KB of `/usr/lib:` would otherwise be missed; more than 256 entries (harmless ones can pad a real one past the cap) or 1,024 elements in one image makes the rule `NotApplicable` when nothing else scores. No new rule or weight: it stays corroboration-only (#387).
 
 ---

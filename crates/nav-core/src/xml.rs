@@ -143,6 +143,71 @@ fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
     }
 }
 
+/// False if `b` starts with an XML declaration whose `encoding` is anything
+/// but UTF-8 or US-ASCII (ASCII case-insensitive). No declaration, or none
+/// naming an encoding, is true. A malformed declaration (unquoted or
+/// unterminated value, junk, no `?>`) is false: how CoreFoundation reads one
+/// was not measured.
+pub fn declares_utf8(b: &[u8]) -> bool {
+    // XML's whitespace only: a form feed between attributes is junk.
+    fn skip_decl_ws(b: &[u8], mut pos: usize) -> usize {
+        while matches!(b.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            pos = pos.saturating_add(1);
+        }
+        pos
+    }
+    let Some(decl) = b.strip_prefix(b"<?xml") else {
+        return true;
+    };
+    if !decl.first().is_some_and(u8::is_ascii_whitespace) {
+        return true; // another processing instruction, e.g. `<?xml-stylesheet`
+    }
+    let mut pos = 0usize;
+    loop {
+        let start = pos;
+        pos = skip_decl_ws(decl, pos);
+        if decl.get(pos..).is_some_and(|r| r.starts_with(b"?>")) {
+            return true;
+        }
+        if pos == start {
+            return false; // attributes must be whitespace-separated
+        }
+        let name_start = pos;
+        while decl
+            .get(pos)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':' | b'.'))
+        {
+            pos = pos.saturating_add(1);
+        }
+        let Some(name) = decl.get(name_start..pos).filter(|n| !n.is_empty()) else {
+            return false;
+        };
+        pos = skip_decl_ws(decl, pos);
+        if decl.get(pos) != Some(&b'=') {
+            return false;
+        }
+        pos = skip_decl_ws(decl, pos.saturating_add(1));
+        let Some(&quote) = decl.get(pos).filter(|q| matches!(q, b'"' | b'\'')) else {
+            return false;
+        };
+        let value_start = pos.saturating_add(1);
+        let Some(len) = decl
+            .get(value_start..)
+            .and_then(|r| r.iter().position(|&c| c == quote))
+        else {
+            return false;
+        };
+        let value_end = value_start.saturating_add(len);
+        let value = decl.get(value_start..value_end).unwrap_or_default();
+        if name.eq_ignore_ascii_case(b"encoding")
+            && !(value.eq_ignore_ascii_case(b"UTF-8") || value.eq_ignore_ascii_case(b"US-ASCII"))
+        {
+            return false;
+        }
+        pos = value_end.saturating_add(1);
+    }
+}
+
 /// Name of the tag at `pos` (`<name ...>` or `<name/>`), consuming nothing.
 /// `None` if the cursor isn't on a start tag.
 pub fn peek_tag_name(b: &[u8], pos: usize) -> Option<&str> {
@@ -810,5 +875,42 @@ mod tests {
         assert_eq!(sc.next_event(), Next::End);
         assert_eq!(Scanner::new(b"<?pi >").next_event(), Next::Bad);
         assert_eq!(Scanner::new(b"<?>").next_event(), Next::Bad);
+    }
+
+    /// Only a declaration that names UTF-8/US-ASCII, or no encoding at all,
+    /// reads as UTF-8; a malformed declaration is refused (#373).
+    #[test]
+    fn declared_encoding() {
+        for (decl, utf8) in [
+            ("<a/>", true),
+            ("<?xml-stylesheet encoding='x'?><a/>", true),
+            ("<?xml version=\"1.0\"?>", true),
+            ("<?xml\tversion='1.0' encoding = 'utf-8'?>", true),
+            ("<?xml version=\"1.0\" encoding=\"US-ASCII\"?>", true),
+            ("<?xml version=\"1.0\" encoding=\"UTF-7\"?>", false),
+            ("<?xml version=1.0 encoding=\"UTF-7\"?>", false),
+            ("<?xml encoding=\"UTF-8\" v=1 encoding=\"UTF-7\"?>", false),
+            ("<?xml version=\"1.0\" encoding=\"UTF-7?>", false),
+            ("<?xml version=\"1.0?>\" encoding=\"UTF-7\"?>", false),
+            (
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" comment=\"encoding\"?>",
+                true,
+            ),
+            ("<?xml version=\"1.0\" ENCODING=\"UTF-7\"?>", false),
+            ("<?xml version=\"1.0\" encoding=utf-8?>", false),
+            ("<?xml version=\"1.0\"", false),
+            ("<?xml version=\"1.0\"encoding=\"UTF-7\"?>", false),
+            ("<?xml ?>", true),
+            (
+                "<?xml version=\"1.0\"\n  encoding=\"UTF-8\" standalone=\"yes\" ?>",
+                true,
+            ),
+            ("<?xml version='1?>' encoding='UTF-7'?>", false),
+            ("<?xml encoding=\"UTF-7\" encoding=\"UTF-8\"?>", false),
+            ("<?xml\x0Cversion=\"1.0\"?>", false),
+            ("<?xml version=\"1.0\"\x0Bencoding=\"UTF-7\"?>", false),
+        ] {
+            assert_eq!(declares_utf8(decl.as_bytes()), utf8, "{decl}");
+        }
     }
 }
