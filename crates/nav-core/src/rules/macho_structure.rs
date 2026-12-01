@@ -3,7 +3,8 @@
 //! Purely structural: reads what `ctx.macho()` (an offset-based scan, §5.2,
 //! #45) already recovered — load paths, code-signature presence, embedded
 //! entitlements, CodeDirectory flags — and scores two narrow anomalies: a
-//! dylib/rpath load path into a writable/transient location, and a handful
+//! dylib, rpath or `LC_DYLD_ENVIRONMENT` path into a writable/transient
+//! location, and a handful
 //! of specific "exempt me from platform protections" entitlements, most
 //! weighted higher when the binary is only ad-hoc signed rather than under a
 //! real identity (`EntitlementPolicy::WeightedByIdentity`); `get-task-allow`
@@ -16,7 +17,7 @@
 
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC};
+use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist;
 use std::collections::HashMap;
@@ -172,19 +173,20 @@ impl MachOStructureRule {
         // at least one *declared* arch couldn't be walked at all — a
         // deliberately malformed slice must not hide behind the rest coming
         // back clean.
-        let mut bad_paths: Vec<&str> = Vec::new();
-        let mut home_paths: Vec<&str> = Vec::new();
+        let mut bad_paths: Vec<String> = Vec::new();
+        let mut home_paths: Vec<String> = Vec::new();
         let mut path_weight = 0;
         let mut entitlement_buckets: HashMap<&'static str, EntitlementBucket> = HashMap::new();
         let mut entitlements_gap = false;
 
         for image in images {
-            for p in image
+            let candidates = image
                 .dylibs
                 .iter()
                 .chain(image.rpaths.iter())
-                .map(String::as_str)
-            {
+                .map(|p| (p.as_str(), None))
+                .chain(dyld_env_paths(image));
+            for (p, name) in candidates {
                 if let Some(w) = load_path_weight(p) {
                     path_weight = path_weight.max(w);
                     let list = if w == USER_HOME_PATH_WEIGHT {
@@ -192,8 +194,12 @@ impl MachOStructureRule {
                     } else {
                         &mut bad_paths
                     };
-                    if !list.contains(&p) {
-                        list.push(p);
+                    let shown = match name {
+                        Some(n) => format!("{n}={p}"),
+                        None => p.to_string(),
+                    };
+                    if !list.contains(&shown) {
+                        list.push(shown);
                     }
                 }
             }
@@ -285,6 +291,27 @@ impl MachOStructureRule {
             category: self.category(),
         }))
     }
+}
+
+/// `(path, variable name)` for each `:`-separated element of the image's
+/// `DYLD_*` `LC_DYLD_ENVIRONMENT` entries. Empty unless the image is a main
+/// executable: dyld honours the command nowhere else.
+fn dyld_env_paths(image: &MachOImage) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let entries: &[String] = if image.filetype == MH_EXECUTE {
+        &image.dyld_environment
+    } else {
+        &[]
+    };
+    entries
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .filter(|(name, _)| name.starts_with("DYLD_"))
+        .flat_map(|(name, value)| {
+            value
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(move |p| (p, Some(name)))
+        })
 }
 
 /// Combined weight of the requested entitlements: ad-hoc ones count in full;
@@ -471,6 +498,7 @@ mod tests {
     use crate::macho::tests_support::{
         synth_fat, synth_fat_with_bogus_arches, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
+        synth_macho_dyld_env,
     };
     use crate::macho::MAX_SIGNATURE_BYTES;
     use crate::test_support::write_temp_file;
@@ -571,6 +599,48 @@ mod tests {
         assert!(sig.description.contains("writable/transient"));
         assert!(sig.weight > 0 && sig.weight <= MAX_WEIGHT);
         assert_eq!(sig.category, SignalCategory::StaticSuspicion);
+    }
+
+    fn dyld_env_signal(entry: &str, filetype: Option<u32>) -> Option<MatchedSignal> {
+        let mut image = synth_macho_dyld_env(&[entry]);
+        if let Some(t) = filetype {
+            image[12..16].copy_from_slice(&t.to_le_bytes());
+        }
+        MachOStructureRule.evaluate(&ctx_for(image)).unwrap()
+    }
+
+    /// An inserted /tmp dylib scores as transient and names the variable.
+    #[test]
+    fn dyld_env_insert_flagged() {
+        let sig = dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib", None)
+            .expect("should fire");
+        assert!(sig.weight >= TRANSIENT_LOCATION_WEIGHT);
+        assert!(sig
+            .description
+            .contains("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"));
+    }
+
+    /// Only the flagged element of a `:` list is named.
+    #[test]
+    fn dyld_env_list_element() {
+        let sig = dyld_env_signal("DYLD_LIBRARY_PATH=/usr/lib:/tmp/x", None).expect("should fire");
+        assert!(sig.description.contains("DYLD_LIBRARY_PATH=/tmp/x"));
+        assert!(!sig.description.contains("/usr/lib"));
+    }
+
+    /// Non-`DYLD_` names and in-bundle relative paths score nothing.
+    #[test]
+    fn dyld_env_benign() {
+        assert!(dyld_env_signal("FOO=/tmp/x", None).is_none());
+        assert!(
+            dyld_env_signal("DYLD_LIBRARY_PATH=@executable_path/../Frameworks", None).is_none()
+        );
+    }
+
+    /// dyld ignores the command outside a main executable.
+    #[test]
+    fn dyld_env_dylib_ignored() {
+        assert!(dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/x/lib.dylib", Some(6)).is_none());
     }
 
     #[test]
@@ -1513,6 +1583,7 @@ mod fixture_gen {
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
+        synth_macho_dyld_env,
     };
     use crate::macho::CS_ADHOC;
     use std::path::Path;
@@ -1617,6 +1688,15 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Suspicious: an LC_DYLD_ENVIRONMENT inserting a /tmp dylib (#387).
+        let env_image =
+            synth_macho_dyld_env(&["DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"]);
+        std::fs::write(
+            root.join("suspicious/macho_dyld_environment_tmp"),
+            env_image,
+        )
+        .unwrap();
 
         // Suspicious: ad-hoc signed (CS_ADHOC) with disable-library-validation
         // — the higher of the two entitlement weights (#37). Benign system

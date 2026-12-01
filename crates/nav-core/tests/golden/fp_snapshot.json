@@ -987,6 +987,15 @@
     ],
     "completeness": "partial"
   },
+  "suspicious/macho_dyld_environment_tmp": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_fat_adhoc_native_self_signed_slice": {
     "score": 5,
     "recommendation": "no-action",

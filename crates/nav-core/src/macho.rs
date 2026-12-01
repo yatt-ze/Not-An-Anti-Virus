@@ -40,6 +40,7 @@ const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 const LC_REEXPORT_DYLIB: u32 = 0x8000_001f;
 const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
 const LC_RPATH: u32 = 0x8000_001c;
+const LC_DYLD_ENVIRONMENT: u32 = 0x27;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 
 // Code signature SuperBlob magics (`<Security/CSCommon.h>` / cs_blobs.h) —
@@ -94,11 +95,14 @@ pub const S_GB_ZEROFILL: u32 = 0xC;
 pub const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
 /// `mach_header.filetype` of a relocatable object (`.o`), which is never loaded.
 pub const MH_OBJECT: u32 = 0x1;
+/// `mach_header.filetype` of a main executable.
+pub const MH_EXECUTE: u32 = 0x2;
 /// `maxprot`/`initprot` bits.
 pub const VM_PROT_WRITE: u32 = 0x2;
 pub const VM_PROT_EXECUTE: u32 = 0x4;
 const MAX_DYLIBS: usize = 4096;
 const MAX_RPATHS: usize = 256;
+const MAX_DYLD_ENVIRONMENT: usize = 256;
 const MAX_LC_STR_BYTES: usize = 4096;
 const MAX_CS_BLOBS: u32 = 256;
 const MAX_ENTITLEMENTS_BYTES: usize = 256 * 1024;
@@ -207,6 +211,9 @@ pub struct MachOImage {
     pub dylibs: Vec<String>,
     /// Paths from `LC_RPATH`, in load-command order. Capped at `MAX_RPATHS`.
     pub rpaths: Vec<String>,
+    /// `NAME=value` strings from `LC_DYLD_ENVIRONMENT`, in load-command order.
+    /// Capped at `MAX_DYLD_ENVIRONMENT`.
+    pub dyld_environment: Vec<String>,
     /// Whether an `LC_CODE_SIGNATURE` load command is present — independent
     /// of whether its signature blob could actually be read.
     pub has_code_signature: bool,
@@ -757,6 +764,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let mut sections_seen = 0usize;
     let mut dylibs = Vec::new();
     let mut rpaths = Vec::new();
+    let mut dyld_environment = Vec::new();
     let mut has_code_signature = false;
     let mut entitlements = None;
     let mut code_directory_flags = None;
@@ -808,6 +816,12 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
                     rpaths.push(path);
                 }
             }
+        } else if cmd == LC_DYLD_ENVIRONMENT {
+            if dyld_environment.len() < MAX_DYLD_ENVIRONMENT {
+                if let Some(entry) = read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
+                    dyld_environment.push(entry);
+                }
+            }
         } else if cmd == LC_CODE_SIGNATURE {
             if has_code_signature {
                 // A second LC_CODE_SIGNATURE has no legitimate meaning and no
@@ -853,6 +867,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         segments_complete,
         dylibs,
         rpaths,
+        dyld_environment,
         has_code_signature,
         entitlements,
         code_directory_flags,
@@ -979,7 +994,7 @@ fn is_dylib_load_command(cmd: u32) -> bool {
 }
 
 /// Read an `lc_str` string field (a `dylib_command`'s name or a
-/// `rpath_command`'s path): a u32 offset at `cmd_off+8`, relative to
+/// `rpath_command`'s path, or an `LC_DYLD_ENVIRONMENT` entry): a u32 offset at `cmd_off+8`, relative to
 /// `cmd_off`, NUL-terminated, running no further than `cmd_end`. `None` if
 /// the offset lands outside `[cmd_off, cmd_end)`. Lossy UTF-8, capped at
 /// `max_len` bytes so a missing NUL can't read unbounded content.
@@ -1244,8 +1259,8 @@ pub(crate) mod tests_support {
     use super::{
         CSMAGIC_BLOBWRAPPER, CSMAGIC_CODEDIRECTORY, CSMAGIC_EMBEDDED_ENTITLEMENTS,
         CSMAGIC_EMBEDDED_SIGNATURE, CSSLOT_CODEDIRECTORY, CSSLOT_ENTITLEMENTS,
-        CSSLOT_SIGNATURESLOT, FAT_MAGIC, LC_CODE_SIGNATURE, LC_LOAD_DYLIB, LC_RPATH, LC_SEGMENT,
-        LC_SEGMENT_64, MH_CIGAM, MH_CIGAM_64,
+        CSSLOT_SIGNATURESLOT, FAT_MAGIC, LC_CODE_SIGNATURE, LC_DYLD_ENVIRONMENT, LC_LOAD_DYLIB,
+        LC_RPATH, LC_SEGMENT, LC_SEGMENT_64, MH_CIGAM, MH_CIGAM_64,
     };
     use std::ops::Range;
 
@@ -1427,11 +1442,27 @@ pub(crate) mod tests_support {
         (bytes, range)
     }
 
-    /// Build a `dylib_command` (or `LC_RPATH`, sharing the same `lc_str`
-    /// shape) for `path`, padded to a 4-byte cmdsize.
+    /// [`synth_macho_64`] with one `LC_DYLD_ENVIRONMENT` per entry instead of
+    /// any `LC_RPATH`.
+    pub(crate) fn synth_macho_dyld_env(entries: &[&str]) -> Vec<u8> {
+        let (mut image, _, _) = synth_macho_64_full(b"code", &[], entries, false, None);
+        // The rpath commands follow the header and the 152-byte __TEXT
+        // command and share LC_DYLD_ENVIRONMENT's layout: retag each.
+        let mut off = 32 + 152;
+        for _ in entries {
+            assert_eq!(&image[off..off + 4], &LC_RPATH.to_le_bytes());
+            image[off..off + 4].copy_from_slice(&LC_DYLD_ENVIRONMENT.to_le_bytes());
+            off += u32::from_le_bytes(image[off + 4..off + 8].try_into().unwrap()) as usize;
+        }
+        image
+    }
+
+    /// Build a `dylib_command` (or `LC_RPATH`/`LC_DYLD_ENVIRONMENT`, sharing
+    /// the same `lc_str` shape) for `path`, padded to a 4-byte cmdsize.
     pub(crate) fn lc_str_command(cmd: u32, path: &str) -> Vec<u8> {
         let name_off = 12u32; // rpath_command's fixed header length
-        let extra_off = if cmd == LC_RPATH { 12 } else { 24 };
+        let short = cmd == LC_RPATH || cmd == LC_DYLD_ENVIRONMENT;
+        let extra_off = if short { 12 } else { 24 };
         let header_len = extra_off;
         let str_bytes = path.as_bytes();
         let content_len = str_bytes.len() + 1; // + NUL
@@ -1441,7 +1472,7 @@ pub(crate) mod tests_support {
         let mut v = Vec::new();
         v.extend_from_slice(&cmd.to_le_bytes());
         v.extend_from_slice(&(cmdsize as u32).to_le_bytes());
-        if cmd == LC_RPATH {
+        if short {
             v.extend_from_slice(&name_off.to_le_bytes()); // path offset
         } else {
             v.extend_from_slice(&24u32.to_le_bytes()); // dylib.name offset
@@ -1969,7 +2000,7 @@ mod tests {
         build_segments, seg, synth_fat, synth_fat_with_bogus_arches,
         synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_duplicate_code_signature,
         synth_macho_64_full, synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
-        synth_macho_64_full_with_cds_and_cms, SegSpec,
+        synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, SegSpec,
     };
     use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
     use super::*;
@@ -2171,6 +2202,17 @@ mod tests {
             v.resize(len, 0);
             let _ = first_image(&v); // must not panic
         }
+    }
+
+    #[test]
+    fn collects_dyld_environment() {
+        let image = synth_macho_dyld_env(&["DYLD_LIBRARY_PATH=/tmp/x", "FOO=1"]);
+        let parsed = first_image(&image).unwrap();
+        assert!(parsed.rpaths.is_empty());
+        assert_eq!(
+            parsed.dyld_environment,
+            ["DYLD_LIBRARY_PATH=/tmp/x", "FOO=1"]
+        );
     }
 
     #[test]
