@@ -124,5 +124,6 @@ pub fn embedded_content_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(HighEntropyRule),
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
+        Box::new(LaunchdPersistenceRule),
     ]
 }

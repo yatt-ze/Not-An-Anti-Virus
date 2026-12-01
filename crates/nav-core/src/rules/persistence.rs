@@ -49,12 +49,13 @@ impl Rule for LaunchdPersistenceRule {
 
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let content = ctx.content.as_ref().ok_or(RuleOutcome::NotApplicable)?;
+        let name = name_path(ctx);
 
         // `launchctl` refuses anything but XML or binary, so outside a
         // LaunchAgents/LaunchDaemons directory (whose login-time scan was not
         // measured) this is checked, not unchecked, even truncated (§5.2).
         // A cut-off prefix of only whitespace could still be XML past the cap.
-        if !in_launchd_dir(&ctx.path)
+        if !in_launchd_dir(name)
             && !plist::could_be_launchd_plist(content)
             && !(ctx.truncated && plist::is_blank(content))
         {
@@ -64,16 +65,17 @@ impl Rule for LaunchdPersistenceRule {
         // A prefix of a plist can't be judged — the deciding keys may be past
         // the cap, and XML still parses from a prefix. "Couldn't check", not
         // "clean" (§10, §11.8). Scoped to plist-looking targets.
-        if ctx.truncated && (!ctx.is_file_backed() || looks_like_plist_target(&ctx.path)) {
+        if ctx.truncated && (!ctx.is_file_backed() || looks_like_plist_target(name)) {
             return Err(RuleOutcome::NotApplicable);
         }
 
         let parsed = match plist::parse_launchd(content) {
             Some(v) => v,
             None => {
-                // A file that should be a plist but won't parse is "couldn't
-                // check" (§10, §11.8); anything else isn't this rule's concern.
-                return if ctx.is_file_backed() && looks_like_plist_target(&ctx.path) {
+                // A file or member that should be a plist but won't parse is
+                // "couldn't check" (§10, §11.8), by the same name test for a
+                // member (#400).
+                return if looks_like_plist_target(name) {
                     Err(RuleOutcome::NotApplicable)
                 } else {
                     Ok(None)
@@ -325,6 +327,18 @@ fn truthy(v: Option<&PlistValue>) -> bool {
     matches!(v, Some(PlistValue::Bool(true)) | Some(PlistValue::Dict(_)))
 }
 
+/// The path the name tests read: a member's label without the leading
+/// `archive!`, so where the archive itself sits doesn't count (#400).
+fn name_path(ctx: &ScanContext) -> &Path {
+    if ctx.is_file_backed() {
+        return &ctx.path;
+    }
+    ctx.path
+        .to_str()
+        .and_then(|label| label.split_once('!'))
+        .map_or(&ctx.path, |(_, member)| Path::new(member))
+}
+
 /// Is `path` something we'd expect to *be* a plist — so a parse failure is a
 /// coverage gap rather than a non-match?
 fn looks_like_plist_target(path: &Path) -> bool {
@@ -523,6 +537,33 @@ mod tests {
             </dict></plist>";
         let path = "/Users/u/Library/LaunchAgents/com.example.plist";
         assert!(matches!(eval(path, body), Err(RuleOutcome::NotApplicable)));
+    }
+
+    /// A member's label ends in its name, so the name test applies (#400).
+    #[test]
+    fn member_name_decides_gap() {
+        let body = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict></dict></plist>";
+        let member = |label: &str| ScanContext::from_embedded_bytes(label, body.to_vec(), false);
+        for label in [
+            "a.zip!com.x.plist",
+            "a.zip!Library/LaunchDaemons/com.x",
+            "a.zip!LaunchAgents/com.x",
+        ] {
+            assert!(
+                matches!(
+                    LaunchdPersistenceRule.evaluate(&member(label)),
+                    Err(RuleOutcome::NotApplicable)
+                ),
+                "{label}"
+            );
+        }
+        let broken = b"<plist><dict><key>Label</key></plist>";
+        let xml = ScanContext::from_embedded_bytes("a.zip!notes.xml", broken.to_vec(), false);
+        assert!(matches!(LaunchdPersistenceRule.evaluate(&xml), Ok(None)));
+        // Where the archive sits is not the member's name.
+        let outer = "/Users/u/Library/LaunchAgents/a.zip!notes.txt";
+        let text = ScanContext::from_embedded_bytes(outer, b"hello".to_vec(), false);
+        assert!(matches!(LaunchdPersistenceRule.evaluate(&text), Ok(None)));
     }
 
     #[test]
