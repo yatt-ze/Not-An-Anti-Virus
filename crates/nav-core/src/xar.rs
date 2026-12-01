@@ -1323,11 +1323,13 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
         return;
     }
     let mut sc = Scanner::new(toc);
-    // Stack of open elements, so text is attributed to the right parent
-    // (`<offset>` under `<data>` vs. under `<checksum>`).
+    // Open elements as the XML nests them: well-formedness, namespace scope
+    // and the root `<signature>`.
     let mut elems: Vec<&str> = Vec::new();
-    // Each open element's scope, and the document's outside any of them.
-    let mut scopes: Vec<Scope> = Vec::new();
+    // The elements libxar has open, with their scopes, and the document's
+    // scope outside any of them. A self-closing `<file/>` stays open here
+    // (libxar sees no end tag for it), so this can run deeper than `elems`.
+    let mut ctx: Vec<(&str, Scope)> = Vec::new();
     let mut root = Scope::BeforeXar;
     let mut open_files: Vec<usize> = Vec::new();
     let mut nodes: Vec<Node> = Vec::new();
@@ -1372,14 +1374,15 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     break;
                 }
                 let name = ns.local(name);
-                let parent_elem = ancestor(&elems, 1);
-                let here = ancestor(&scopes, 1).unwrap_or(root);
+                let parent = ancestor(&ctx, 1);
+                let parent_elem = parent.map(|(n, _)| n);
+                let here = parent.map_or(root, |(_, s)| s);
                 let scope = here.child(name);
                 if matches!(scope, Scope::Xar | Scope::Toc) {
                     // libxar's loops for `<xar>` and its `<toc>` run from here
                     // to the end of the document.
                     root = scope;
-                    scopes.fill(scope);
+                    ctx.iter_mut().for_each(|c| c.1 = scope);
                     saw_toc |= scope == Scope::Toc;
                 }
                 let in_entry = here == Scope::Entry;
@@ -1405,9 +1408,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                             size: None,
                             depth: open_files.len(),
                         });
-                        if !self_closing {
-                            open_files.push(idx);
-                        }
+                        open_files.push(idx);
                     }
                     "name" if in_entry => {
                         name_b64 = ns.has_attr(attrs, "enctype", "base64");
@@ -1423,7 +1424,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     }
                     "encoding"
                         if parent_elem == Some("data")
-                            && ancestor(&scopes, 2) == Some(Scope::Entry) =>
+                            && ancestor(&ctx, 2).is_some_and(|(_, s)| s == Scope::Entry) =>
                     {
                         if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
                             n.encoding = ns.attr(attrs, "style");
@@ -1445,9 +1446,14 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
 
                 if self_closing {
                     ns.close(elems.len());
+                    // An empty `<file/>` takes what follows, up to the next
+                    // end tag, as libxar reads it.
+                    if scope == Scope::Entry {
+                        ctx.push((name, scope));
+                    }
                 } else {
                     elems.push(name);
-                    scopes.push(scope);
+                    ctx.push((name, scope));
                 }
             }
             Next::Event(Event::Close { name }) => {
@@ -1458,10 +1464,11 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 // Tolerate a stray close — entries collected so far are evidence.
                 if elems.last() == Some(&name) {
                     elems.pop();
-                    if scopes.pop() == Some(Scope::Entry) {
+                    ns.close(elems.len());
+                    // libxar ends its innermost open element at any end tag.
+                    if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
                         open_files.pop();
                     }
-                    ns.close(elems.len());
                 }
             }
             // libxar sets a value from text nodes only: CDATA and
@@ -1494,10 +1501,15 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     continue;
                 };
 
-                // Only a listed entry's own properties: text inside any other
-                // element there, an unlisted `<file>` included, is skipped.
-                let in_entry = ancestor(&scopes, 2) == Some(Scope::Entry);
-                let in_data = parent == Some("data") && ancestor(&scopes, 3) == Some(Scope::Entry);
+                // Only a listed entry's own properties, by libxar's nesting:
+                // text inside any other element there, an unlisted `<file>`
+                // included, is skipped.
+                let Some((elem, _)) = ancestor(&ctx, 1) else {
+                    continue;
+                };
+                let in_entry = ancestor(&ctx, 2).is_some_and(|(_, s)| s == Scope::Entry);
+                let in_data = ancestor(&ctx, 2).is_some_and(|(n, _)| n == "data")
+                    && ancestor(&ctx, 3).is_some_and(|(_, s)| s == Scope::Entry);
                 match elem {
                     "name" if in_entry => {
                         let text = xml::decode_entities(raw);
@@ -2315,6 +2327,45 @@ mod tests {
             let doc = format!("<?xml version=\"1.0\"?>{doc}");
             let a = parse(&doc_xar(&doc), &XarLimits::default()).expect("xar");
             assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{doc}");
+        }
+    }
+
+    /// A self-closing `<file/>` stays open, as libxar sees no end tag for
+    /// it: what follows, up to the next end tag, is its content (§6.2).
+    #[test]
+    fn self_closing_file_stays_open() {
+        let data = |off: u64| format!("<data><offset>{off}</offset><length>300</length></data>");
+        let cases = [
+            (
+                format!(
+                    r#"<file id="1"/><name>comp.pkg</name><type>directory</type><file id="2"><name>Scripts</name>{}</file>"#,
+                    data(200)
+                ),
+                vec![("comp.pkg", None), ("comp.pkg/Scripts", Some(200))],
+            ),
+            (
+                r#"<file id="1"><name>A</name><file id="2"/><name>B</name></file><file id="3"><name>C</name></file>"#
+                    .to_string(),
+                vec![("A", None), ("A/B", None), ("A/C", None)],
+            ),
+            (
+                format!(
+                    r#"<file id="1"><name>Scripts</name>{}<file id="2"/>{}</file>"#,
+                    data(200),
+                    data(1)
+                ),
+                vec![("Scripts", Some(200)), ("Scripts/<unnamed>", Some(1))],
+            ),
+        ];
+        for (body, want) in cases {
+            let a = toc_archive(&body);
+            assert!(a.is_complete(), "{body}: {:?}", a.halted);
+            let got: Vec<_> = a
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.offset))
+                .collect();
+            assert_eq!(got, want, "{body}");
         }
     }
 

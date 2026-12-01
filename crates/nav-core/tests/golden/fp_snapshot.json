@@ -783,6 +783,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_self_closing_file.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/installer_curl_pipe_preinstall_unlisted_files.pkg": {
     "score": 25,
     "recommendation": "notify",
