@@ -212,8 +212,12 @@ pub struct MachOImage {
     /// Paths from `LC_RPATH`, in load-command order. Capped at `MAX_RPATHS`.
     pub rpaths: Vec<String>,
     /// `NAME=value` strings from `LC_DYLD_ENVIRONMENT`, in load-command order.
-    /// Capped at `MAX_DYLD_ENVIRONMENT`.
+    /// Capped at `MAX_DYLD_ENVIRONMENT`; read whole, since a value is a `:`
+    /// list with no length limit.
     pub dyld_environment: Vec<String>,
+    /// False if an `LC_DYLD_ENVIRONMENT` entry was dropped: past the cap, or
+    /// its string offset out of range.
+    pub dyld_environment_complete: bool,
     /// Whether an `LC_CODE_SIGNATURE` load command is present — independent
     /// of whether its signature blob could actually be read.
     pub has_code_signature: bool,
@@ -765,6 +769,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let mut dylibs = Vec::new();
     let mut rpaths = Vec::new();
     let mut dyld_environment = Vec::new();
+    let mut dyld_environment_complete = true;
     let mut has_code_signature = false;
     let mut entitlements = None;
     let mut code_directory_flags = None;
@@ -817,10 +822,12 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
                 }
             }
         } else if cmd == LC_DYLD_ENVIRONMENT {
-            if dyld_environment.len() < MAX_DYLD_ENVIRONMENT {
-                if let Some(entry) = read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
-                    dyld_environment.push(entry);
-                }
+            if dyld_environment.len() >= MAX_DYLD_ENVIRONMENT {
+                dyld_environment_complete = false;
+            } else if let Some(entry) = read_lc_str(&r, off, cmd_end, cmdsize) {
+                dyld_environment.push(entry);
+            } else {
+                dyld_environment_complete = false;
             }
         } else if cmd == LC_CODE_SIGNATURE {
             if has_code_signature {
@@ -868,6 +875,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         dylibs,
         rpaths,
         dyld_environment,
+        dyld_environment_complete,
         has_code_signature,
         entitlements,
         code_directory_flags,
@@ -993,11 +1001,12 @@ fn is_dylib_load_command(cmd: u32) -> bool {
     )
 }
 
-/// Read an `lc_str` string field (a `dylib_command`'s name or a
-/// `rpath_command`'s path, or an `LC_DYLD_ENVIRONMENT` entry): a u32 offset at `cmd_off+8`, relative to
-/// `cmd_off`, NUL-terminated, running no further than `cmd_end`. `None` if
-/// the offset lands outside `[cmd_off, cmd_end)`. Lossy UTF-8, capped at
-/// `max_len` bytes so a missing NUL can't read unbounded content.
+/// Read an `lc_str` string field (a `dylib_command`'s name, an
+/// `rpath_command`'s path or an `LC_DYLD_ENVIRONMENT` entry): a u32 offset
+/// at `cmd_off+8`, relative to `cmd_off`, NUL-terminated, running no
+/// further than `cmd_end` or `max_len` bytes (pass `cmdsize` to read it
+/// whole). `None` if the offset lands outside `[cmd_off, cmd_end)`. Lossy
+/// UTF-8.
 fn read_lc_str(r: &Reader, cmd_off: usize, cmd_end: usize, max_len: usize) -> Option<String> {
     let rel = r.u32(cmd_off.checked_add(8)?)? as usize;
     let start = cmd_off.checked_add(rel)?;
@@ -2213,6 +2222,28 @@ mod tests {
             parsed.dyld_environment,
             ["DYLD_LIBRARY_PATH=/tmp/x", "FOO=1"]
         );
+        assert!(parsed.dyld_environment_complete);
+    }
+
+    /// An entry past the cap is a gap, and a long `:` list is read whole.
+    #[test]
+    fn dyld_environment_limits() {
+        let filler = vec!["A=1"; MAX_DYLD_ENVIRONMENT + 1];
+        assert!(
+            !first_image(&synth_macho_dyld_env(&filler))
+                .unwrap()
+                .dyld_environment_complete
+        );
+
+        let mut bad_offset = synth_macho_dyld_env(&["DYLD_LIBRARY_PATH=/tmp/x"]);
+        let lc = 32 + 152;
+        bad_offset[lc + 8..lc + 12].copy_from_slice(&0xffffu32.to_le_bytes());
+        let parsed = first_image(&bad_offset).unwrap();
+        assert!(parsed.dyld_environment.is_empty() && !parsed.dyld_environment_complete);
+
+        let long = format!("DYLD_LIBRARY_PATH={}/tmp/x", "/usr/lib:".repeat(600));
+        let parsed = first_image(&synth_macho_dyld_env(&[&long])).unwrap();
+        assert_eq!(parsed.dyld_environment, [long]);
     }
 
     #[test]

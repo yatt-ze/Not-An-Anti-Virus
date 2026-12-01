@@ -4,8 +4,8 @@
 //! #45) already recovered — load paths, code-signature presence, embedded
 //! entitlements, CodeDirectory flags — and scores two narrow anomalies: a
 //! dylib, rpath or `LC_DYLD_ENVIRONMENT` path into a writable/transient
-//! location, and a handful
-//! of specific "exempt me from platform protections" entitlements, most
+//! location, and a handful of specific "exempt me from platform
+//! protections" entitlements, most
 //! weighted higher when the binary is only ad-hoc signed rather than under a
 //! real identity (`EntitlementPolicy::WeightedByIdentity`); `get-task-allow`
 //! is the exception — Xcode Debug builds are always ad-hoc and always request it, so
@@ -20,7 +20,7 @@ use crate::context::ScanContext;
 use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Weight for at least one dylib/rpath load path in a writable/transient
 /// location. Flat, not per-path — the anomaly is "loads from somewhere an
@@ -178,14 +178,23 @@ impl MachOStructureRule {
         let mut path_weight = 0;
         let mut entitlement_buckets: HashMap<&'static str, EntitlementBucket> = HashMap::new();
         let mut entitlements_gap = false;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut env_gap = false;
 
         for image in images {
+            let mut env: Vec<_> = dyld_env_paths(image).take(MAX_DYLD_ENV_PATHS + 1).collect();
+            if env.len() > MAX_DYLD_ENV_PATHS
+                || (image.filetype == MH_EXECUTE && !image.dyld_environment_complete)
+            {
+                env.truncate(MAX_DYLD_ENV_PATHS);
+                env_gap = true;
+            }
             let candidates = image
                 .dylibs
                 .iter()
                 .chain(image.rpaths.iter())
                 .map(|p| (p.as_str(), None))
-                .chain(dyld_env_paths(image));
+                .chain(env);
             for (p, name) in candidates {
                 if let Some(w) = load_path_weight(p) {
                     path_weight = path_weight.max(w);
@@ -198,7 +207,7 @@ impl MachOStructureRule {
                         Some(n) => format!("{n}={p}"),
                         None => p.to_string(),
                     };
-                    if !list.contains(&shown) {
+                    if seen.insert(shown.clone()) {
                         list.push(shown);
                     }
                 }
@@ -266,7 +275,7 @@ impl MachOStructureRule {
         }
 
         if findings.is_empty() {
-            return if entitlements_gap || skipped_slices > 0 {
+            return if entitlements_gap || env_gap || skipped_slices > 0 {
                 Err(RuleOutcome::NotApplicable)
             } else {
                 Ok(None)
@@ -292,6 +301,9 @@ impl MachOStructureRule {
         }))
     }
 }
+
+/// `:` elements judged per image; more is a gap, not clean (§11.8).
+const MAX_DYLD_ENV_PATHS: usize = 1024;
 
 /// `(path, variable name)` for each `:`-separated element of the image's
 /// `DYLD_*` `LC_DYLD_ENVIRONMENT` entries. Empty unless the image is a main
@@ -641,6 +653,35 @@ mod tests {
     #[test]
     fn dyld_env_dylib_ignored() {
         assert!(dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/x/lib.dylib", Some(6)).is_none());
+    }
+
+    /// A `/tmp` element past 4096 bytes of a list is still judged.
+    #[test]
+    fn dyld_env_long_list() {
+        let long = format!("DYLD_LIBRARY_PATH={}/tmp/x", "/usr/lib:".repeat(600));
+        let sig = dyld_env_signal(&long, None).expect("should fire");
+        assert!(sig.description.contains("DYLD_LIBRARY_PATH=/tmp/x"));
+    }
+
+    /// Too many elements, or entries past the parser's cap, are a gap.
+    #[test]
+    fn dyld_env_over_cap() {
+        let many = format!(
+            "DYLD_LIBRARY_PATH={}",
+            "/usr/lib:".repeat(MAX_DYLD_ENV_PATHS + 1)
+        );
+        let ctx = ctx_for(synth_macho_dyld_env(&[&many]));
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx),
+            Err(RuleOutcome::NotApplicable)
+        ));
+
+        let filler = vec!["A=1"; 257];
+        let ctx = ctx_for(synth_macho_dyld_env(&filler));
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx),
+            Err(RuleOutcome::NotApplicable)
+        ));
     }
 
     #[test]
