@@ -8,6 +8,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+mod common;
+use common::CommandOutputExt;
 
 use sha2::{Digest, Sha256};
 
@@ -214,7 +216,7 @@ esac"#,
     }
 
     fn update(&self) -> Output {
-        self.cmd(&["update"]).output().unwrap()
+        self.cmd(&["update"]).output_retry().unwrap()
     }
 
     /// After a refusal: the binary and receipt are byte-identical, and no
@@ -270,7 +272,10 @@ fn update_ok() {
     );
     assert_eq!(err(&o), "");
 
-    let v = Command::new(fx.navctl()).arg("--version").output().unwrap();
+    let v = Command::new(fx.navctl())
+        .arg("--version")
+        .output_retry()
+        .unwrap();
     assert_eq!(out(&v), format!("navctl {NEW}\n"));
     let m = fs::metadata(fx.navctl()).unwrap().permissions().mode() & 0o777;
     assert_eq!(m, 0o755);
@@ -372,7 +377,7 @@ fn already_current() {
     let o = fx
         .cmd(&["update"])
         .env("NAV_TEST_LATEST", VERSION)
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
@@ -389,7 +394,7 @@ fn newer_than_latest() {
     let o = fx
         .cmd(&["update"])
         .env("NAV_TEST_LATEST", "0.0.1")
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
@@ -406,7 +411,7 @@ fn bad_latest() {
     let o = fx
         .cmd(&["update"])
         .env("NAV_TEST_LATEST", "1.2")
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert!(
@@ -421,7 +426,7 @@ fn bad_latest() {
 fn check_available() {
     let fx = Fx::new("check-new");
     let before = fx.snapshot();
-    let o = fx.cmd(&["update", "--check"]).output().unwrap();
+    let o = fx.cmd(&["update", "--check"]).output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
@@ -436,7 +441,7 @@ fn check_none() {
     let o = fx
         .cmd(&["update", "--check"])
         .env("NAV_TEST_LATEST", VERSION)
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
@@ -448,7 +453,10 @@ fn check_none() {
 #[test]
 fn check_json() {
     let fx = Fx::new("check-json");
-    let o = fx.cmd(&["update", "--check", "--json"]).output().unwrap();
+    let o = fx
+        .cmd(&["update", "--check", "--json"])
+        .output_retry()
+        .unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
@@ -457,7 +465,7 @@ fn check_json() {
     let o = fx
         .cmd(&["update", "--check", "--json"])
         .env("NAV_TEST_LATEST", "0.0.1")
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
@@ -469,7 +477,7 @@ fn check_json() {
 #[test]
 fn json_needs_check() {
     let fx = Fx::new("json-alone");
-    let o = fx.cmd(&["update", "--json"]).output().unwrap();
+    let o = fx.cmd(&["update", "--json"]).output_retry().unwrap();
     assert!(!o.status.success());
     assert!(err(&o).contains("--check"), "{}", err(&o));
 }
@@ -480,7 +488,7 @@ fn check_error() {
     let o = fx
         .cmd(&["update", "--check", "--json"])
         .env("NAV_TEST_LATEST", "x")
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(out(&o), "");
@@ -490,7 +498,7 @@ fn check_error() {
 fn check_unmanaged() {
     let fx = Fx::new("check-unmanaged");
     fs::remove_file(fx.receipt()).unwrap();
-    let o = fx.cmd(&["update", "--check"]).output().unwrap();
+    let o = fx.cmd(&["update", "--check"]).output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
@@ -529,7 +537,7 @@ fn other_binary() {
         .env_clear()
         .env("HOME", &fx.home)
         .env("NAV_TEST_LATEST", NEW)
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
@@ -554,7 +562,7 @@ fn elsewhere_no_receipt(name: &str, keep_managed_path: bool) -> String {
         .env_clear()
         .env("HOME", &fx.home)
         .env("NAV_TEST_LATEST", NEW)
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     err(&o)
@@ -613,7 +621,7 @@ fn brew_install() {
         .env_clear()
         .env("HOME", &fx.home)
         .env("NAV_TEST_LATEST", NEW)
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
@@ -655,7 +663,7 @@ fn root_refused() {
     let o = fx
         .cmd(&["update"])
         .env("NAV_TEST_ROOT", "1")
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
@@ -757,7 +765,7 @@ fn version_hangs() {
     let o = fx
         .cmd(&["update"])
         .env("NAV_TEST_VERSION_MS", "500")
-        .output()
+        .output_retry()
         .unwrap();
     assert!(t.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(o.status.code(), Some(4));
@@ -874,7 +882,7 @@ fn deleted_managed() {
         .env_clear()
         .env("HOME", &fx.home)
         .env("NAV_TEST_LATEST", NEW)
-        .output()
+        .output_retry()
         .unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(
@@ -892,7 +900,7 @@ fn check_drifted() {
     let mut data = fs::read(fx.navctl()).unwrap();
     data.push(0);
     fs::write(fx.navctl(), data).unwrap();
-    let o = fx.cmd(&["update", "--check"]).output().unwrap();
+    let o = fx.cmd(&["update", "--check"]).output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
@@ -900,18 +908,90 @@ fn check_drifted() {
             "navctl {NEW} is available (you have {VERSION})\nNothing was changed. Reinstall it with: {SCRIPT}\n"
         )
     );
-    let o = fx.cmd(&["update", "--check", "--json"]).output().unwrap();
+    let o = fx
+        .cmd(&["update", "--check", "--json"])
+        .output_retry()
+        .unwrap();
     assert_eq!(
         out(&o),
         format!("{{\"current\":\"{VERSION}\",\"latest\":\"{NEW}\",\"update_available\":true}}\n")
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn retries_busy_executable() {
+    let fx = Fx::new("retry-busy");
+    let mut writer = Some(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(fx.navctl())
+            .unwrap(),
+    );
+    let mut attempts = 0;
+
+    let mut cmd = Command::new(fx.navctl());
+    cmd.arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let child = common::retry_etxtbsy(|| {
+        attempts += 1;
+        let result = cmd.spawn();
+
+        if attempts == 1 {
+            assert_eq!(
+                result.as_ref().unwrap_err().raw_os_error(),
+                Some(libc::ETXTBSY)
+            );
+            drop(writer.take());
+        }
+
+        result
+    })
+    .unwrap();
+
+    let output = child.wait_with_output().unwrap();
+
+    assert!(attempts >= 2);
+    assert!(output.status.success());
+    assert_eq!(out(&output), format!("navctl {VERSION}\n"));
+}
+
+#[test]
+fn busy_retry_is_bounded() {
+    let mut attempts = 0;
+
+    let error = common::retry_etxtbsy(|| {
+        attempts += 1;
+        Err::<(), _>(std::io::Error::from_raw_os_error(libc::ETXTBSY))
+    })
+    .unwrap_err();
+
+    assert_eq!(attempts, 101);
+    assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+}
+
+#[test]
+fn busy_retry_preserves_other_errors() {
+    let mut attempts = 0;
+
+    let error = common::retry_etxtbsy(|| {
+        attempts += 1;
+        Err::<(), _>(std::io::Error::from_raw_os_error(libc::ENOENT))
+    })
+    .unwrap_err();
+
+    assert_eq!(attempts, 1);
+    assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
+}
+
 #[test]
 fn check_bad_target() {
     let fx = Fx::new("check-target");
     fx.write_receipt(&fx.navctl(), "riscv64-apple-darwin", None);
-    let o = fx.cmd(&["update", "--check"]).output().unwrap();
+    let o = fx.cmd(&["update", "--check"]).output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),

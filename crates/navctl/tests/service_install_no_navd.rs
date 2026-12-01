@@ -4,6 +4,8 @@
 #![cfg(unix)]
 
 use std::process::Command;
+mod common;
+use common::CommandOutputExt;
 
 #[test]
 fn missing_navd_refused() {
@@ -16,7 +18,7 @@ fn missing_navd_refused() {
 
     let out = Command::new(&navctl)
         .args(["service", "install"])
-        .output()
+        .output_retry()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -42,7 +44,7 @@ fn navd_present_needs_root() {
 
     let out = Command::new(&navctl)
         .args(["service", "install"])
-        .output()
+        .output_retry()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
