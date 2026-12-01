@@ -1614,18 +1614,7 @@ fn reads_as_utf8(toc: &[u8]) -> bool {
     {
         return false;
     }
-    let Some(decl) = b.strip_prefix(b"<?xml") else {
-        return true;
-    };
-    if !decl.first().is_some_and(u8::is_ascii_whitespace) {
-        return true; // another processing instruction, e.g. `<?xml-stylesheet`
-    }
-    let decl = decl
-        .get(..xml::find(decl, b"?>").unwrap_or(decl.len()))
-        .unwrap_or(decl);
-    xml::attrs(decl)
-        .filter(|(name, _)| *name == b"encoding")
-        .all(|(_, v)| v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII"))
+    xml::declares_utf8(b)
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar

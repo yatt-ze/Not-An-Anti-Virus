@@ -143,6 +143,24 @@ fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
     }
 }
 
+/// False if `b` starts with an XML declaration whose `encoding` is anything
+/// but UTF-8 or US-ASCII (ASCII case-insensitive). No declaration, or none
+/// naming an encoding, is true.
+pub fn declares_utf8(b: &[u8]) -> bool {
+    let Some(decl) = b.strip_prefix(b"<?xml") else {
+        return true;
+    };
+    if !decl.first().is_some_and(u8::is_ascii_whitespace) {
+        return true; // another processing instruction, e.g. `<?xml-stylesheet`
+    }
+    let decl = decl
+        .get(..find(decl, b"?>").unwrap_or(decl.len()))
+        .unwrap_or(decl);
+    attrs(decl)
+        .filter(|(name, _)| *name == b"encoding")
+        .all(|(_, v)| v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII"))
+}
+
 /// Name of the tag at `pos` (`<name ...>` or `<name/>`), consuming nothing.
 /// `None` if the cursor isn't on a start tag.
 pub fn peek_tag_name(b: &[u8], pos: usize) -> Option<&str> {
