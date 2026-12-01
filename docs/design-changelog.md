@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.55 (2026-12-01):** §5.2: the `suspicious-strings` Mach-O cap (14) no longer applies to a file `sh file` runs as a script. A 32-byte Mach-O header with no load commands parsed as a slice, so the shell script after it was capped: five intent patterns scored 19 instead of 70. bash and zsh run a file as text unless a NUL comes before the first newline in its first 80 bytes, and a cputype starting with `\n` passes that while the kernel refuses the file. The cap now needs such a NUL too, which every real Mach-O header has (#389).
+
+---
+
 **Changelog from v1.54 (2026-12-01):** §5.2: an 8-bit XML plist whose declaration names an encoding other than UTF-8 or US-ASCII is no longer read as UTF-8. CoreFoundation decodes the declared encoding, so a UTF-7 `+…-` run in a LaunchAgent's `Label` carried a `Program` key that `plutil -p` and launchd saw and NAV did not; the scan read a decoy `ProgramArguments` and said no findings, `Complete`. Such a plist is now refused, so a launchd plist path is `Partial`, and `Info.plist` and entitlements are left unread, as other unreadable plists are. The check is the one xar TOCs already used (#365), now shared in `nav_core::xml`. It also refuses a malformed declaration (an unquoted or unterminated value, junk between attributes, or no closing `?>`), for plists and xar TOCs, since how CoreFoundation reads one was not measured; the declaration is read with a strict tokenizer, so a `?>` inside a quoted value no longer ends it early (#373).
 
 ---
