@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.53 (2026-12-01):** §5.2: `macho-loader-anomaly` now reads `LC_DYLD_ENVIRONMENT`. dyld honours it in a main executable without the hardened runtime, so `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH` or `DYLD_FALLBACK_LIBRARY_PATH` pointing into `/tmp` took effect, yet the scan said no findings, `Complete`, while the same path as an `LC_RPATH` scored 15. Each `:`-separated element of a `DYLD_*` entry in an `MH_EXECUTE` image now goes through the same location check as dylib and rpath paths and is shown as `NAME=path`; other variable names and non-executable images (where dyld ignores the command) are skipped. Like rpaths, entries are judged whatever the hardened-runtime flag. An entry is read whole rather than to 4,096 bytes, since a `:` list has no length limit and a `/tmp` element after 4 KB of `/usr/lib:` would otherwise be missed; more than 256 entries (harmless ones can pad a real one past the cap) or 1,024 elements in one image makes the rule `NotApplicable` when nothing else scores. No new rule or weight: it stays corroboration-only (#387).
+
+---
+
 **Changelog from v1.52 (2026-12-01):** §5.2: the parser reads CodeDirectory flags from the one CodeDirectory xnu enforces, the strongest hash type (sha1, then sha256-truncated, sha256, sha384; the first on a tie), instead of ORing every CodeDirectory's flags. A weaker sha1 CodeDirectory carrying `linker-signed` beside a hand ad-hoc sha256 one made a zipped or non-native-slice binary read as linker-signed and score 0 instead of 3, while `codesign -dvvv` reports `flags=0x2(adhoc)`. A CodeDirectory whose declared length ends before its hash type, or of a type xnu rejects, is skipped: it can neither add bits nor make the flags unknown, which would lower entitlement scores (#386).
 
 ---
