@@ -36,7 +36,10 @@ pub(crate) enum SigningKind {
     LinkerSigned,
     /// A real identity that does not chain to an Apple anchor.
     SelfSigned,
-    /// Any other real identity, Apple's included.
+    /// A real identity whose signature does not verify.
+    Invalid,
+    /// Any other real identity, Apple's included. Its Team ID is kept only
+    /// when the anchor check passed; otherwise it is not comparable.
     Signed,
 }
 
@@ -146,8 +149,10 @@ fn signer_mismatch(members: &[Member], main: usize) -> Mismatch {
         .filter(|(i, m)| *i != main && m.facts.is_macho && !in_nested_app(&m.rel))
         .filter_map(|(_, m)| m.facts.signing.as_ref())
         .collect();
-    let Some(team) = majority_team(&siblings) else {
-        return Mismatch::Clean;
+    let team = match majority_team(&siblings) {
+        Majority::Team(team) => team,
+        Majority::Unknown => return Mismatch::Unchecked,
+        Majority::None => return Mismatch::Clean,
     };
     let Some(signing) = main_facts.signing.as_ref() else {
         return Mismatch::Unchecked;
@@ -185,7 +190,7 @@ fn signer_mismatch(members: &[Member], main: usize) -> Mismatch {
     })
 }
 
-/// `summary`'s Team ID, only for a real (Apple-anchored) identity:
+/// `summary`'s Team ID, only for an identity the anchor check verified:
 /// `codesign -dv` prints the CodeDirectory's claim unverified.
 fn trusted_team(summary: &SigningSummary) -> Option<&str> {
     (summary.kind == SigningKind::Signed)
@@ -193,19 +198,38 @@ fn trusted_team(summary: &SigningSummary) -> Option<&str> {
         .flatten()
 }
 
+/// What the siblings' trusted Team IDs add up to.
+#[derive(Debug, PartialEq, Eq)]
+enum Majority<'a> {
+    Team(&'a str),
+    None,
+    /// No majority, but real identities with an unknown Team ID could make one.
+    Unknown,
+}
+
 /// The Team ID shared by at least 2/3 of `siblings`, if there are enough of them.
-fn majority_team<'a>(siblings: &[&'a SigningSummary]) -> Option<&'a str> {
+fn majority_team<'a>(siblings: &[&'a SigningSummary]) -> Majority<'a> {
     if siblings.len() < MIN_SIBLINGS {
-        return None;
+        return Majority::None;
     }
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for team in siblings.iter().filter_map(|s| trusted_team(s)) {
         *counts.entry(team).or_default() += 1;
     }
-    counts
-        .into_iter()
-        .find(|&(_, n)| n * 3 >= siblings.len() * 2)
-        .map(|(team, _)| team)
+    let is_majority = |n: usize| n * 3 >= siblings.len() * 2;
+    if let Some((team, _)) = counts.iter().find(|&(_, &n)| is_majority(n)) {
+        return Majority::Team(team);
+    }
+    let unknown = siblings
+        .iter()
+        .filter(|s| s.kind == SigningKind::Signed && s.team_id.is_none())
+        .count();
+    let best = counts.values().max().copied().unwrap_or(0);
+    if unknown > 0 && is_majority(best + unknown) {
+        Majority::Unknown
+    } else {
+        Majority::None
+    }
 }
 
 fn load_signal(target: &MemberFacts) -> MatchedSignal {
@@ -405,6 +429,7 @@ mod tests {
             SigningKind::AdHoc,
             SigningKind::LinkerSigned,
             SigningKind::SelfSigned,
+            SigningKind::Invalid,
         ] {
             let b = bundle(Some(summary(kind, None, true)), 4, true);
             assert_eq!(mismatch_weight(&b), Some(MISMATCH_WEAK_WEIGHT), "{kind:?}");
@@ -589,6 +614,29 @@ mod tests {
             f.as_slice(),
             [(0, Finding::NotApplicable(MISMATCH_ID))]
         ));
+    }
+
+    /// Siblings whose Team ID is unknown could hold the majority: a gap,
+    /// never clean. An invalid sibling's claim never votes (#378).
+    #[test]
+    fn unknown_siblings_unchecked() {
+        let mut b = bundle(Some(adhoc(true)), 1, true);
+        for i in 0..2 {
+            let unknown = summary(SigningKind::Signed, None, true);
+            b.push(member(&format!("Contents/MacOS/H{i}"), Some(unknown), &[]));
+        }
+        let f = findings(&b, Some(0));
+        assert!(matches!(
+            f.as_slice(),
+            [(0, Finding::NotApplicable(MISMATCH_ID))]
+        ));
+
+        let mut b = bundle(Some(adhoc(true)), 1, true);
+        for i in 0..2 {
+            let invalid = summary(SigningKind::Invalid, Some(TEAM), true);
+            b.push(member(&format!("Contents/MacOS/H{i}"), Some(invalid), &[]));
+        }
+        assert!(findings(&b, Some(0)).is_empty());
     }
 
     /// dyld resolves on a case-insensitive volume, so the check does too.

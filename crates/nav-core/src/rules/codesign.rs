@@ -1102,23 +1102,31 @@ fn team_identifier(stderr: &str) -> Option<String> {
 
 /// Summary of a file's signing from reports the rules already cached on
 /// `ctx`; never spawns a tool. `None` if `codesign -dv` did not run or did
-/// not give a usable report.
+/// not give a usable report. Without a cached signer check, a real
+/// identity's Team ID is unknown.
 pub(crate) fn signing_summary(ctx: &ScanContext) -> Option<SigningSummary> {
     let (success, stderr) = ctx.codesign_dv_cache.get()?.as_ref()?;
     let status = classify_dv(*success, stderr).ok()?;
+    let check = match ctx.signer_check_cache.get() {
+        Some(Some((code, stderr))) => classify_signer_check(*code, stderr).ok(),
+        _ => None,
+    };
     let flags = single_code_directory_line(stderr).and_then(code_directory_flags);
     let kind = match status {
         DvStatus::Unsigned => SigningKind::Unsigned,
         DvStatus::AdHocManual => SigningKind::AdHoc,
         DvStatus::AdHocLinkerSigned => SigningKind::LinkerSigned,
-        DvStatus::Signed => match ctx.signer_check_cache.get() {
-            Some(Some((Some(3), _))) => SigningKind::SelfSigned,
+        DvStatus::Signed => match check {
+            Some(SignerCheck::Unanchored) => SigningKind::SelfSigned,
+            Some(SignerCheck::Invalid) => SigningKind::Invalid,
             _ => SigningKind::Signed,
         },
     };
+    // Only an anchor check that passed vouches for the CodeDirectory's claim.
+    let anchored = status == DvStatus::Signed && check == Some(SignerCheck::Anchored);
     Some(SigningSummary {
         kind,
-        team_id: if status == DvStatus::Signed {
+        team_id: if anchored {
             team_identifier(stderr)
         } else {
             None
@@ -1167,6 +1175,9 @@ mod tests {
         assert_eq!(signing_summary(&c), None);
         let report = dv("0x10000(runtime)", "ABCDE12345");
         c.codesign_dv_cache.set(Some((true, report))).unwrap();
+        c.signer_check_cache
+            .set(Some((Some(0), String::new())))
+            .unwrap();
         let s = signing_summary(&c).unwrap();
         assert_eq!(s.kind, SigningKind::Signed);
         assert_eq!(s.team_id.as_deref(), Some("ABCDE12345"));
@@ -1188,6 +1199,45 @@ mod tests {
             .set(Some((Some(3), String::new())))
             .unwrap();
         assert_eq!(signing_summary(&c).unwrap().kind, SigningKind::SelfSigned);
+    }
+
+    /// A Team ID is trusted only after the anchor check passed (#378): a
+    /// broken self-signed signature exits 1, not 3.
+    #[test]
+    fn broken_signature_team_untrusted() {
+        let c = ctx("s1", b"x");
+        c.codesign_dv_cache
+            .set(Some((true, dv("0x0(none)", "MXGJJ98X76"))))
+            .unwrap();
+        let verify = "/x/B.app/Contents/MacOS/B: invalid Info.plist (plist or signature have been modified)\nIn architecture: arm64\n";
+        c.signer_check_cache
+            .set(Some((Some(1), verify.to_string())))
+            .unwrap();
+        let s = signing_summary(&c).unwrap();
+        assert_eq!(s.kind, SigningKind::Invalid);
+        assert_eq!(s.team_id, None);
+    }
+
+    /// An unsigned slice, an unclassified failure, or no signer check at all
+    /// leaves the Team ID unknown (#378).
+    #[test]
+    fn unchecked_anchor_team_unknown() {
+        let unsigned = "/x/B: code object is not signed at all\n".to_string();
+        for check in [
+            None,
+            Some((Some(1), unsigned)),
+            Some((Some(2), String::new())),
+        ] {
+            let c = ctx("s2", b"x");
+            c.codesign_dv_cache
+                .set(Some((true, dv("0x0(none)", "MXGJJ98X76"))))
+                .unwrap();
+            if let Some(check) = check {
+                c.signer_check_cache.set(Some(check)).unwrap();
+            }
+            let s = signing_summary(&c).unwrap();
+            assert_eq!((s.kind, s.team_id), (SigningKind::Signed, None));
+        }
     }
 
     /// A skipped anchor check is unknown, not "not verified": the rule keeps
