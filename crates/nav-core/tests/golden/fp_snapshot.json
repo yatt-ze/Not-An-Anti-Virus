@@ -702,6 +702,24 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_char_ref_offset.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_comment_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/installer_curl_pipe_preinstall_gzip_cut_midstream.pkg": {
     "score": 25,
     "recommendation": "notify",
@@ -729,7 +747,52 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_nested_data_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_nested_toc_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/installer_curl_pipe_preinstall_octal_offset.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_repeated_enctype.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_self_closing_file.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_unlisted_files.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [

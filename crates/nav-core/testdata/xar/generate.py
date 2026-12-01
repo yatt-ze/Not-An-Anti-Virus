@@ -52,6 +52,25 @@ def build():
     c["toc_not_xml"]      = xar(b"\x00\x01\x02 binary junk, inflates fine, isn't xml")
     c["toc_unclosed"]     = xar(b'<?xml version="1.0"?><xar><toc><file id="1"><name>x')
 
+    # A DOCTYPE literal or internal subset libxml2 reads whole, hiding a decoy
+    # TOC that a scanner stopping at the first '>' would read instead.
+    def scripts(off):
+        return (b'<xar><toc><file id="1"><name>Scripts</name><type>file</type><data><offset>'
+                + off + b'</offset><length>300</length></data></file></toc></xar>')
+    c["toc_doctype_literal"] = xar(b'<?xml version="1.0"?><!DOCTYPE xar SYSTEM \'x>'
+                                   + scripts(b"1") + b"<!--'>" + scripts(b"200") + b"<!--x-->")
+    c["toc_dtd_subset"]   = xar(b'<?xml version="1.0"?><!DOCTYPE xar [<!ATTLIST toc xmlns:p'
+                                b' CDATA #FIXED "urn:x"><!ENTITY b "base64">]><xar><toc>'
+                                b'<p:file id="1"><p:name enctype="&b;">U2NyaXB0cw==</p:name>'
+                                b'</p:file></toc></xar>')
+
+    # Encodings libxml2 decodes and a byte scanner doesn't. In UTF-7 the decoy
+    # sits in a comment (+ADwAIQAtAC0- is '<!--') and +ADw- is '<'.
+    c["toc_utf7"]         = xar(b'<?xml version="1.0" encoding="UTF-7"?>+ADwAIQAtAC0-'
+                                + scripts(b"1") + b"+AC0ALQA+-"
+                                + scripts(b"200").replace(b"<", b"+ADw-"))
+    c["toc_utf16_bom"]    = xar(b"\xff\xfe" + scripts(b"200").decode().encode("utf-16-le"))
+
     # 400 bytes -> 2000 nesting levels. Exercises the §6.2 recursion ceiling.
     deep = (b'<?xml version="1.0"?><xar><toc>'
             + b'<file><name>d</name><type>directory</type>' * 2000
