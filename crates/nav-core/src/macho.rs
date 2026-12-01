@@ -64,6 +64,10 @@ const MAX_ALTERNATE_CODEDIRECTORIES: u32 = 5;
 /// signing identity's certificate chain, when there is one.
 const CSSLOT_SIGNATURESLOT: u32 = 0x10000;
 
+/// CodeDirectory `hashType` values xnu accepts, weakest first (`hashPriorities`
+/// in xnu's ubc_subr.c): sha1, sha256-truncated, sha256, sha384.
+const CS_HASH_PRIORITIES: [u8; 4] = [1, 3, 2, 4];
+
 /// `CS_ADHOC`, from `<Security/CSCommon.h>`'s `CodeDirectory` flag bits:
 /// ad-hoc signed, no real identity. Shared by the `codesign`-backed rules
 /// (parsed from `codesign -dv` text) and `macho-loader-anomaly` (read
@@ -211,13 +215,12 @@ pub struct MachOImage {
     /// no signature, no entitlements blob in the SuperBlob, and a signature
     /// region lying past the bytes this parser holds (a truncated capture).
     pub entitlements: Option<Vec<u8>>,
-    /// Bitwise OR of `flags` (`CS_ADHOC` etc., `<Security/CSCommon.h>`) across
-    /// every CodeDirectory found in the embedded code signature's
-    /// SuperBlob — slot 0 and the 5 alternate CodeDirectory slots XNU also
-    /// accepts (`0x1000`..`0x1005`, cs_blobs.h), since an attacker can put
-    /// its only ad-hoc CodeDirectory in an alternate slot. `None` if there's
-    /// no signature, no CodeDirectory found, or the signature region lies
-    /// past the bytes this parser holds — never read as "not ad-hoc".
+    /// `flags` (`CS_ADHOC` etc., `<Security/CSCommon.h>`) of the CodeDirectory
+    /// xnu enforces: the strongest hash type among slot 0 and the 5 alternate
+    /// slots, the first on a tie; a CodeDirectory too short or of a hash type
+    /// xnu rejects is skipped. `None` if there's no signature, no usable
+    /// CodeDirectory, or the signature region lies past the bytes held —
+    /// never read as "not ad-hoc".
     pub code_directory_flags: Option<u32>,
     /// Whether the signature's SuperBlob contains a non-empty CMS blob
     /// wrapper (`CSSLOT_SIGNATURESLOT`/`CSMAGIC_BLOBWRAPPER`, length > 8): a
@@ -1011,7 +1014,7 @@ fn is_codedirectory_slot(slot_type: u32) -> bool {
             .contains(&slot_type)
 }
 
-/// Recover the entitlements, the OR of every CodeDirectory's `flags`, and
+/// Recover the entitlements, the enforced CodeDirectory's `flags`, and
 /// whether a non-empty CMS blob wrapper is present, in one bounded walk of the
 /// SuperBlob's blob index. `dataoff`/`datasize` are the `LC_CODE_SIGNATURE`
 /// fields; `base` is where the image begins in `data`. `None` if the region
@@ -1040,6 +1043,8 @@ fn extract_signature_facts_checked(
     }
 
     let mut facts = SignatureFacts::default();
+    // (rank, flags) of the strongest usable CodeDirectory so far.
+    let mut best_cd: Option<(usize, u32)> = None;
 
     for i in 0..count as usize {
         // CS_BlobIndex: type(4), offset(4) — offset relative to `sig_off`.
@@ -1058,13 +1063,13 @@ fn extract_signature_facts_checked(
         {
             facts.entitlements = extract_blob_payload(data, blob_off, sig_end);
         } else if is_codedirectory_slot(slot_type) && magic == CSMAGIC_CODEDIRECTORY {
-            // CodeDirectory: magic(4)@0, length(4)@4, version(4)@8, flags(4)@12.
-            // OR every CD's flags together: any one of them carrying CS_ADHOC
-            // means the binary is ad-hoc, wherever XNU found that CD (#37).
-            if blob_off.checked_add(16)? <= sig_end {
-                if let Some(flags) = be_u32(data, blob_off.checked_add(12)?) {
-                    facts.code_directory_flags =
-                        Some(facts.code_directory_flags.unwrap_or(0) | flags);
+            // CodeDirectory: flags(4)@12, hashType(1)@37. xnu enforces only the
+            // strongest one's flags, so a weaker decoy can't add bits (#386).
+            // An unusable one is skipped: xnu would reject the signature, and
+            // treating it as unknown would lower entitlement scores.
+            if let Some((rank, flags)) = code_directory_rank_flags(data, blob_off, sig_end) {
+                if best_cd.is_none_or(|(best, _)| rank > best) {
+                    best_cd = Some((rank, flags));
                 }
             }
         } else if slot_type == CSSLOT_SIGNATURESLOT && magic == CSMAGIC_BLOBWRAPPER {
@@ -1079,7 +1084,21 @@ fn extract_signature_facts_checked(
             }
         }
     }
+    facts.code_directory_flags = best_cd.map(|(_, flags)| flags);
     Some(facts)
+}
+
+/// A CodeDirectory's hash-type rank (index into [`CS_HASH_PRIORITIES`]) and
+/// `flags`. `None` if its declared length or the region ends before
+/// `hashType`, or xnu rejects the type.
+fn code_directory_rank_flags(data: &[u8], blob_off: usize, sig_end: usize) -> Option<(usize, u32)> {
+    let declared_len = be_u32(data, blob_off.checked_add(4)?)? as usize;
+    if declared_len < 38 || blob_off.checked_add(declared_len)? > sig_end {
+        return None;
+    }
+    let hash_type = *data.get(blob_off + 37)?;
+    let rank = CS_HASH_PRIORITIES.iter().position(|&t| t == hash_type)?;
+    Some((rank, be_u32(data, blob_off + 12)?))
 }
 
 /// Read a `CS_GenericBlob`'s payload (magic(4), length(4, total incl.
@@ -1468,6 +1487,29 @@ pub(crate) mod tests_support {
         v
     }
 
+    pub(crate) const CS_HASHTYPE_SHA1: u8 = 1;
+    pub(crate) const CS_HASHTYPE_SHA256: u8 = 2;
+
+    /// A minimal 44-byte CodeDirectory: `flags`@12, hashSize@36, `hash_type`@37.
+    pub(crate) fn code_directory_blob(flags: u32, hash_type: u8) -> Vec<u8> {
+        let mut cd = Vec::new();
+        cd.extend_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes());
+        cd.extend_from_slice(&44u32.to_be_bytes());
+        cd.extend_from_slice(&0x0002_0400u32.to_be_bytes()); // version
+        cd.extend_from_slice(&flags.to_be_bytes());
+        cd.resize(36, 0);
+        cd.push(if hash_type == CS_HASHTYPE_SHA1 {
+            20
+        } else {
+            32
+        });
+        cd.push(hash_type);
+        cd.push(0); // platform
+        cd.push(12); // pageSize
+        cd.resize(44, 0);
+        cd
+    }
+
     /// A code-signature SuperBlob holding, in slot order, one CodeDirectory
     /// blob per `(slot_type, flags)` pair in `cds` and an optional
     /// entitlements blob (`entitlements_xml`, if given), plus the
@@ -1487,13 +1529,7 @@ pub(crate) mod tests_support {
     ) -> Vec<u8> {
         let mut entries: Vec<(u32, Vec<u8>)> = Vec::new();
         for &(slot_type, flags) in cds {
-            // Minimal CodeDirectory: magic(4), length(4), version(4), flags(4).
-            let mut cd = Vec::new();
-            cd.extend_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes());
-            cd.extend_from_slice(&16u32.to_be_bytes());
-            cd.extend_from_slice(&0x0002_0400u32.to_be_bytes()); // version
-            cd.extend_from_slice(&flags.to_be_bytes());
-            entries.push((slot_type, cd));
+            entries.push((slot_type, code_directory_blob(flags, CS_HASHTYPE_SHA256)));
         }
         if let Some(xml) = entitlements_xml {
             let mut blob = Vec::new();
@@ -1935,6 +1971,7 @@ mod tests {
         synth_macho_64_full, synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
         synth_macho_64_full_with_cds_and_cms, SegSpec,
     };
+    use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
     use super::*;
 
     /// Every slice `scan_ranged` walks, treating `data` as the whole file.
@@ -2302,27 +2339,118 @@ mod tests {
         assert_ne!(flags & CS_ADHOC, 0);
     }
 
-    /// A CodeDirectory in slot 0 saying "real identity" must not shadow an
-    /// ad-hoc one sitting in an alternate slot — the OR must catch it (#37).
+    /// A signed image whose SuperBlob holds exactly `blobs` (slot, blob).
+    fn image_with_blobs(blobs: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let index_len = 12 + 8 * blobs.len();
+        let total = index_len + blobs.iter().map(|(_, b)| b.len()).sum::<usize>();
+        let mut sb = Vec::new();
+        sb.extend_from_slice(&CSMAGIC_EMBEDDED_SIGNATURE.to_be_bytes());
+        sb.extend_from_slice(&(total as u32).to_be_bytes());
+        sb.extend_from_slice(&(blobs.len() as u32).to_be_bytes());
+        let mut cursor = index_len as u32;
+        for (slot, blob) in blobs {
+            sb.extend_from_slice(&slot.to_be_bytes());
+            sb.extend_from_slice(&cursor.to_be_bytes());
+            cursor += blob.len() as u32;
+        }
+        for (_, blob) in blobs {
+            sb.extend_from_slice(blob);
+        }
+        let (mut image, _, sig_off) = synth_macho_64_full(b"code", &[], &[], true, None);
+        image.truncate(sig_off);
+        image.extend_from_slice(&sb);
+        // LC_CODE_SIGNATURE follows the 32-byte header and the 152-byte __TEXT command.
+        let lc = 32 + 152;
+        assert_eq!(&image[lc..lc + 4], &LC_CODE_SIGNATURE.to_le_bytes());
+        image[lc + 12..lc + 16].copy_from_slice(&(sb.len() as u32).to_le_bytes());
+        image
+    }
+
+    fn enforced_flags(blobs: &[(u32, Vec<u8>)]) -> Option<u32> {
+        let img = first_image(&image_with_blobs(blobs)).unwrap();
+        assert_eq!(img.signature_region, SignatureRegion::Read);
+        img.code_directory_flags
+    }
+
+    /// xnu takes flags from the strongest CodeDirectory only: a weaker sha1
+    /// decoy can't add `CS_LINKER_SIGNED` to a hand ad-hoc sha256 one (#386).
     #[test]
-    fn ad_hoc_flag_from_slot_0_plus_alternate_is_ored_in() {
-        let (image, _, _) = synth_macho_64_full_with_cds(
-            b"code",
-            &[],
-            &[],
-            true,
-            None,
-            &[
-                (CSSLOT_CODEDIRECTORY, 0x10000), // slot 0: identity, no CS_ADHOC
-                (CSSLOT_ALTERNATE_CODEDIRECTORIES, CS_ADHOC), // alternate: ad-hoc
-            ],
-        );
-        let flags = first_image(&image).unwrap().code_directory_flags.unwrap();
-        assert_ne!(
-            flags & CS_ADHOC,
-            0,
-            "any CD being ad-hoc must OR in as ad-hoc"
-        );
+    fn strongest_cd_flags() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, CS_HASHTYPE_SHA1),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    /// A stronger ad-hoc CD in an alternate slot beats an identity CD in
+    /// slot 0, as in xnu (#37).
+    #[test]
+    fn stronger_alternate_cd_wins() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(0x10000, CS_HASHTYPE_SHA1),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    #[test]
+    fn tied_cds_first_wins() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, CS_HASHTYPE_SHA256),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    /// A CD whose declared length ends before `hashType` is skipped, even
+    /// when the next blob's bytes would read as a stronger type.
+    #[test]
+    fn short_cd_skipped() {
+        let mut short = code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, CS_HASHTYPE_SHA256);
+        short[4..8].copy_from_slice(&20u32.to_be_bytes());
+        let flags = enforced_flags(&[
+            (CSSLOT_CODEDIRECTORY, short),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA1),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    /// A CD of a hash type xnu rejects is skipped, not ranked.
+    #[test]
+    fn unknown_hash_type_skipped() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, 9),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
     }
 
     /// A signature region fully held, but whose CodeDirectory blob is cut
@@ -2337,7 +2465,7 @@ mod tests {
             .windows(4)
             .position(|w| w == LC_CODE_SIGNATURE.to_le_bytes())
             .expect("LC_CODE_SIGNATURE present");
-        // index (12 + 8*1 entry = 20 bytes) + 12 bytes into the 16-byte CD
+        // index (12 + 8*1 entry = 20 bytes) + 12 bytes into the 44-byte CD
         // blob: sig_end lands inside the CD, short of the flags field.
         let new_datasize = 20u32 + 12;
         image[lc_off + 12..lc_off + 16].copy_from_slice(&new_datasize.to_le_bytes());

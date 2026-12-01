@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.52 (2026-12-01):** §5.2: the parser reads CodeDirectory flags from the one CodeDirectory xnu enforces, the strongest hash type (sha1, then sha256-truncated, sha256, sha384; the first on a tie), instead of ORing every CodeDirectory's flags. A weaker sha1 CodeDirectory carrying `linker-signed` beside a hand ad-hoc sha256 one made a zipped or non-native-slice binary read as linker-signed and score 0 instead of 3, while `codesign -dvvv` reports `flags=0x2(adhoc)`. A CodeDirectory whose declared length ends before its hash type, or of a type xnu rejects, is skipped: it can neither add bits nor make the flags unknown, which would lower entitlement scores (#386).
+
+---
+
 **Changelog from v1.51 (2026-12-01):** §5.8: `bundle-signer-mismatch` trusts a Team ID only after the signer check passes. `codesign --team-identifier` writes any Team ID into a self-signed signature, and the summary distrusted it only when the check exited 3, so a self-signed main executable broken after signing (exit 1) counted as properly signed and matched the vendor's Team ID: the bundle scored 5 instead of 13. A signature that does not verify now scores like a self-signed one (weight 6), and an unsigned slice, an unclassified check or no check at all leaves the Team ID unknown, so the rule is `NotApplicable` rather than clean; so is a bundle whose majority such unknown members could swing (#378).
 
 ---
