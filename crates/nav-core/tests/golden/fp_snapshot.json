@@ -935,6 +935,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/launch_agent_in_zip.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/launchd_differing_repeated_program.plist": {
     "score": 16,
     "recommendation": "notify",

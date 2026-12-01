@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.56 (2026-12-02):** §5.2, §6.2: `launchd-persistence-plist` now runs on ZIP members and package `Scripts` members. Before, members went through the entropy, strings and phishing rules only, so a zip holding a LaunchAgent with `RunAtLoad`+`KeepAlive` and a program in `/Users/Shared/.updater` scanned clean and `Complete`. Its content findings join `zip-member-suspicious` (still capped at 20); the location finding stays file-only. A member named like a plist (`.plist`, or under `LaunchAgents`/`LaunchDaemons`) that will not parse is a gap, so the archive is `Partial`, matching a file on disk. Widening the gap to every XML-looking member was rejected: an ordinary non-UTF-8 XML resource would go `Partial`, and a content sniff cannot see a UTF-7 or UTF-16 `<plist>` anyway (#400).
+
+---
+
 **Changelog from v1.55 (2026-12-01):** §5.2: the `suspicious-strings` Mach-O cap (14) no longer applies to a file `sh file` runs as a script. A 32-byte Mach-O header with no load commands parsed as a slice, so the shell script after it was capped: five intent patterns scored 19 instead of 70. bash and zsh run a file as text unless a NUL comes before the first newline in its first 80 bytes, and a cputype starting with `\n` passes that while the kernel refuses the file. The cap now needs such a NUL too, which every real Mach-O header has (#389).
 
 ---

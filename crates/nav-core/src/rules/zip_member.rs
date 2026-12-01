@@ -324,6 +324,49 @@ mod tests {
         ScanContext::from_embedded_bytes("t.zip", zip, false)
     }
 
+    const AGENT: &[u8] = br#"<plist version="1.0"><dict>
+        <key>Label</key><string>com.example.update</string>
+        <key>Program</key><string>/Users/x/Library/.cache/update</string>
+        <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+    </dict></plist>"#;
+
+    /// CoreFoundation decodes UTF-7; NAV refuses it (#373).
+    const UTF7_PLIST: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict>\
+        <key>Label</key><string>x+ADw-</string></dict></plist>";
+
+    /// A launchd job in a zip is scored like one on disk (#400).
+    #[test]
+    fn launch_agent_member_scored() {
+        let zip = plain(&[Spec::stored(
+            "Library/LaunchAgents/com.example.update.plist",
+            AGENT,
+        )]);
+        let signal = member_signal(&ctx(zip)).expect("the job scores");
+        assert!(
+            signal.description.contains("launchd job"),
+            "{}",
+            signal.description
+        );
+        assert!(
+            !signal.description.contains("staged"),
+            "a member has no real location"
+        );
+    }
+
+    /// A plist-named member that won't parse is a gap; any other name is not.
+    #[test]
+    fn unparsed_plist_member_gap() {
+        let zip = plain(&[Spec::stored("com.example.update.plist", UTF7_PLIST)]);
+        let gap = container_signal(&ctx(zip)).expect("a gap");
+        assert!(
+            gap.description.contains("member not fully scanned"),
+            "{}",
+            gap.description
+        );
+        let zip = plain(&[Spec::stored("notes.xml", UTF7_PLIST)]);
+        assert!(container_signal(&ctx(zip)).is_none());
+    }
+
     fn member_signal(ctx: &ScanContext) -> Option<MatchedSignal> {
         ZipMemberRule.evaluate(ctx).unwrap()
     }

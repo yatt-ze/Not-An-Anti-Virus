@@ -14,9 +14,12 @@
 
 use super::container::unread_container_reasons;
 use super::zip_member::{inspection_with, ZipInspection};
-use super::{embedded_content_ruleset, Rule, RuleOutcome, UninspectedContainerRule, ZipMemberRule};
+use super::{
+    embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
+    ZipMemberRule,
+};
 use crate::context::ScanContext;
-use crate::model::{MatchedSignal, SignalCategory};
+use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
 use crate::zip::ZipLimits;
@@ -696,12 +699,22 @@ impl ScriptsScanned {
             .as_deref()
             .is_some_and(|c| c.starts_with(b"PK\x03\x04"));
         if !read || !starts_as_zip {
-            let signals = scan_context(&ctx, &embedded_content_ruleset()).signals;
-            self.findings.record(prefix, &signals);
+            let result = scan_context(&ctx, &embedded_content_ruleset());
+            self.findings.record(prefix, &result.signals);
+            // A plist member that would not parse is unchecked (#400); other
+            // rules' gaps on extracted bytes are expected and not counted.
+            self.nested_gap |= !truncated && result.coverage_gaps.contains(&launchd_gap());
         }
         // Reads the zip cached by `zips.inspect`, never again.
         self.nested_gap |= !matches!(UninspectedContainerRule.evaluate(&ctx), Ok(None));
         zips.decoded = zips.decoded.saturating_add(ctx.decoded_bytes() as usize);
+    }
+}
+
+/// The gap the launchd rule leaves on a plist-named member it could not parse.
+fn launchd_gap() -> CoverageGap {
+    CoverageGap::RuleNotApplicable {
+        rule: LaunchdPersistenceRule.id().to_string(),
     }
 }
 
@@ -2534,6 +2547,23 @@ mod tests {
             .expect("the dropper scores");
         assert!(signal.description.contains("postinstall"));
         assert!(c.marked_incomplete("installer-script-suspicious"));
+    }
+
+    /// A plist-named `Scripts` member that won't parse is a gap (#400).
+    #[test]
+    fn unparsed_plist_member_partial() {
+        let utf7 = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict>\
+            <key>Label</key><string>x+ADw-</string></dict></plist>";
+        let pkg = pkg_with_script_member(("com.example.plist", utf7), false);
+        assert!(matches!(
+            InstallerScriptRule.evaluate(&ctx("d.pkg", &pkg)),
+            Err(RuleOutcome::NotApplicable)
+        ));
+        let pkg = pkg_with_script_member(("notes.xml", utf7), false);
+        assert!(matches!(
+            InstallerScriptRule.evaluate(&ctx("d.pkg", &pkg)),
+            Ok(None)
+        ));
     }
 
     /// A ZIP read in full inside `Scripts` stays a clean read.

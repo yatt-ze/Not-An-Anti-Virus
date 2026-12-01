@@ -71,9 +71,10 @@ impl Rule for LaunchdPersistenceRule {
         let parsed = match plist::parse_launchd(content) {
             Some(v) => v,
             None => {
-                // A file that should be a plist but won't parse is "couldn't
-                // check" (§10, §11.8); anything else isn't this rule's concern.
-                return if ctx.is_file_backed() && looks_like_plist_target(&ctx.path) {
+                // A file or member that should be a plist but won't parse is
+                // "couldn't check" (§10, §11.8); a member's label ends in its
+                // name, so the same name test applies (#400).
+                return if looks_like_plist_target(&ctx.path) {
                     Err(RuleOutcome::NotApplicable)
                 } else {
                     Ok(None)
@@ -523,6 +524,25 @@ mod tests {
             </dict></plist>";
         let path = "/Users/u/Library/LaunchAgents/com.example.plist";
         assert!(matches!(eval(path, body), Err(RuleOutcome::NotApplicable)));
+    }
+
+    /// A member's label ends in its name, so the name test applies (#400).
+    #[test]
+    fn member_name_decides_gap() {
+        let body = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict></dict></plist>";
+        let member = |label: &str| ScanContext::from_embedded_bytes(label, body.to_vec(), false);
+        for label in ["a.zip!com.x.plist", "a.zip!Library/LaunchDaemons/com.x"] {
+            assert!(
+                matches!(
+                    LaunchdPersistenceRule.evaluate(&member(label)),
+                    Err(RuleOutcome::NotApplicable)
+                ),
+                "{label}"
+            );
+        }
+        let broken = b"<plist><dict><key>Label</key></plist>";
+        let xml = ScanContext::from_embedded_bytes("a.zip!notes.xml", broken.to_vec(), false);
+        assert!(matches!(LaunchdPersistenceRule.evaluate(&xml), Ok(None)));
     }
 
     #[test]
