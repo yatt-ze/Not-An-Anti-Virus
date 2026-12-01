@@ -532,7 +532,7 @@ mod xml_reader {
         }
 
         fn skip_prolog(&mut self) {
-            self.skip_junk();
+            self.pos = xml::skip_prolog(self.b, self.pos);
         }
 
         /// Name of the tag the cursor is on (`<name ...>` or `<name/>`), without
@@ -842,6 +842,54 @@ mod tests {
             let all: Vec<_> = v.get_all("RunAtLoad").filter_map(|x| x.as_bool()).collect();
             assert_eq!(all, [false, true]);
         }
+    }
+
+    /// `<!-->` and `<!--->` open a comment that runs to the next `-->`, as
+    /// CoreFoundation reads it (§5.2).
+    #[test]
+    fn short_comment_openers() {
+        for opener in ["<!-->", "<!--->"] {
+            let xml = format!(
+                "<plist><dict>{opener}<key>Decoy</key><string>x</string>-->\
+                 <key>Real</key><string>y</string></dict></plist>"
+            );
+            let v = parse(xml.as_bytes()).expect("parses");
+            assert_eq!(
+                v.get("Real").and_then(|x| x.as_str()),
+                Some("y"),
+                "{opener}"
+            );
+            assert!(v.get("Decoy").is_none(), "{opener}");
+        }
+    }
+
+    /// Before the root element a `<?>` runs to the next `?>`, as
+    /// CoreFoundation reads it (§5.2).
+    #[test]
+    fn prolog_short_pi() {
+        let xml = "<?xml version=\"1.0\"?><?><plist><dict><key>Decoy</key><string>d</string>\
+                   </dict></plist> ?><plist><dict><key>Real</key><string>r</string></dict></plist>";
+        let v = parse(xml.as_bytes()).expect("parses");
+        assert_eq!(v.get("Real").and_then(|x| x.as_str()), Some("r"));
+        assert!(v.get("Decoy").is_none());
+    }
+
+    /// Inside the root element a `<?>` ends at its own `>`, in a dict or an
+    /// array, as CoreFoundation reads it (§5.2).
+    #[test]
+    fn content_short_pi() {
+        let xml = "<plist version=\"1.0\"><?><dict><key>Label</key><string>x</string>\
+                   <key>ProgramArguments</key><array><?><string>/Users/Shared/.x/payload</string>\
+                   <?x?><string>/usr/bin/true</string></array><?><key>RunAtLoad</key><true/>\
+                   <?x?></dict></plist>";
+        let v = parse(xml.as_bytes()).expect("parses");
+        let args = v
+            .get("ProgramArguments")
+            .and_then(|a| a.as_array())
+            .expect("array");
+        let args: Vec<_> = args.iter().filter_map(|a| a.as_str()).collect();
+        assert_eq!(args, ["/Users/Shared/.x/payload", "/usr/bin/true"]);
+        assert!(v.get("RunAtLoad").is_some());
     }
 
     #[test]

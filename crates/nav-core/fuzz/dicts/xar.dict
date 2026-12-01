@@ -4,3 +4,8 @@ zlib_default="\x78\x9c"
 zlib_best="\x78\xda"
 gzip="\x1f\x8b\x08"
 bzip2="BZh9"
+# TOC XML shapes libxml2 reads differently from a naive scanner.
+comment_short="<!-->"
+comment_dash="<!--->"
+comment_end="-->"
+pi_empty="<?>"

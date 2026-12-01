@@ -3654,4 +3654,17 @@ mod tests {
         assert!(ns.count.is_empty() && ns.stack.is_empty());
         assert_eq!(ns.local("a:file"), "a:file");
     }
+
+    /// A `<data>` after `<!-->` or `<!--->` is inside a comment and does not
+    /// relocate the entry (§6.2).
+    #[test]
+    fn short_comment_hides_data() {
+        for opener in ["<!-->", "<!--->"] {
+            let a = toc_archive(&format!(
+                r#"<file id="1"><name>Scripts</name><type>file</type><data><offset>200</offset><length>300</length></data>{opener}<data><offset>1</offset><length>2</length></data>--></file>"#
+            ));
+            assert!(a.is_complete(), "{opener}: {:?}", a.halted);
+            assert_eq!(a.files[0].offset, Some(200), "{opener}");
+        }
+    }
 }

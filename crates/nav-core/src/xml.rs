@@ -97,28 +97,47 @@ pub fn skip_ws(b: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// Skip whitespace, comments, processing instructions and the DOCTYPE. Loops,
-/// not recurses (a long run of comments would overflow the stack). An
-/// unterminated construct consumes the rest of the buffer.
-pub fn skip_junk(b: &[u8], mut pos: usize) -> usize {
+/// Skip whitespace, comments, processing instructions and the DOCTYPE inside
+/// the root element. Loops, not recurses (a long run of comments would
+/// overflow the stack). An unterminated construct consumes the rest of the
+/// buffer.
+pub fn skip_junk(b: &[u8], pos: usize) -> usize {
+    skip(b, pos, false)
+}
+
+/// [`skip_junk`] before the root element, where CoreFoundation ends `<?>` at
+/// the next `?>` rather than at its own `>` (§5.2).
+pub fn skip_prolog(b: &[u8], pos: usize) -> usize {
+    skip(b, pos, true)
+}
+
+fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
     loop {
         pos = skip_ws(b, pos);
         let rest = match b.get(pos..) {
             Some(r) => r,
             None => return b.len(),
         };
-        let closer: &[u8] = if rest.starts_with(b"<!--") {
-            b"-->"
+        // Where the closer search starts: after `<!--`, so `<!-->` opens a
+        // comment (as to libxml2 and CoreFoundation), and for `<?` only in
+        // the prolog, so `<?>` in content is whole.
+        let (opener, closer): (usize, &[u8]) = if rest.starts_with(b"<!--") {
+            (4, b"-->")
         } else if rest.starts_with(b"<?") {
-            b"?>"
+            (if prolog { 2 } else { 1 }, b"?>")
         } else if rest.starts_with(b"<!") {
             // DOCTYPE (a plist's has no internal subset); stop at the next '>'.
-            b">"
+            (2, b">")
         } else {
             return pos;
         };
-        match find(rest, closer) {
-            Some(i) => pos = pos.saturating_add(i).saturating_add(closer.len()),
+        match rest.get(opener..).and_then(|r| find(r, closer)) {
+            Some(i) => {
+                pos = pos
+                    .saturating_add(opener)
+                    .saturating_add(i)
+                    .saturating_add(closer.len())
+            }
             None => return b.len(),
         }
     }
@@ -340,9 +359,10 @@ impl<'a> Scanner<'a> {
             }
 
             if rest.starts_with(b"<!--") {
-                match find(rest, b"-->") {
+                // `-->` after the opener: `<!-->` and `<!--->` open a comment.
+                match rest.get(4..).and_then(|r| find(r, b"-->")) {
                     Some(i) => {
-                        self.pos = self.pos.saturating_add(i + 3);
+                        self.pos = self.pos.saturating_add(i + 7);
                         continue;
                     }
                     None => return Next::Bad,
@@ -359,6 +379,12 @@ impl<'a> Scanner<'a> {
                 }
             }
             if rest.starts_with(b"<?") {
+                // libxml2 refuses a PI without a target (`<?>`, `<? x?>`).
+                if !rest.get(2).is_some_and(|&c| {
+                    c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80
+                }) {
+                    return Next::Bad;
+                }
                 // A processing instruction ends at `?>`, not the first `>`.
                 match rest.get(2..).and_then(|r| find(r, b"?>")) {
                     Some(i) => {
@@ -568,6 +594,51 @@ mod tests {
         }
         // The cursor form has to survive it too.
         assert_eq!(peek_tag_name(&doc, skip_junk(&doc, 0)), Some("toc"));
+    }
+
+    /// A comment ends at the first `-->` after `<!--`, so `<!-->` and
+    /// `<!--->` open one (§6.2).
+    #[test]
+    fn short_comment_openers() {
+        for opener in ["<!-->", "<!--->"] {
+            let doc = format!("{opener}<a/>--><b/>");
+            let mut sc = Scanner::new(doc.as_bytes());
+            match sc.next_event() {
+                Next::Event(Event::Open { name, .. }) => assert_eq!(name, "b", "{opener}"),
+                other => panic!("{opener}: {other:?}"),
+            }
+            assert_eq!(
+                peek_tag_name(doc.as_bytes(), skip_junk(doc.as_bytes(), 0)),
+                Some("b")
+            );
+        }
+        assert_eq!(Scanner::new(b"<!-->").next_event(), Next::Bad);
+    }
+
+    /// `<?>` ends at its own `>` in content and at the next `?>` in the
+    /// prolog, as CoreFoundation reads plists; the scanner refuses a PI with
+    /// no target, as libxml2 does (§5.2, §6.2).
+    #[test]
+    fn short_pi_by_position() {
+        let doc = b"<?> x ?><a/>";
+        assert_eq!(skip_junk(doc, 0), 4); // at `x`
+        assert_eq!(peek_tag_name(doc, skip_prolog(doc, 0)), Some("a"));
+        assert_eq!(skip_junk(b"<?x?><a/>", 0), 5);
+        for bad in [&b"<?><a/>"[..], b"<? x?><a/>", b"<a><??></a>"] {
+            let mut sc = Scanner::new(bad);
+            let end = loop {
+                match sc.next_event() {
+                    Next::Event(_) => {}
+                    other => break other,
+                }
+            };
+            assert_eq!(end, Next::Bad, "{}", bad.escape_ascii());
+        }
+        let mut sc = Scanner::new(b"<?p?><a/>");
+        assert!(matches!(
+            sc.next_event(),
+            Next::Event(Event::Open { name: "a", .. })
+        ));
     }
 
     #[test]
