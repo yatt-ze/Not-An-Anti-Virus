@@ -139,10 +139,13 @@ pub fn parse(bytes: &[u8]) -> Option<PlistValue> {
     if bytes.starts_with(b"bplist00") {
         return binary::parse(bytes);
     }
-    if utf16_bom(bytes).is_some() {
+    let text = skip_bom_and_ws(bytes);
+    // CoreFoundation decodes a declared UTF-7 etc., so a UTF-8 read could
+    // miss keys it sees (#373).
+    if utf16_bom(bytes).is_some() || !crate::xml::declares_utf8(text) {
         return None;
     }
-    xml_reader::parse(skip_bom_and_ws(bytes))
+    xml_reader::parse(text)
 }
 
 /// [`parse`], plus XML in BOM-prefixed UTF-16, which launchd loads (§5.2,
@@ -860,6 +863,28 @@ mod tests {
                 "{opener}"
             );
             assert!(v.get("Decoy").is_none(), "{opener}");
+        }
+    }
+
+    /// A declared encoding CoreFoundation would decode differently, here
+    /// UTF-7 hiding a `Program` key, refuses the parse; UTF-8 and US-ASCII
+    /// in any case or quote style still parse (#373).
+    #[test]
+    fn declared_encoding() {
+        let body = "<plist><dict><key>Label</key><string>x+ADw-</string></dict></plist>";
+        for enc in [
+            "encoding=\"UTF-7\"",
+            "encoding='utf-7'",
+            "encoding=\"UNICODE-1-1-UTF-7\"",
+            "encoding=\"ISO-2022-JP\"",
+        ] {
+            let doc = format!("<?xml version=\"1.0\" {enc}?>{body}");
+            assert!(parse(doc.as_bytes()).is_none(), "{enc}");
+            assert!(parse_launchd(doc.as_bytes()).is_none(), "{enc}");
+        }
+        for enc in ["encoding=\"UTF-8\"", "encoding='us-ascii'", ""] {
+            let doc = format!("\u{FEFF}\n<?xml version=\"1.0\" {enc}?>{body}");
+            assert!(parse(doc.as_bytes()).is_some(), "{enc}");
         }
     }
 
