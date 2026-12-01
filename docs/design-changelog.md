@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.51 (2026-12-01):** §5.8: `bundle-signer-mismatch` trusts a Team ID only after the signer check passes. `codesign --team-identifier` writes any Team ID into a self-signed signature, and the summary distrusted it only when the check exited 3, so a self-signed main executable broken after signing (exit 1) counted as properly signed and matched the vendor's Team ID: the bundle scored 5 instead of 13. A signature that does not verify now scores like a self-signed one (weight 6), and an unsigned slice, an unclassified check or no check at all leaves the Team ID unknown, so the rule is `NotApplicable` rather than clean; so is a bundle whose majority such unknown members could swing (#378).
+
+---
+
 **Changelog from v1.50 (2026-12-01):** §5.2: an `@executable_path/`, `@loader_path/` or `@rpath/` load path whose `..` components climb above that base is no longer exempt from `macho-loader-anomaly`'s location check. Extra `..` stop at `/`, so `@executable_path/` + 16 × `../` + `tmp/x` reaches `/tmp/x` from any install depth (dyld loaded it from two depths), and the scan said no findings, `Complete`. Such a path is now judged on what follows the climb, read as absolute: a writable/transient location, `/Users/` or a hidden component weighs 15, the `/Users/<name>/` weight of 5 never applies (the path has `..`), and an Apple system location stays exempt. The climb's length is ignored: four levels already reach `/` from a typical `Contents/MacOS`, so any threshold low enough to matter is one an attacker can stay under, and resolving against the scanned file's location would be wrong for a download, a disk image or an archive member not yet at its install location. A climb that is too short lands inside the install and dyld finds nothing there, but no real app climbs out to `tmp/`. Decided with the user (#388).
 
 ---
