@@ -149,6 +149,13 @@ fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
 /// unterminated value, junk, no `?>`) is false: how CoreFoundation reads one
 /// was not measured.
 pub fn declares_utf8(b: &[u8]) -> bool {
+    // XML's whitespace only: a form feed between attributes is junk.
+    fn skip_decl_ws(b: &[u8], mut pos: usize) -> usize {
+        while matches!(b.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            pos = pos.saturating_add(1);
+        }
+        pos
+    }
     let Some(decl) = b.strip_prefix(b"<?xml") else {
         return true;
     };
@@ -158,7 +165,7 @@ pub fn declares_utf8(b: &[u8]) -> bool {
     let mut pos = 0usize;
     loop {
         let start = pos;
-        pos = skip_ws(decl, pos);
+        pos = skip_decl_ws(decl, pos);
         if decl.get(pos..).is_some_and(|r| r.starts_with(b"?>")) {
             return true;
         }
@@ -175,11 +182,11 @@ pub fn declares_utf8(b: &[u8]) -> bool {
         let Some(name) = decl.get(name_start..pos).filter(|n| !n.is_empty()) else {
             return false;
         };
-        pos = skip_ws(decl, pos);
+        pos = skip_decl_ws(decl, pos);
         if decl.get(pos) != Some(&b'=') {
             return false;
         }
-        pos = skip_ws(decl, pos.saturating_add(1));
+        pos = skip_decl_ws(decl, pos.saturating_add(1));
         let Some(&quote) = decl.get(pos).filter(|q| matches!(q, b'"' | b'\'')) else {
             return false;
         };
@@ -893,6 +900,15 @@ mod tests {
             ("<?xml version=\"1.0\" encoding=utf-8?>", false),
             ("<?xml version=\"1.0\"", false),
             ("<?xml version=\"1.0\"encoding=\"UTF-7\"?>", false),
+            ("<?xml ?>", true),
+            (
+                "<?xml version=\"1.0\"\n  encoding=\"UTF-8\" standalone=\"yes\" ?>",
+                true,
+            ),
+            ("<?xml version='1?>' encoding='UTF-7'?>", false),
+            ("<?xml encoding=\"UTF-7\" encoding=\"UTF-8\"?>", false),
+            ("<?xml\x0Cversion=\"1.0\"?>", false),
+            ("<?xml version=\"1.0\"\x0Bencoding=\"UTF-7\"?>", false),
         ] {
             assert_eq!(declares_utf8(decl.as_bytes()), utf8, "{decl}");
         }
