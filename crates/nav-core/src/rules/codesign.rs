@@ -931,15 +931,13 @@ impl Rule for UnnotarizedSignedRule {
             return Ok(None);
         }
 
-        match run_spctl_source(ctx)?.as_deref() {
-            Some(source) if notarization_from_source(source) == Some(false) => {
-                Ok(Some(MatchedSignal {
-                    id: "signed-not-notarized".to_string(),
-                    weight: UNNOTARIZED_WEIGHT,
-                    description: "binary is signed but has not been notarized by Apple".to_string(),
-                    category: SignalCategory::ProvenanceConcern,
-                }))
-            }
+        match run_spctl_notarization(ctx)? {
+            Some(false) => Ok(Some(MatchedSignal {
+                id: "signed-not-notarized".to_string(),
+                weight: UNNOTARIZED_WEIGHT,
+                description: "binary is signed but has not been notarized by Apple".to_string(),
+                category: SignalCategory::ProvenanceConcern,
+            })),
             _ => Ok(None),
         }
     }
@@ -984,15 +982,13 @@ impl Rule for NotarizedRule {
             return Ok(None);
         }
 
-        match run_spctl_source(ctx)?.as_deref() {
-            Some(source) if notarization_from_source(source) == Some(true) => {
-                Ok(Some(MatchedSignal {
-                    id: "notarized-binary".to_string(),
-                    weight: NOTARIZED_WEIGHT,
-                    description: "binary is signed and notarized by Apple".to_string(),
-                    category: SignalCategory::Informational,
-                }))
-            }
+        match run_spctl_notarization(ctx)? {
+            Some(true) => Ok(Some(MatchedSignal {
+                id: "notarized-binary".to_string(),
+                weight: NOTARIZED_WEIGHT,
+                description: "binary is signed and notarized by Apple".to_string(),
+                category: SignalCategory::Informational,
+            })),
             _ => Ok(None),
         }
     }
@@ -1017,25 +1013,42 @@ fn notarization_from_source(source: &str) -> Option<bool> {
     }
 }
 
-/// Runs `spctl -a -t exec` and pulls out its `source=` line, if any. The
-/// spawn is cached on `ctx` (§5.2) so notarization rules sharing a scan
-/// don't each spawn their own `spctl`.
-fn run_spctl_source(ctx: &ScanContext) -> Result<Option<String>, RuleOutcome> {
+/// Runs `spctl -a -t exec` and classifies its assessment with
+/// `spctl_notarization`. The spawn is cached on `ctx` (§5.2) so notarization
+/// rules sharing a scan don't each spawn their own `spctl`.
+fn run_spctl_notarization(ctx: &ScanContext) -> Result<Option<bool>, RuleOutcome> {
     if !path_is_line_safe(&ctx.path) {
         return Err(RuleOutcome::NotApplicable);
     }
     let output = ctx
         .spctl_assessment(|| spawn_spctl_assess(&ctx.path).ok())
         .ok_or(RuleOutcome::NotApplicable)?;
-    Ok(parse_spctl_source(&output).map(str::to_string))
+    Ok(spctl_notarization(&output))
 }
 
+/// `notarization_from_source` of the assessment's `source=`, except that
+/// `Some(true)` needs an `accepted` verdict: a rejected binary is never
+/// trusted as notarized (#377).
+fn spctl_notarization(output: &str) -> Option<bool> {
+    let accepted = output
+        .lines()
+        .next()
+        .is_some_and(|l| l.trim_end().ends_with(": accepted"));
+    match parse_spctl_source(output).and_then(notarization_from_source) {
+        Some(true) if !accepted => None,
+        n => n,
+    }
+}
+
+/// The `source=` value from `spctl -a -vv` output, if any. Only lines between
+/// the verdict and the first `origin=` count: line 0 echoes the scanned path
+/// (#31), and `origin=` echoes the certificate's name, which can hold
+/// newlines and forge later lines (#377).
 fn parse_spctl_source(output: &str) -> Option<&str> {
-    // Skip line 0: spctl's own `<path>: accepted|rejected` verdict, which
-    // echoes the scanned path and could itself start with "source=" (#31).
     output
         .lines()
         .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("origin="))
         .find_map(|l| l.trim().strip_prefix("source="))
 }
 
@@ -1690,6 +1703,25 @@ mod tests {
     #[test]
     fn parse_spctl_source_is_none_without_a_source_line() {
         assert_eq!(parse_spctl_source("/tmp/x: rejected\n"), None);
+    }
+
+    /// A certificate name holding a newline makes `origin=` print a forged
+    /// `source=` line after it (#377).
+    #[test]
+    fn cn_forges_notarized() {
+        let out = "/tmp/x: rejected\norigin=Forge\nsource=Notarized Developer ID\n";
+        assert_eq!(parse_spctl_source(out), None);
+        assert_eq!(spctl_notarization(out), None);
+    }
+
+    #[test]
+    fn rejected_never_notarized() {
+        let out = "/tmp/x: rejected\nsource=Notarized Developer ID\norigin=X\n";
+        assert_eq!(spctl_notarization(out), None);
+        let out = "/tmp/x: rejected\nsource=Unnotarized Developer ID\norigin=X\n";
+        assert_eq!(spctl_notarization(out), Some(false));
+        let out = "/tmp/x: accepted\nsource=Notarized Developer ID\norigin=X\n";
+        assert_eq!(spctl_notarization(out), Some(true));
     }
 
     #[test]
