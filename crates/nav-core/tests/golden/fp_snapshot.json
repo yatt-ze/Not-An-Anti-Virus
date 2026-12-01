@@ -541,6 +541,22 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_in_padded_zip_zero_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_prefixed_zip_zero_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_in_stored_zip.zip": {
     "score": 20,
     "recommendation": "notify",
@@ -559,6 +575,48 @@
   },
   "suspicious/dropper_in_zip_behind_pk_junk.zip": {
     "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_dangling_locator.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "uninspected-container",
+      "zip-member-suspicious"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/dropper_in_zip_negative_shift.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "uninspected-container",
+      "zip-member-suspicious"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/dropper_in_zip_past_count_cut_record.zip": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "uninspected-container"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/dropper_in_zip_past_entry_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_zip64_decoy.zip": {
+    "score": 20,
     "recommendation": "notify",
     "rule_ids": [
       "zip-member-suspicious"

@@ -144,6 +144,10 @@ const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
         "an encrypted member cannot be inspected (§6.2); must scan Partial, never clean",
     ),
     (
+        "suspicious/dropper_in_zip_past_count_cut_record.zip",
+        "a directory record past the count that does not parse is not read (§6.2); must scan Partial, never clean",
+    ),
+    (
         "suspicious/macho_self_signed_identity",
         "an unanchored signing identity is corroboration-only by design (§5.1, #89); needs a second signal",
     ),
