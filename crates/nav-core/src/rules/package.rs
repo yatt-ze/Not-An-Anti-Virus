@@ -5268,4 +5268,33 @@ mod tests {
         assert!(read > 0);
         assert!(read <= limits.max_read_back_bytes as u64, "{read}");
     }
+
+    /// A `Distribution` libxar does not list (inside another element) is
+    /// not the one Installer reads, so it cannot void the real one's
+    /// references and let padding starve the real `Scripts` (§6.2).
+    #[test]
+    fn unlisted_decoy_distribution() {
+        let limits = padding_limits();
+        let pads = starving_padding(&limits);
+        let mut heap = Heap::default();
+        let decoy = format!(
+            "<x-meta>{}</x-meta>",
+            file("Distribution", heap.add(&distribution_xml(&[])))
+        );
+        let real = file("Distribution", heap.add(&distribution_xml(&["#comp.pkg"])));
+        let scripts = nested(
+            "comp.pkg",
+            file("Scripts", heap.add(&scripts_blob("preinstall"))),
+        );
+        let pad = padding(&mut heap, pads);
+        let (d, _) = found(
+            &archive(&format!("{decoy}{real}{scripts}{pad}"), &heap),
+            &limits,
+        );
+        assert!(
+            d.as_deref()
+                .is_some_and(|d| d.contains("install script preinstall")),
+            "{d:?}"
+        );
+    }
 }
