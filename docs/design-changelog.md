@@ -5,7 +5,7 @@ for the current document map. Newest first.
 
 ---
 
-**Changelog from v1.54 (2026-12-01):** §5.2: an 8-bit XML plist whose declaration names an encoding other than UTF-8 or US-ASCII is no longer read as UTF-8. CoreFoundation decodes the declared encoding, so a UTF-7 `+…-` run in a LaunchAgent's `Label` carried a `Program` key that `plutil -p` and launchd saw and NAV did not; the scan read a decoy `ProgramArguments` and said no findings, `Complete`. Such a plist is now refused, so a launchd plist path is `Partial`, and `Info.plist` and entitlements are left unread, as other unreadable plists are. The check is the one xar TOCs already used (#365), now shared in `nav_core::xml` (#373).
+**Changelog from v1.54 (2026-12-01):** §5.2: an 8-bit XML plist whose declaration names an encoding other than UTF-8 or US-ASCII is no longer read as UTF-8. CoreFoundation decodes the declared encoding, so a UTF-7 `+…-` run in a LaunchAgent's `Label` carried a `Program` key that `plutil -p` and launchd saw and NAV did not; the scan read a decoy `ProgramArguments` and said no findings, `Complete`. Such a plist is now refused, so a launchd plist path is `Partial`, and `Info.plist` and entitlements are left unread, as other unreadable plists are. The check is the one xar TOCs already used (#365), now shared in `nav_core::xml`. It also refuses a declaration that mentions `encoding` without a well-formed attribute for it, since an unquoted `version=1.0` ended the attribute walk before a later `encoding="UTF-7"` (#373).
 
 ---
 

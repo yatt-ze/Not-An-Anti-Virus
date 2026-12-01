@@ -513,6 +513,18 @@ mod tests {
         ));
     }
 
+    /// A UTF-7 job can carry a `Program` only CoreFoundation decodes, so it is
+    /// unchecked, not clean on its decoy `ProgramArguments` (#373).
+    #[test]
+    fn utf7_plist_unchecked() {
+        let body = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict>\
+            <key>Label</key><string>x+ADw-</string>\
+            <key>ProgramArguments</key><array><string>/usr/bin/true</string></array>\
+            </dict></plist>";
+        let path = "/Users/u/Library/LaunchAgents/com.example.plist";
+        assert!(matches!(eval(path, body), Err(RuleOutcome::NotApplicable)));
+    }
+
     #[test]
     fn possibly_utf16_plists_stay_unchecked() {
         let path = "/Applications/G.app/Contents/Resources/x.plist";

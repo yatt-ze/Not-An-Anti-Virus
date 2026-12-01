@@ -145,7 +145,8 @@ fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
 
 /// False if `b` starts with an XML declaration whose `encoding` is anything
 /// but UTF-8 or US-ASCII (ASCII case-insensitive). No declaration, or none
-/// naming an encoding, is true.
+/// naming an encoding, is true. So is a declaration that mentions `encoding`
+/// without a well-formed attribute for it.
 pub fn declares_utf8(b: &[u8]) -> bool {
     let Some(decl) = b.strip_prefix(b"<?xml") else {
         return true;
@@ -156,9 +157,19 @@ pub fn declares_utf8(b: &[u8]) -> bool {
     let decl = decl
         .get(..find(decl, b"?>").unwrap_or(decl.len()))
         .unwrap_or(decl);
-    attrs(decl)
+    let mut parsed = 0usize;
+    let utf8 = attrs(decl)
         .filter(|(name, _)| *name == b"encoding")
-        .all(|(_, v)| v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII"))
+        .inspect(|_| parsed = parsed.saturating_add(1))
+        .all(|(_, v)| v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII"));
+    // `attrs` stops at a malformed attribute (`version=1.0`), which could
+    // hide a later `encoding` that CoreFoundation still honours.
+    let mentioned = decl
+        .to_ascii_lowercase()
+        .windows(b"encoding".len())
+        .filter(|w| *w == b"encoding")
+        .count();
+    utf8 && parsed == mentioned
 }
 
 /// Name of the tag at `pos` (`<name ...>` or `<name/>`), consuming nothing.
@@ -828,5 +839,24 @@ mod tests {
         assert_eq!(sc.next_event(), Next::End);
         assert_eq!(Scanner::new(b"<?pi >").next_event(), Next::Bad);
         assert_eq!(Scanner::new(b"<?>").next_event(), Next::Bad);
+    }
+
+    /// Only a declaration that names UTF-8/US-ASCII, or no encoding at all,
+    /// reads as UTF-8; one `attrs` can't fully read stays refused (#373).
+    #[test]
+    fn declared_encoding() {
+        for (decl, utf8) in [
+            ("<a/>", true),
+            ("<?xml-stylesheet encoding='x'?><a/>", true),
+            ("<?xml version=\"1.0\"?>", true),
+            ("<?xml\tversion='1.0' encoding = 'utf-8'?>", true),
+            ("<?xml version=\"1.0\" encoding=\"US-ASCII\"?>", true),
+            ("<?xml version=\"1.0\" encoding=\"UTF-7\"?>", false),
+            ("<?xml version=1.0 encoding=\"UTF-7\"?>", false),
+            ("<?xml encoding=\"UTF-8\" v=1 encoding=\"UTF-7\"?>", false),
+            ("<?xml version=\"1.0\" encoding=\"UTF-7?>", false),
+        ] {
+            assert_eq!(declares_utf8(decl.as_bytes()), utf8, "{decl}");
+        }
     }
 }
