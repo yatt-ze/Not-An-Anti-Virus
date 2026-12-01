@@ -926,10 +926,9 @@ fn score(hits: &Hits, ctx: &ScanContext) -> (i32, Vec<&'static str>) {
     }
     weight += comment_weight.min(COMMENT_PATTERN_CAP);
     // A parsed slice, not bare magic: magic + junk + a newline still runs as a script.
-    if weight > MACHO_PATTERN_CAP
-        && !ctx.macho().images.is_empty()
-        && !ctx.content.as_deref().is_some_and(shell_runs_as_text)
-    {
+    let macho_script =
+        !ctx.macho().images.is_empty() && ctx.content.as_deref().is_some_and(shell_runs_as_text);
+    if weight > MACHO_PATTERN_CAP && !ctx.macho().images.is_empty() && !macho_script {
         weight = MACHO_PATTERN_CAP;
     }
     // Binaries name APIs legitimately; only script/text counts names.
@@ -1777,6 +1776,18 @@ mod tests {
         let plain = weight_of("x", script).unwrap();
         assert!(plain > MACHO_PATTERN_CAP);
         assert_eq!(weight_of("x", &poly), Some(plain));
+    }
+
+    #[test]
+    fn shell_binary_check() {
+        let mut line = vec![b'a'; 79];
+        line.push(0);
+        assert!(!shell_runs_as_text(&line), "NUL at byte 79");
+        line.insert(0, b'a');
+        assert!(shell_runs_as_text(&line), "NUL at byte 80");
+        assert!(shell_runs_as_text(b"ab\n\0"));
+        assert!(!shell_runs_as_text(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01\n"));
+        assert!(shell_runs_as_text(b""));
     }
 
     #[test]
