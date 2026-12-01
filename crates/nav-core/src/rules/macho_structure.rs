@@ -375,18 +375,21 @@ fn entitlements_finding(
 
 /// Weight of a flagged load path, `None` if it isn't flagged: an absolute
 /// path into a transient/user-writable location, or one with a hidden
-/// directory component. `@executable_path`/`@loader_path`/`@rpath` forms,
-/// relative paths and Apple system locations are never flagged. The path is
-/// judged after `normalize_load_path`; only a plain-ASCII, non-`Shared`
-/// `/Users/<name>/…` path with no hidden component and no `..` in its
-/// original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
-/// scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The `..` check stays because
-/// dyld resolves `..` after symlinks, which lexical normalization can't see.
+/// directory component. An `@executable_path`/`@loader_path`/`@rpath` path
+/// is judged only if it climbs above its base, on where the climb ends
+/// (`climbed_tail`); bare relative paths and Apple system locations are
+/// never flagged. The path is judged after `normalize_load_path`; only a
+/// plain-ASCII, non-`Shared` `/Users/<name>/…` path with no hidden component
+/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`,
+/// everything else flagged scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The
+/// `..` check stays because dyld resolves `..` after symlinks, which lexical
+/// normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
-    if !path.starts_with('/') {
-        return None; // `@…` forms and relative paths aren't judged
-    }
-    let n = normalize_load_path(path);
+    let n = if path.starts_with('/') {
+        normalize_load_path(path)
+    } else {
+        climbed_tail(path)?
+    };
 
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
     if SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
@@ -417,6 +420,26 @@ fn load_path_weight(path: &str) -> Option<i32> {
     } else {
         TRANSIENT_LOCATION_WEIGHT
     })
+}
+
+/// For an `@executable_path/`, `@loader_path/` or `@rpath/` path whose `..`
+/// components climb above that base, what is left after the climb, as an
+/// absolute path in `normalize_load_path` form; `None` otherwise. The base's
+/// depth is unknown until install, so the climb is assumed to reach `/` (§5.2).
+fn climbed_tail(path: &str) -> Option<String> {
+    let rest = ["@executable_path/", "@loader_path/", "@rpath/"]
+        .iter()
+        .find_map(|base| path.strip_prefix(base))?;
+    let mut parts: Vec<&str> = Vec::new();
+    let mut escaped = false;
+    for c in rest.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => escaped |= parts.pop().is_none(),
+            _ => parts.push(c),
+        }
+    }
+    escaped.then(|| normalize_load_path(&format!("/{}", parts.join("/"))))
 }
 
 /// Lexical form of an absolute path for location checks: repeated `/`
@@ -602,6 +625,10 @@ mod tests {
             assert_eq!(w(bypass), Some(TRANSIENT_LOCATION_WEIGHT), "{bypass}");
         }
         assert_eq!(w("/Users//builder/./proj"), Some(USER_HOME_PATH_WEIGHT));
+        assert_eq!(
+            w("@executable_path/../../../../Users/builder/lib"),
+            Some(TRANSIENT_LOCATION_WEIGHT)
+        );
         assert_eq!(w("/usr/lib/x"), None);
         assert_eq!(w("/System/Library/x"), None);
         assert_eq!(w("/System/Volumes/Data/Library/x"), None);
@@ -1056,6 +1083,9 @@ mod tests {
         assert!(!flagged("@executable_path/../Frameworks"));
         assert!(!flagged("@loader_path/lib.dylib"));
         assert!(!flagged("@rpath/lib.dylib"));
+        assert!(!flagged("@executable_path/../../../../usr/lib/libz.dylib"));
+        assert!(!flagged("@loader_path/a/../tmp/x")); // stays under its base
+        assert!(!flagged("@loader_path/../lib/../Frameworks/x"));
         assert!(!flagged("/System/Library/x"));
         assert!(!flagged("/usr/lib/libSystem.B.dylib"));
         assert!(!flagged("/Library/Frameworks/x"));
@@ -1456,6 +1486,20 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+
+    /// The base's install depth is unknown, so any climb out of it is judged
+    /// on where it ends, however many `..` it takes (§5.2, #388).
+    #[test]
+    fn climb_out_of_base() {
+        for up in ["../", "../../../../", &"../".repeat(16)] {
+            assert!(flagged(&format!("@executable_path/{up}tmp/x")), "{up}");
+            assert!(flagged(&format!("@loader_path/{up}private/tmp/x.dylib")));
+            assert!(flagged(&format!("@rpath/{up}Users/Shared/x.dylib")));
+        }
+        assert!(flagged("@loader_path/a/../../var/folders/zz/T/x"));
+        assert!(flagged("@executable_path/../.hidden/x.dylib"));
+        assert!(flagged("@executable_path/../../TMP/x"));
+    }
 }
 
 /// Regenerates the fp-harness fixtures this rule's coverage depends on.
@@ -1561,6 +1605,18 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_tmpdir_dylib"), tmpdir_dylib).unwrap();
+
+        // Suspicious: an `@executable_path` rpath that climbs to /tmp from
+        // any install depth (#388).
+        let up = "../".repeat(16);
+        let (climb, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90climbing rpath machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            &[&format!("@executable_path/{up}tmp/lib")],
+            false,
+            None,
+        );
+        std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
 
         // Suspicious: ad-hoc signed (CS_ADHOC) with disable-library-validation
         // — the higher of the two entitlement weights (#37). Benign system
