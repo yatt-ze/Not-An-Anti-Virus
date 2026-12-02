@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.60 (2026-12-02):** §5.2: `macho-loader-anomaly` lists at most 10 load paths of each kind, then `(+N more)`, and shows each one cut to 200 characters with `%`, `;`, `,`, `(` and `)` percent-encoded. It used to list every flagged path in full: the audit's overlapping-slice file produced a 7.2 MB description, and a path containing `; ` read as an extra reason clause, while an unmatched `(` merged every later clause into its own. The weight is unchanged, since it comes from the worst path (#369, #372).
+
+---
+
 **Changelog from v1.59 (2026-12-02):** §5.2, §11.12: a fat Mach-O slice whose header and load commands overlap a slice already walked is skipped, and counts as a slice the parser couldn't walk. Only identical offsets were deduplicated before, so 64 slice headers at distinct offsets that all jumped into one shared block of `LC_LOAD_DYLIB` commands were each walked in full: a 1,039,632-byte file produced 65,748,992 bytes of dylib paths, and at the 1024-slice limit the parse and `macho-loader-anomaly` together would take gigabytes and hours. Each held byte is now parsed once. Real universal binaries never overlap (#369).
 
 ---

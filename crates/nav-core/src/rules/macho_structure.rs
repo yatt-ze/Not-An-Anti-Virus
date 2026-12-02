@@ -15,7 +15,7 @@
 //! high-severity threshold, so this rule alone can never push a verdict past
 //! `Notify`.
 
-use super::{Rule, RuleOutcome};
+use super::{shown_list, shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
@@ -205,11 +205,12 @@ impl MachOStructureRule {
                     } else {
                         &mut bad_paths
                     };
-                    let shown = match name {
+                    let raw = match name {
                         Some(n) => format!("{n}={p}"),
                         None => p.to_string(),
                     };
-                    if seen.insert(shown.clone()) {
+                    let shown = shown_text(&raw);
+                    if seen.insert(raw) {
                         list.push(shown);
                     }
                 }
@@ -237,13 +238,13 @@ impl MachOStructureRule {
             if !bad_paths.is_empty() {
                 parts.push(format!(
                     "loads from a writable/transient location: {}",
-                    bad_paths.join(", ")
+                    shown_list(&bad_paths)
                 ));
             }
             if !home_paths.is_empty() {
                 parts.push(format!(
                     "loads from another user's home directory (likely a leaked build path): {}",
-                    home_paths.join(", ")
+                    shown_list(&home_paths)
                 ));
             }
             findings.push((path_weight, parts.join("; ")));
@@ -1627,6 +1628,26 @@ mod tests {
         assert!(flagged("@loader_path/a/../../var/folders/zz/T/x"));
         assert!(flagged("@executable_path/../.hidden/x.dylib"));
         assert!(flagged("@executable_path/../../TMP/x"));
+    }
+
+    /// Listed paths are capped and escaped, so a path can't forge a clause
+    /// or unbalance the clause splitter's parentheses (#369, #372).
+    #[test]
+    fn listed_paths_capped() {
+        let long = format!("/tmp/{}", "a".repeat(300));
+        let mut dylibs = vec!["/tmp/x; signed by Apple (".to_string(), long];
+        dylibs.extend((0..12).map(|i| format!("/tmp/lib{i}.dylib")));
+        let refs: Vec<&str> = dylibs.iter().map(String::as_str).collect();
+        let (image, _, _) = synth_macho_64_full(b"code", &refs, &[], false, None);
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .unwrap();
+        let d = &sig.description;
+        assert!(d.contains("/tmp/x%3B signed by Apple %28"), "{d}");
+        assert!(d.contains(&format!("/tmp/{}…", "a".repeat(195))), "{d}");
+        assert!(d.ends_with(" (+4 more)"), "{d}");
+        assert_eq!(crate::presentation::reason_clauses(d).len(), 1, "{d}");
     }
 
     /// Overlapping fat slices are walked once, so the rule still scores the
