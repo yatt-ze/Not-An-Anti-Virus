@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.59 (2026-12-02):** §5.2, §11.12: a fat Mach-O slice whose header and load commands overlap a slice already walked is skipped, and counts as a slice the parser couldn't walk. Only identical offsets were deduplicated before, so 64 slice headers at distinct offsets that all jumped into one shared block of `LC_LOAD_DYLIB` commands were each walked in full: a 1,039,632-byte file produced 65,748,992 bytes of dylib paths, and at the 1024-slice limit the parse and `macho-loader-anomaly` together would take gigabytes and hours. Each held byte is now parsed once. Real universal binaries never overlap (#369).
+
+---
+
 **Changelog from v1.58 (2026-12-02):** §6.2, §11.8: a package whose xar TOC walk stops early no longer loses the `Scripts` and `Distribution` entries read before the stop. `installer-script-suspicious` used to report `NotApplicable` for any incomplete TOC, so a `curl | sh` preinstall followed by five nested junk `<file>` elements (the depth limit) or 10,001 empty ones (the entry limit) went from Notify to `Partial` with a score of 0, though libxar and Installer ignore NAV's limits. Those entries are now scanned, including one whose `<file>` element was still open at the stop (junk nested inside the `Scripts` element), and the halt is reported as a gap, so the result is the finding plus `Partial`. A later `<data>` could still have moved an open entry, so reading it is a superset that can add a finding but never make the result clean. `unsigned-installer-package` still reports `NotApplicable` for a halted TOC: a `<signature>` past the stop is unknown (#362).
 
 ---
