@@ -533,6 +533,18 @@ mod tests {
         );
     }
 
+    /// A script name given only by a Unicode Path field scores as one, as
+    /// bsdtar extracts it (#356).
+    #[test]
+    fn unicode_path_name_scores() {
+        let body = b"NSAppleScript osascript dlopen";
+        let mut spec = Spec::stored("note.txt", body);
+        spec.local_extra = zip::tests_support::unicode_path(1, b"note.txt", b"run.sh");
+        let sig = member_signal(&ctx(plain(&[spec]))).expect("finding");
+        assert!(sig.description.contains("run.sh: "), "{}", sig.description);
+        assert!(member_signal(&ctx(plain(&[Spec::stored("note.txt", body)]))).is_none());
+    }
+
     /// Counts the members it is run on.
     struct Counting(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 

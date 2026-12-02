@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.72 (2026-12-03):** §6.2: an Info-ZIP Unicode Path extra field (`0x7075`) gives a zip member another name, scanned like any other. It counts when its CRC matches its header's raw name and the name is non-empty UTF-8, in the local header or the directory entry (names that disagree are both kept). Measured on macOS 27.2: bsdtar extracts under the field's name, checks the CRC, ignores the version byte, and reads only the first field. `unzip` and `ditto` ignore it. The version byte is not checked because bsdtar honours version 2 (#356).
+
+---
+
 **Changelog from v1.71 (2026-12-03):** §6.2: a zip member reached under several names is scanned once per name class, and the class now covers every name-dependent content-rule decision: script extension, documentation extension, and plist/launchd-directory name. Before, only the script extension split the scans, so a `.plist` name sharing a class with an earlier `notes.txt` name lost its parse-failure gap (#400's test). Prerequisite for the Info-ZIP Unicode Path names (#356).
 
 ---
