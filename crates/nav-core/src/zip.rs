@@ -3724,6 +3724,18 @@ mod tests {
         let mut bad = locator.clone();
         bad[16] = 2;
         assert!(!libarchive_zip64(&bad, &record, 56));
+        let mut bad = locator.clone();
+        bad[4] = 1;
+        assert!(!libarchive_zip64(&bad, &record, 56));
+        // The size field plus 12 must lie in 56..=16384 and not overflow.
+        for (size, ok) in [(43, false), (44, true), (16372, true), (16373, false)] {
+            let mut r = record.clone();
+            r[4..12].copy_from_slice(&(size as u64).to_le_bytes());
+            assert_eq!(libarchive_zip64(&locator, &r, 1 << 20), ok, "{size}");
+        }
+        let mut r = record.clone();
+        r[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(!libarchive_zip64(&locator, &r, u64::MAX));
     }
 
     /// `data` with its `fail`th read failing, as an I/O error or a refused
