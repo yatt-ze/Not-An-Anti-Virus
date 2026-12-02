@@ -7,6 +7,8 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+mod common;
+use common::CommandOutputExt;
 
 use sha2::{Digest, Sha256};
 
@@ -85,7 +87,7 @@ fn run_at(fx: &Fx, bin: &Path) -> Output {
         .env_clear()
         .env("HOME", &fx.home)
         .env("NAV_TEST_SERVICE_ROOT", &fx.svc)
-        .output()
+        .output_retry()
         .unwrap()
 }
 
@@ -186,7 +188,7 @@ impl Fx {
     }
 
     fn run(&self) -> Output {
-        self.cmd().output().unwrap()
+        self.cmd().output_retry().unwrap()
     }
 
     fn zshrc_text(&self) -> String {
@@ -243,7 +245,7 @@ fn update_leftovers() {
 fn managed_with_service() {
     let fx = Fx::new("svc");
     fx.service();
-    let o = fx.sudo().output().unwrap();
+    let o = fx.sudo().output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(
         out(&o),
@@ -270,7 +272,7 @@ fn partial_service() {
     assert!(err(&o).contains("needs root"), "{}", err(&o));
     assert!(fx.svc.join("etc/navd").exists() && fx.untouched());
 
-    let o = fx.sudo().output().unwrap();
+    let o = fx.sudo().output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert!(!fx.svc.join("etc/navd").exists() && !fx.navctl().exists());
 }
@@ -307,7 +309,7 @@ fn sudo_without_uid() {
     let mut c = fx.cmd();
     c.env("NAV_TEST_ROOT", "1")
         .env("NAV_TEST_SUDO_HOME", &fx.home);
-    let o = c.output().unwrap();
+    let o = c.output_retry().unwrap();
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(out(&o), "");
     let e = err(&o);
@@ -327,7 +329,7 @@ fn sudo_bad_uid() {
         c.env("NAV_TEST_ROOT", "1")
             .env("NAV_TEST_SUDO_HOME", &fx.home)
             .env("SUDO_UID", bad);
-        let o = c.output().unwrap();
+        let o = c.output_retry().unwrap();
         assert_eq!(o.status.code(), Some(4), "{bad:?}");
         assert!(
             err(&o).contains("SUDO_UID is missing or invalid"),
@@ -342,7 +344,7 @@ fn no_receipt() {
     let fx = Fx::new("norcpt");
     fs::remove_file(fx.receipt()).unwrap();
     fx.service();
-    let o = fx.sudo().output().unwrap();
+    let o = fx.sudo().output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(
         out(&o),
@@ -730,7 +732,7 @@ fn service_failure() {
     fx.service();
     let db = fx.svc.join("private/var/db");
     lock(&db);
-    let o = fx.sudo().output().unwrap();
+    let o = fx.sudo().output_retry().unwrap();
     unlock(&db);
     assert_eq!(o.status.code(), Some(4));
     assert_eq!(out(&o), format!("Uninstalling navctl {VERSION}\n"));
@@ -758,10 +760,10 @@ fn rerun_finishes() {
     fx.service();
     let db = fx.svc.join("private/var/db");
     lock(&db);
-    let o = fx.sudo().output().unwrap();
+    let o = fx.sudo().output_retry().unwrap();
     assert_eq!(o.status.code(), Some(4));
     unlock(&db);
-    let o = fx.sudo().output().unwrap();
+    let o = fx.sudo().output_retry().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert!(!fx.service_left() && !fx.navctl().exists() && !fx.data_dir().exists());
 }
