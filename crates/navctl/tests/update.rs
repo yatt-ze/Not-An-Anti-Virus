@@ -918,7 +918,6 @@ fn check_drifted() {
     );
 }
 
-
 #[cfg(target_os = "linux")]
 #[test]
 fn retries_busy_executable() {
@@ -972,7 +971,6 @@ fn retries_busy_executable() {
     assert!(output.status.success());
     assert_eq!(out(&output), format!("navctl {VERSION}\n"));
 }
-
 
 #[test]
 fn busy_retry_is_bounded() {
