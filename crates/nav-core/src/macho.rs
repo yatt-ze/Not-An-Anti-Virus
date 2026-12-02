@@ -420,7 +420,15 @@ pub fn scan_ranged(src: &(impl ByteSource + ?Sized)) -> MachOScan {
             scan_ranged_fat(src, &head, head.len() < head_len, source_len, &mut budget)
         }
         Some(magic) => match thin_kind(magic) {
-            Some(_) => match scan_ranged_slice(src, 0, &head, false, source_len, &mut budget) {
+            Some(_) => match scan_ranged_slice(
+                src,
+                0,
+                &head,
+                false,
+                source_len,
+                &mut budget,
+                &mut Vec::new(),
+            ) {
                 Some((image, _)) => MachOScan {
                     is_macho: true,
                     images: vec![image],
@@ -593,11 +601,13 @@ fn scan_ranged_fat(
     // A slice whose declared load commands overlap bytes a walked slice
     // actually parsed (or, if its walk failed, declared) is skipped, not
     // walked; a walk stays within its declared span, so each byte is parsed
-    // at most once (#369, §11.12).
+    // at most once (#369, §11.12). Signature regions likewise, via
+    // `sigs_parsed`.
     let mut images = Vec::new();
     let mut skipped = 0usize;
     let mut seen: HashMap<u64, bool> = HashMap::new();
     let mut walked: Vec<Range<u64>> = Vec::new();
+    let mut sigs_parsed: Vec<Range<u64>> = Vec::new();
     for off_opt in &offsets {
         let Some(off) = *off_opt else {
             skipped += 1; // this entry's own bytes lie outside what we hold
@@ -621,14 +631,18 @@ fn scan_ranged_fat(
                 true,
                 source_len,
                 budget,
+                &mut sigs_parsed,
             ) {
                 Some((img, parsed)) => {
                     seen.insert(off, true);
+                    // `parse_thin` may have read a SuperBlob in these bytes.
+                    sigs_parsed.push(parsed.clone());
                     walked.push(parsed);
                     images.push(img);
                 }
                 None => {
                     // `parse_thin` may fail after walking every command.
+                    sigs_parsed.extend(span.clone());
                     walked.extend(span);
                     seen.insert(off, false);
                     skipped += 1;
@@ -663,8 +677,9 @@ fn cmds_span(probe: &[u8], off: u64, source_len: u64) -> Option<Range<u64>> {
 /// out, the declared load commands run past a non-authoritative
 /// `source_len` (a truncated capture), or `sizeofcmds` is unwalkable — the
 /// caller counts that as skipped. `known` holds bytes already read from
-/// `off` (possibly none); they aren't read again. Also returns the absolute
-/// range of header and load-command bytes the walk parsed.
+/// `off` (possibly none); they aren't read again. `sigs_parsed` is as for
+/// [`read_signature_ranged`]. Also returns the absolute range of header and
+/// load-command bytes the walk parsed.
 fn scan_ranged_slice(
     src: &(impl ByteSource + ?Sized),
     off: u64,
@@ -672,6 +687,7 @@ fn scan_ranged_slice(
     is_fat: bool,
     source_len: u64,
     budget: &mut RangeBudget,
+    sigs_parsed: &mut Vec<Range<u64>>,
 ) -> Option<(MachOImage, Range<u64>)> {
     if off >= source_len {
         return None;
@@ -727,8 +743,8 @@ fn scan_ranged_slice(
         }
     }
 
-    if let Some((dataoff, datasize)) = image.code_signature {
-        read_signature_ranged(src, off, dataoff, datasize, source_len, budget, &mut image);
+    if image.code_signature.is_some() {
+        read_signature_ranged(src, off, source_len, budget, sigs_parsed, &mut image);
     }
 
     Some((image, parsed))
@@ -764,16 +780,20 @@ fn parsed_cmds_end(buf: &[u8], header_size: usize, be: bool) -> usize {
 /// fill in `image`'s signature facts — the part an in-memory prefix parse
 /// can't do once the region lies past what's held. A region ending past an
 /// authoritative `source_len` sets [`SignatureRegion::PastEof`]; one that is
-/// too big or that the budget can't cover leaves `image` unchanged.
+/// too big or that the budget can't cover leaves `image` unchanged. A region
+/// overlapping `sigs_parsed` (bytes already parsed this scan) is left
+/// [`SignatureRegion::Unread`]; a parsed one is appended (§11.12).
 fn read_signature_ranged(
     src: &(impl ByteSource + ?Sized),
     slice_off: u64,
-    dataoff: u32,
-    datasize: u32,
     source_len: u64,
     budget: &mut RangeBudget,
+    sigs_parsed: &mut Vec<Range<u64>>,
     image: &mut MachOImage,
 ) {
+    let Some((dataoff, datasize)) = image.code_signature else {
+        return;
+    };
     if datasize as usize > MAX_SIGNATURE_BYTES {
         return;
     }
@@ -789,9 +809,21 @@ fn read_signature_ranged(
         }
         return;
     }
+    if sigs_parsed
+        .iter()
+        .any(|p| p.start < sig_end && sig_off < p.end)
+    {
+        // `parse_thin` may already have read it from the load-command bytes.
+        image.entitlements = None;
+        image.code_directory_flags = None;
+        image.has_cms_signature = false;
+        image.signature_region = SignatureRegion::Unread;
+        return;
+    }
     let Some(sig_bytes) = read_budgeted(src, budget, sig_off, datasize as usize) else {
         return;
     };
+    sigs_parsed.push(sig_off..sig_end);
     match extract_signature_facts_checked(&sig_bytes, 0, 0, datasize) {
         Some(facts) => {
             image.entitlements = facts.entitlements;
@@ -2121,6 +2153,54 @@ pub(crate) mod tests_support {
         v.extend_from_slice(&cmds);
         v
     }
+
+    /// A fat file of `n` slices at distinct offsets, each only an
+    /// `LC_CODE_SIGNATURE` whose `dataoff` points every slice at one shared
+    /// ad-hoc SuperBlob carrying `entitlements_xml`. `reverse` as for
+    /// [`overlapping_slices`].
+    pub(crate) fn shared_signature_slices(
+        n: usize,
+        entitlements_xml: &[u8],
+        reverse: bool,
+    ) -> Vec<u8> {
+        let stride = 64;
+        let first = (8 + 20 * n + 15) & !15;
+        let shared = first + n * stride;
+        let blob = build_signature_blob(
+            Some(entitlements_xml),
+            &[(CSSLOT_CODEDIRECTORY, super::CS_ADHOC)],
+            None,
+        );
+        let end = shared + blob.len();
+        let mut v = Vec::new();
+        v.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+        v.extend_from_slice(&(n as u32).to_be_bytes());
+        for i in 0..n {
+            let off = first + if reverse { n - 1 - i } else { i } * stride;
+            for w in [0x0100_000c, i as u32, off as u32, (end - off) as u32, 0] {
+                v.extend_from_slice(&w.to_be_bytes());
+            }
+        }
+        for slot in 0..n {
+            let off = first + slot * stride;
+            v.resize(off, 0);
+            v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
+            for w in [0x0100_000cu32, 0, 2, 1, 16, 0, 0] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+            for w in [
+                LC_CODE_SIGNATURE,
+                16,
+                (shared - off) as u32,
+                blob.len() as u32,
+            ] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+        }
+        v.resize(shared, 0);
+        v.extend_from_slice(&blob);
+        v
+    }
 }
 
 #[cfg(test)]
@@ -3381,6 +3461,33 @@ mod tests {
             assert_eq!(scan.images.len(), 1, "reverse={reverse}");
             assert_eq!(scan.skipped_slices, 63, "reverse={reverse}");
             assert_eq!(scan.images[0].dylibs.len(), 64);
+        }
+    }
+
+    /// Slices whose signatures overlap one already parsed keep it unread,
+    /// so a shared blob is parsed once (#369).
+    #[test]
+    fn shared_signature_parsed_once() {
+        let xml = b"<plist><dict><key>k</key><true/></dict></plist>";
+        for reverse in [false, true] {
+            let bytes = super::tests_support::shared_signature_slices(16, xml, reverse);
+            let scan = scan_ranged(bytes.as_slice());
+            assert_eq!(scan.images.len(), 16, "reverse={reverse}");
+            assert_eq!(scan.skipped_slices, 0, "reverse={reverse}");
+            let (read, unread): (Vec<_>, Vec<_>) = scan
+                .images
+                .iter()
+                .partition(|img| img.signature_region == SignatureRegion::Read);
+            assert_eq!(read.len(), 1, "reverse={reverse}");
+            assert_eq!(scan.images[0].signature_region, SignatureRegion::Read);
+            assert_eq!(read[0].entitlements.as_deref(), Some(&xml[..]));
+            assert_eq!(read[0].code_directory_flags, Some(super::CS_ADHOC));
+            for img in unread {
+                assert!(img.has_code_signature);
+                assert_eq!(img.signature_region, SignatureRegion::Unread);
+                assert_eq!(img.entitlements, None);
+                assert_eq!(img.code_directory_flags, None);
+            }
         }
     }
 }
