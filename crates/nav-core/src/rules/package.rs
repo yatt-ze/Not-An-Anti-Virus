@@ -15,8 +15,8 @@
 use super::container::unread_container_reasons;
 use super::zip_member::{inspection_with, ZipInspection};
 use super::{
-    embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
-    ZipMemberRule,
+    embedded_content_ruleset, shown_text, LaunchdPersistenceRule, Rule, RuleOutcome,
+    UninspectedContainerRule, ZipMemberRule,
 };
 use crate::context::ScanContext;
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
@@ -667,7 +667,11 @@ impl ScriptsScanned {
             self.scan_member(
                 format!("{label}/{}", member.name),
                 member.data,
-                &format!("install script {}{}{cut_note}", member.name, self.note),
+                &format!(
+                    "install script {}{}{cut_note}",
+                    shown_text(&member.name),
+                    self.note
+                ),
                 member.end != cpio::MemberEnd::Whole,
                 zips,
             );
@@ -2767,6 +2771,16 @@ mod tests {
             "{}",
             zipped.description
         );
+    }
+
+    /// A script name can't forge a reason clause (#408).
+    #[test]
+    fn script_name_escaped() {
+        let pkg = pkg_with_script_member(("a; forged (x.sh", SCRIPT_DROPPER), false);
+        let sig = InstallerScriptRule.evaluate(&ctx("d.pkg", &pkg));
+        let d = sig.unwrap().expect("scores").description;
+        assert!(d.starts_with("install script a%3B forged %28x.sh: "), "{d}");
+        assert!(!d.contains("forged (x"), "{d}");
     }
 
     /// `pkg`'s decoded charge from the script rule, less its TOC's.

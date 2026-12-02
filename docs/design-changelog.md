@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.69 (2026-12-03):** §5.2: file-controlled text in every rule's description is percent-encoded the way `macho-loader-anomaly`'s load paths are (v1.61): zip member names in `zip-member-suspicious`, `zip-member-unsigned` and the not-fully-inspected gap list, `.pkg` script names in `installer-script-suspicious`, a launchd job's `Label`, program path and repeated key, and Mach-O segment and section names in `high-entropy-content`. A name such as `a; b (c` added a fake reason clause or merged every later clause into one, which could hide a real reason from the per-file rows (#408). Text that a rule matches against is unchanged; only the description is escaped.
+
+---
+
 **Changelog from v1.68 (2026-12-02):** §5.2: a hidden component after an `@executable_path/`, `@loader_path/` or `@rpath/` climb no longer weighs 15 in `macho-loader-anomaly`; the transient-prefix and `/Users/` checks still apply, and absolute paths keep the hidden check. delocate-built Python wheels load bundled libraries from `@loader_path/../.dylibs/`, which the v1.51 climb rule read as `/.dylibs/…`: measured in a VM, 19 extensions of the scipy 1.18.1 arm64 wheel scored 18, Suspicious, where 0.24.0 scored them clean. A short climb stays inside the package. Where a climb lands is unknown, so an attacker who can write there can use a non-hidden name just as well, and the hidden check added no coverage. Decided with the user in the 0.25.0 release review (#388).
 
 ---
