@@ -2,7 +2,7 @@
 //! or fat/universal image and extracts the structural facts the
 //! `macho-loader-anomaly` rule and the entropy rule need — the file range of
 //! `__TEXT,__text`, dylib/rpath load paths, whether a code signature is
-//! present, and any embedded entitlements plist.
+//! present, and any embedded entitlements (XML plist and DER).
 //!
 //! Parses attacker-controlled input under the §3/§11.9 discipline — no panics,
 //! no unbounded reads, every offset bounds-checked, no external crate. Not a
@@ -40,12 +40,14 @@ const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 const LC_REEXPORT_DYLIB: u32 = 0x8000_001f;
 const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
 const LC_RPATH: u32 = 0x8000_001c;
+const LC_DYLD_ENVIRONMENT: u32 = 0x27;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 
 // Code signature SuperBlob magics (`<Security/CSCommon.h>` / cs_blobs.h) —
 // always big-endian, independent of the Mach-O's own endianness.
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
 const CSMAGIC_EMBEDDED_ENTITLEMENTS: u32 = 0xfade_7171;
+const CSMAGIC_EMBEDDED_DER_ENTITLEMENTS: u32 = 0xfade_7172;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
 /// `CSMAGIC_BLOBWRAPPER`: wraps the CMS (identity) signature blob.
 const CSMAGIC_BLOBWRAPPER: u32 = 0xfade_0b01;
@@ -54,6 +56,7 @@ const CSMAGIC_BLOBWRAPPER: u32 = 0xfade_0b01;
 // SuperBlob.
 const CSSLOT_CODEDIRECTORY: u32 = 0;
 const CSSLOT_ENTITLEMENTS: u32 = 5;
+const CSSLOT_DER_ENTITLEMENTS: u32 = 7;
 // XNU also accepts a CodeDirectory in any of 5 "alternate" slots (cs_blobs.h:
 // CSSLOT_ALTERNATE_CODEDIRECTORIES..+MAX_CODE_DIRECTORIES), used for a
 // signature carrying more than one digest algorithm's CodeDirectory. A
@@ -63,6 +66,10 @@ const MAX_ALTERNATE_CODEDIRECTORIES: u32 = 5;
 /// `CSSLOT_SIGNATURESLOT`: holds the CMS blob wrapper carrying the actual
 /// signing identity's certificate chain, when there is one.
 const CSSLOT_SIGNATURESLOT: u32 = 0x10000;
+
+/// CodeDirectory `hashType` values xnu accepts, weakest first (`hashPriorities`
+/// in xnu's ubc_subr.c): sha1, sha256-truncated, sha256, sha384.
+const CS_HASH_PRIORITIES: [u8; 4] = [1, 3, 2, 4];
 
 /// `CS_ADHOC`, from `<Security/CSCommon.h>`'s `CodeDirectory` flag bits:
 /// ad-hoc signed, no real identity. Shared by the `codesign`-backed rules
@@ -90,11 +97,14 @@ pub const S_GB_ZEROFILL: u32 = 0xC;
 pub const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
 /// `mach_header.filetype` of a relocatable object (`.o`), which is never loaded.
 pub const MH_OBJECT: u32 = 0x1;
+/// `mach_header.filetype` of a main executable.
+pub const MH_EXECUTE: u32 = 0x2;
 /// `maxprot`/`initprot` bits.
 pub const VM_PROT_WRITE: u32 = 0x2;
 pub const VM_PROT_EXECUTE: u32 = 0x4;
 const MAX_DYLIBS: usize = 4096;
-const MAX_RPATHS: usize = 256;
+pub(crate) const MAX_RPATHS: usize = 256;
+const MAX_DYLD_ENVIRONMENT: usize = 256;
 const MAX_LC_STR_BYTES: usize = 4096;
 const MAX_CS_BLOBS: u32 = 256;
 const MAX_ENTITLEMENTS_BYTES: usize = 256 * 1024;
@@ -203,6 +213,18 @@ pub struct MachOImage {
     pub dylibs: Vec<String>,
     /// Paths from `LC_RPATH`, in load-command order. Capped at `MAX_RPATHS`.
     pub rpaths: Vec<String>,
+    /// False if a dylib was dropped: past its cap, its string offset out of
+    /// range, or the string longer than `MAX_LC_STR_BYTES`.
+    pub dylibs_complete: bool,
+    /// As `dylibs_complete`, for rpaths.
+    pub rpaths_complete: bool,
+    /// `NAME=value` strings from `LC_DYLD_ENVIRONMENT`, in load-command order.
+    /// Capped at `MAX_DYLD_ENVIRONMENT`; read whole, since a value is a `:`
+    /// list with no length limit.
+    pub dyld_environment: Vec<String>,
+    /// False if an `LC_DYLD_ENVIRONMENT` entry was dropped: past the cap, or
+    /// its string offset out of range.
+    pub dyld_environment_complete: bool,
     /// Whether an `LC_CODE_SIGNATURE` load command is present — independent
     /// of whether its signature blob could actually be read.
     pub has_code_signature: bool,
@@ -211,13 +233,15 @@ pub struct MachOImage {
     /// no signature, no entitlements blob in the SuperBlob, and a signature
     /// region lying past the bytes this parser holds (a truncated capture).
     pub entitlements: Option<Vec<u8>>,
-    /// Bitwise OR of `flags` (`CS_ADHOC` etc., `<Security/CSCommon.h>`) across
-    /// every CodeDirectory found in the embedded code signature's
-    /// SuperBlob — slot 0 and the 5 alternate CodeDirectory slots XNU also
-    /// accepts (`0x1000`..`0x1005`, cs_blobs.h), since an attacker can put
-    /// its only ad-hoc CodeDirectory in an alternate slot. `None` if there's
-    /// no signature, no CodeDirectory found, or the signature region lies
-    /// past the bytes this parser holds — never read as "not ad-hoc".
+    /// DER entitlements bytes (slot 7), which macOS enforces over the XML
+    /// when present (§5.2, #371). `None` as for `entitlements`.
+    pub der_entitlements: Option<Vec<u8>>,
+    /// `flags` (`CS_ADHOC` etc., `<Security/CSCommon.h>`) of the CodeDirectory
+    /// xnu enforces: the strongest hash type among slot 0 and the 5 alternate
+    /// slots, the first on a tie; a CodeDirectory too short or of a hash type
+    /// xnu rejects is skipped. `None` if there's no signature, no usable
+    /// CodeDirectory, or the signature region lies past the bytes held —
+    /// never read as "not ad-hoc".
     pub code_directory_flags: Option<u32>,
     /// Whether the signature's SuperBlob contains a non-empty CMS blob
     /// wrapper (`CSSLOT_SIGNATURESLOT`/`CSMAGIC_BLOBWRAPPER`, length > 8): a
@@ -401,8 +425,16 @@ pub fn scan_ranged(src: &(impl ByteSource + ?Sized)) -> MachOScan {
             scan_ranged_fat(src, &head, head.len() < head_len, source_len, &mut budget)
         }
         Some(magic) => match thin_kind(magic) {
-            Some(_) => match scan_ranged_slice(src, 0, &head, false, source_len, &mut budget) {
-                Some(image) => MachOScan {
+            Some(_) => match scan_ranged_slice(
+                src,
+                0,
+                &head,
+                false,
+                source_len,
+                &mut budget,
+                &mut Vec::new(),
+            ) {
+                Some((image, _)) => MachOScan {
                     is_macho: true,
                     images: vec![image],
                     skipped_slices: 0,
@@ -571,17 +603,32 @@ fn scan_ranged_fat(
     // Dedupe by offset: a hostile table can point every entry at one slice.
     // A duplicate of a walkable slice is one slice, not re-walked or counted
     // as skipped; a duplicate of an offset that failed to walk counts again.
+    // A slice whose declared load commands overlap bytes a walked slice
+    // actually parsed (or, if its walk failed, declared) is skipped, not
+    // walked; a walk stays within its declared span, so each byte is parsed
+    // at most once (#369, §11.12). Signature regions likewise, via
+    // `sigs_parsed`.
     let mut images = Vec::new();
     let mut skipped = 0usize;
     let mut seen: HashMap<u64, bool> = HashMap::new();
+    let mut walked: Vec<Range<u64>> = Vec::new();
+    let mut sigs_parsed: Vec<Range<u64>> = Vec::new();
     for off_opt in &offsets {
         let Some(off) = *off_opt else {
             skipped += 1; // this entry's own bytes lie outside what we hold
             continue;
         };
+        let span = probes.get(&off).and_then(|p| cmds_span(p, off, source_len));
         match seen.get(&off) {
             Some(true) => {}
             Some(false) => skipped += 1,
+            None if span
+                .as_ref()
+                .is_some_and(|s| walked.iter().any(|w| w.start < s.end && s.start < w.end)) =>
+            {
+                seen.insert(off, false);
+                skipped += 1;
+            }
             None => match scan_ranged_slice(
                 src,
                 off,
@@ -589,12 +636,19 @@ fn scan_ranged_fat(
                 true,
                 source_len,
                 budget,
+                &mut sigs_parsed,
             ) {
-                Some(img) => {
+                Some((img, parsed)) => {
                     seen.insert(off, true);
+                    // `parse_thin` may have read a SuperBlob in these bytes.
+                    sigs_parsed.push(parsed.clone());
+                    walked.push(parsed);
                     images.push(img);
                 }
                 None => {
+                    // `parse_thin` may fail after walking every command.
+                    sigs_parsed.extend(span.clone());
+                    walked.extend(span);
                     seen.insert(off, false);
                     skipped += 1;
                 }
@@ -609,6 +663,16 @@ fn scan_ranged_fat(
     }
 }
 
+/// The bytes `off..` a slice's header and declared load commands cover,
+/// capped at `source_len`; `None` if `probe` doesn't start with a thin header.
+fn cmds_span(probe: &[u8], off: u64, source_len: u64) -> Option<Range<u64>> {
+    let (is_64, be) = be_u32(probe, 0).and_then(thin_kind)?;
+    let header: u64 = if is_64 { 32 } else { 28 };
+    let sizeofcmds = Reader { data: probe, be }.u32(20)? as u64;
+    let end = off.saturating_add(header).saturating_add(sizeofcmds);
+    Some(off..end.min(source_len))
+}
+
 /// Parse the slice at absolute offset `off`: read its header and load
 /// commands by offset, capped to `source_len` (a declared `sizeofcmds` can
 /// overrun the object itself) and, beyond what's already held, to
@@ -618,7 +682,9 @@ fn scan_ranged_fat(
 /// out, the declared load commands run past a non-authoritative
 /// `source_len` (a truncated capture), or `sizeofcmds` is unwalkable — the
 /// caller counts that as skipped. `known` holds bytes already read from
-/// `off` (possibly none); they aren't read again.
+/// `off` (possibly none); they aren't read again. `sigs_parsed` is as for
+/// [`read_signature_ranged`]. Also returns the absolute range of header and
+/// load-command bytes the walk parsed.
 fn scan_ranged_slice(
     src: &(impl ByteSource + ?Sized),
     off: u64,
@@ -626,7 +692,8 @@ fn scan_ranged_slice(
     is_fat: bool,
     source_len: u64,
     budget: &mut RangeBudget,
-) -> Option<MachOImage> {
+    sigs_parsed: &mut Vec<Range<u64>>,
+) -> Option<(MachOImage, Range<u64>)> {
     if off >= source_len {
         return None;
     }
@@ -667,6 +734,7 @@ fn scan_ranged_slice(
     };
     let buf = read_known(src, budget, off, want, have)?;
     let mut image = parse_thin(&buf, 0, is_64, be, is_fat)?;
+    let parsed = off..off + parsed_cmds_end(&buf, header_size, be) as u64;
 
     let rebase = |range: Option<Range<u64>>| {
         let range = range?;
@@ -680,27 +748,57 @@ fn scan_ranged_slice(
         }
     }
 
-    if let Some((dataoff, datasize)) = image.code_signature {
-        read_signature_ranged(src, off, dataoff, datasize, source_len, budget, &mut image);
+    if image.code_signature.is_some() {
+        read_signature_ranged(src, off, source_len, budget, sigs_parsed, &mut image);
     }
 
-    Some(image)
+    Some((image, parsed))
+}
+
+/// End offset in `buf` (a thin header at 0) of the load commands
+/// `parse_thin` walks: the `cmdsize` chain over `ncmds`, stopping where the
+/// next command would pass `sizeofcmds` or the end of `buf`. Keep in step
+/// with `parse_thin`'s loop: a shorter result re-opens #369.
+fn parsed_cmds_end(buf: &[u8], header_size: usize, be: bool) -> usize {
+    let r = Reader { data: buf, be };
+    let (Some(ncmds), Some(sizeofcmds)) = (r.u32(16), r.u32(20)) else {
+        return header_size;
+    };
+    let limit = header_size
+        .saturating_add(sizeofcmds as usize)
+        .min(buf.len());
+    let mut end = header_size;
+    for _ in 0..ncmds.min(MAX_NCMDS) {
+        let next = match r.u32(end.saturating_add(4)) {
+            Some(size) if size >= 8 && end + 8 <= limit => end.saturating_add(size as usize),
+            _ => break,
+        };
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    end
 }
 
 /// Read a slice's `LC_CODE_SIGNATURE` region by its real, absolute offset and
 /// fill in `image`'s signature facts — the part an in-memory prefix parse
 /// can't do once the region lies past what's held. A region ending past an
 /// authoritative `source_len` sets [`SignatureRegion::PastEof`]; one that is
-/// too big or that the budget can't cover leaves `image` unchanged.
+/// too big or that the budget can't cover leaves `image` unchanged. A region
+/// overlapping `sigs_parsed` (bytes already parsed this scan) is left
+/// [`SignatureRegion::Unread`]; a parsed one is appended (§11.12).
 fn read_signature_ranged(
     src: &(impl ByteSource + ?Sized),
     slice_off: u64,
-    dataoff: u32,
-    datasize: u32,
     source_len: u64,
     budget: &mut RangeBudget,
+    sigs_parsed: &mut Vec<Range<u64>>,
     image: &mut MachOImage,
 ) {
+    let Some((dataoff, datasize)) = image.code_signature else {
+        return;
+    };
     if datasize as usize > MAX_SIGNATURE_BYTES {
         return;
     }
@@ -716,12 +814,26 @@ fn read_signature_ranged(
         }
         return;
     }
+    if sigs_parsed
+        .iter()
+        .any(|p| p.start < sig_end && sig_off < p.end)
+    {
+        // `parse_thin` may already have read it from the load-command bytes.
+        image.entitlements = None;
+        image.der_entitlements = None;
+        image.code_directory_flags = None;
+        image.has_cms_signature = false;
+        image.signature_region = SignatureRegion::Unread;
+        return;
+    }
     let Some(sig_bytes) = read_budgeted(src, budget, sig_off, datasize as usize) else {
         return;
     };
+    sigs_parsed.push(sig_off..sig_end);
     match extract_signature_facts_checked(&sig_bytes, 0, 0, datasize) {
         Some(facts) => {
             image.entitlements = facts.entitlements;
+            image.der_entitlements = facts.der_entitlements;
             image.code_directory_flags = facts.code_directory_flags;
             image.has_cms_signature = facts.has_cms_signature;
             image.signature_region = SignatureRegion::Read;
@@ -754,8 +866,13 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let mut sections_seen = 0usize;
     let mut dylibs = Vec::new();
     let mut rpaths = Vec::new();
+    let mut dylibs_complete = true;
+    let mut rpaths_complete = true;
+    let mut dyld_environment = Vec::new();
+    let mut dyld_environment_complete = true;
     let mut has_code_signature = false;
     let mut entitlements = None;
+    let mut der_entitlements = None;
     let mut code_directory_flags = None;
     let mut has_cms_signature = false;
     let mut code_signature = None;
@@ -793,17 +910,23 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         }
         if is_segment && text_range.is_none() {
             text_range = text_segment_range(&r, off, is_64, base);
-        } else if is_dylib_load_command(cmd) {
-            if dylibs.len() < MAX_DYLIBS {
-                if let Some(path) = read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
-                    dylibs.push(path);
-                }
+        } else if is_dylib_load_command(cmd) || cmd == LC_RPATH {
+            let (list, cap, complete) = if cmd == LC_RPATH {
+                (&mut rpaths, MAX_RPATHS, &mut rpaths_complete)
+            } else {
+                (&mut dylibs, MAX_DYLIBS, &mut dylibs_complete)
+            };
+            match read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
+                Some(path) if list.len() < cap && !lc_str_cut(&r, off, cmd_end) => list.push(path),
+                _ => *complete = false,
             }
-        } else if cmd == LC_RPATH {
-            if rpaths.len() < MAX_RPATHS {
-                if let Some(path) = read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
-                    rpaths.push(path);
-                }
+        } else if cmd == LC_DYLD_ENVIRONMENT {
+            if dyld_environment.len() >= MAX_DYLD_ENVIRONMENT {
+                dyld_environment_complete = false;
+            } else if let Some(entry) = read_lc_str(&r, off, cmd_end, cmdsize) {
+                dyld_environment.push(entry);
+            } else {
+                dyld_environment_complete = false;
             }
         } else if cmd == LC_CODE_SIGNATURE {
             if has_code_signature {
@@ -829,6 +952,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
                     extract_signature_facts_checked(data, base, dataoff, datasize)
                 {
                     entitlements = facts.entitlements;
+                    der_entitlements = facts.der_entitlements;
                     code_directory_flags = facts.code_directory_flags;
                     has_cms_signature = facts.has_cms_signature;
                     SignatureRegion::Read
@@ -850,8 +974,13 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         segments_complete,
         dylibs,
         rpaths,
+        dylibs_complete,
+        rpaths_complete,
+        dyld_environment,
+        dyld_environment_complete,
         has_code_signature,
         entitlements,
+        der_entitlements,
         code_directory_flags,
         has_cms_signature,
         signature_region,
@@ -975,11 +1104,12 @@ fn is_dylib_load_command(cmd: u32) -> bool {
     )
 }
 
-/// Read an `lc_str` string field (a `dylib_command`'s name or a
-/// `rpath_command`'s path): a u32 offset at `cmd_off+8`, relative to
-/// `cmd_off`, NUL-terminated, running no further than `cmd_end`. `None` if
-/// the offset lands outside `[cmd_off, cmd_end)`. Lossy UTF-8, capped at
-/// `max_len` bytes so a missing NUL can't read unbounded content.
+/// Read an `lc_str` string field (a `dylib_command`'s name, an
+/// `rpath_command`'s path or an `LC_DYLD_ENVIRONMENT` entry): a u32 offset
+/// at `cmd_off+8`, relative to `cmd_off`, NUL-terminated, running no
+/// further than `cmd_end` or `max_len` bytes (pass `cmdsize` to read it
+/// whole). `None` if the offset lands outside `[cmd_off, cmd_end)`. Lossy
+/// UTF-8.
 fn read_lc_str(r: &Reader, cmd_off: usize, cmd_end: usize, max_len: usize) -> Option<String> {
     let rel = r.u32(cmd_off.checked_add(8)?)? as usize;
     let start = cmd_off.checked_add(rel)?;
@@ -992,11 +1122,26 @@ fn read_lc_str(r: &Reader, cmd_off: usize, cmd_end: usize, max_len: usize) -> Op
     Some(String::from_utf8_lossy(&bytes[..len]).into_owned())
 }
 
+/// True if the command's `lc_str` runs past `MAX_LC_STR_BYTES` with no NUL,
+/// so [`read_lc_str`] returned only a prefix of it.
+fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
+    let Some(start) = cmd_off
+        .checked_add(8)
+        .and_then(|o| r.u32(o))
+        .and_then(|rel| cmd_off.checked_add(rel as usize))
+    else {
+        return false;
+    };
+    let cap_end = start.saturating_add(MAX_LC_STR_BYTES);
+    cap_end < cmd_end && r.data.get(start..cap_end).is_some_and(|b| !b.contains(&0))
+}
+
 /// Facts recovered from a Mach-O's embedded code-signature SuperBlob in one
 /// bounded walk — see [`extract_signature_facts_checked`].
 #[derive(Default)]
 struct SignatureFacts {
     entitlements: Option<Vec<u8>>,
+    der_entitlements: Option<Vec<u8>>,
     code_directory_flags: Option<u32>,
     has_cms_signature: bool,
 }
@@ -1011,7 +1156,7 @@ fn is_codedirectory_slot(slot_type: u32) -> bool {
             .contains(&slot_type)
 }
 
-/// Recover the entitlements, the OR of every CodeDirectory's `flags`, and
+/// Recover the XML and DER entitlements, the enforced CodeDirectory's `flags`, and
 /// whether a non-empty CMS blob wrapper is present, in one bounded walk of the
 /// SuperBlob's blob index. `dataoff`/`datasize` are the `LC_CODE_SIGNATURE`
 /// fields; `base` is where the image begins in `data`. `None` if the region
@@ -1040,6 +1185,8 @@ fn extract_signature_facts_checked(
     }
 
     let mut facts = SignatureFacts::default();
+    // (rank, flags) of the strongest usable CodeDirectory so far.
+    let mut best_cd: Option<(usize, u32)> = None;
 
     for i in 0..count as usize {
         // CS_BlobIndex: type(4), offset(4) — offset relative to `sig_off`.
@@ -1057,14 +1204,19 @@ fn extract_signature_facts_checked(
             && facts.entitlements.is_none()
         {
             facts.entitlements = extract_blob_payload(data, blob_off, sig_end);
+        } else if slot_type == CSSLOT_DER_ENTITLEMENTS
+            && magic == CSMAGIC_EMBEDDED_DER_ENTITLEMENTS
+            && facts.der_entitlements.is_none()
+        {
+            facts.der_entitlements = extract_blob_payload(data, blob_off, sig_end);
         } else if is_codedirectory_slot(slot_type) && magic == CSMAGIC_CODEDIRECTORY {
-            // CodeDirectory: magic(4)@0, length(4)@4, version(4)@8, flags(4)@12.
-            // OR every CD's flags together: any one of them carrying CS_ADHOC
-            // means the binary is ad-hoc, wherever XNU found that CD (#37).
-            if blob_off.checked_add(16)? <= sig_end {
-                if let Some(flags) = be_u32(data, blob_off.checked_add(12)?) {
-                    facts.code_directory_flags =
-                        Some(facts.code_directory_flags.unwrap_or(0) | flags);
+            // CodeDirectory: flags(4)@12, hashType(1)@37. xnu enforces only the
+            // strongest one's flags, so a weaker decoy can't add bits (#386).
+            // An unusable one is skipped: xnu would reject the signature, and
+            // treating it as unknown would lower entitlement scores.
+            if let Some((rank, flags)) = code_directory_rank_flags(data, blob_off, sig_end) {
+                if best_cd.is_none_or(|(best, _)| rank > best) {
+                    best_cd = Some((rank, flags));
                 }
             }
         } else if slot_type == CSSLOT_SIGNATURESLOT && magic == CSMAGIC_BLOBWRAPPER {
@@ -1079,7 +1231,21 @@ fn extract_signature_facts_checked(
             }
         }
     }
+    facts.code_directory_flags = best_cd.map(|(_, flags)| flags);
     Some(facts)
+}
+
+/// A CodeDirectory's hash-type rank (index into [`CS_HASH_PRIORITIES`]) and
+/// `flags`. `None` if its declared length or the region ends before
+/// `hashType`, or xnu rejects the type.
+fn code_directory_rank_flags(data: &[u8], blob_off: usize, sig_end: usize) -> Option<(usize, u32)> {
+    let declared_len = be_u32(data, blob_off.checked_add(4)?)? as usize;
+    if declared_len < 38 || blob_off.checked_add(declared_len)? > sig_end {
+        return None;
+    }
+    let hash_type = *data.get(blob_off + 37)?;
+    let rank = CS_HASH_PRIORITIES.iter().position(|&t| t == hash_type)?;
+    Some((rank, be_u32(data, blob_off + 12)?))
 }
 
 /// Read a `CS_GenericBlob`'s payload (magic(4), length(4, total incl.
@@ -1223,12 +1389,19 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::{
-        CSMAGIC_BLOBWRAPPER, CSMAGIC_CODEDIRECTORY, CSMAGIC_EMBEDDED_ENTITLEMENTS,
-        CSMAGIC_EMBEDDED_SIGNATURE, CSSLOT_CODEDIRECTORY, CSSLOT_ENTITLEMENTS,
-        CSSLOT_SIGNATURESLOT, FAT_MAGIC, LC_CODE_SIGNATURE, LC_LOAD_DYLIB, LC_RPATH, LC_SEGMENT,
-        LC_SEGMENT_64, MH_CIGAM, MH_CIGAM_64,
+        CSMAGIC_BLOBWRAPPER, CSMAGIC_CODEDIRECTORY, CSMAGIC_EMBEDDED_DER_ENTITLEMENTS,
+        CSMAGIC_EMBEDDED_ENTITLEMENTS, CSMAGIC_EMBEDDED_SIGNATURE, CSSLOT_CODEDIRECTORY,
+        CSSLOT_DER_ENTITLEMENTS, CSSLOT_ENTITLEMENTS, CSSLOT_SIGNATURESLOT, FAT_MAGIC,
+        LC_CODE_SIGNATURE, LC_DYLD_ENVIRONMENT, LC_LOAD_DYLIB, LC_RPATH, LC_SEGMENT, LC_SEGMENT_64,
+        MH_CIGAM, MH_CIGAM_64,
     };
     use std::ops::Range;
+
+    /// `codesign`'s DER entitlements for `allow-dyld-environment-variables`
+    /// and `disable-library-validation`, both true (#371).
+    pub(crate) const DYLD_INJECTION_DER: &[u8] = b"py\x02\x01\x01\xb0t\
+        0;\x0c6com.apple.security.cs.allow-dyld-environment-variables\x01\x01\xff\
+        05\x0c0com.apple.security.cs.disable-library-validation\x01\x01\xff";
 
     /// Ways a complete signed Mach-O's SuperBlob can be made unwalkable.
     #[derive(Clone, Copy, Debug)]
@@ -1408,11 +1581,27 @@ pub(crate) mod tests_support {
         (bytes, range)
     }
 
-    /// Build a `dylib_command` (or `LC_RPATH`, sharing the same `lc_str`
-    /// shape) for `path`, padded to a 4-byte cmdsize.
+    /// [`synth_macho_64`] with one `LC_DYLD_ENVIRONMENT` per entry instead of
+    /// any `LC_RPATH`.
+    pub(crate) fn synth_macho_dyld_env(entries: &[&str]) -> Vec<u8> {
+        let (mut image, _, _) = synth_macho_64_full(b"code", &[], entries, false, None);
+        // The rpath commands follow the header and the 152-byte __TEXT
+        // command and share LC_DYLD_ENVIRONMENT's layout: retag each.
+        let mut off = 32 + 152;
+        for _ in entries {
+            assert_eq!(&image[off..off + 4], &LC_RPATH.to_le_bytes());
+            image[off..off + 4].copy_from_slice(&LC_DYLD_ENVIRONMENT.to_le_bytes());
+            off += u32::from_le_bytes(image[off + 4..off + 8].try_into().unwrap()) as usize;
+        }
+        image
+    }
+
+    /// Build a `dylib_command` (or `LC_RPATH`/`LC_DYLD_ENVIRONMENT`, sharing
+    /// the same `lc_str` shape) for `path`, padded to a 4-byte cmdsize.
     pub(crate) fn lc_str_command(cmd: u32, path: &str) -> Vec<u8> {
         let name_off = 12u32; // rpath_command's fixed header length
-        let extra_off = if cmd == LC_RPATH { 12 } else { 24 };
+        let short = cmd == LC_RPATH || cmd == LC_DYLD_ENVIRONMENT;
+        let extra_off = if short { 12 } else { 24 };
         let header_len = extra_off;
         let str_bytes = path.as_bytes();
         let content_len = str_bytes.len() + 1; // + NUL
@@ -1422,7 +1611,7 @@ pub(crate) mod tests_support {
         let mut v = Vec::new();
         v.extend_from_slice(&cmd.to_le_bytes());
         v.extend_from_slice(&(cmdsize as u32).to_le_bytes());
-        if cmd == LC_RPATH {
+        if short {
             v.extend_from_slice(&name_off.to_le_bytes()); // path offset
         } else {
             v.extend_from_slice(&24u32.to_le_bytes()); // dylib.name offset
@@ -1468,6 +1657,29 @@ pub(crate) mod tests_support {
         v
     }
 
+    pub(crate) const CS_HASHTYPE_SHA1: u8 = 1;
+    pub(crate) const CS_HASHTYPE_SHA256: u8 = 2;
+
+    /// A minimal 44-byte CodeDirectory: `flags`@12, hashSize@36, `hash_type`@37.
+    pub(crate) fn code_directory_blob(flags: u32, hash_type: u8) -> Vec<u8> {
+        let mut cd = Vec::new();
+        cd.extend_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes());
+        cd.extend_from_slice(&44u32.to_be_bytes());
+        cd.extend_from_slice(&0x0002_0400u32.to_be_bytes()); // version
+        cd.extend_from_slice(&flags.to_be_bytes());
+        cd.resize(36, 0);
+        cd.push(if hash_type == CS_HASHTYPE_SHA1 {
+            20
+        } else {
+            32
+        });
+        cd.push(hash_type);
+        cd.push(0); // platform
+        cd.push(12); // pageSize
+        cd.resize(44, 0);
+        cd
+    }
+
     /// A code-signature SuperBlob holding, in slot order, one CodeDirectory
     /// blob per `(slot_type, flags)` pair in `cds` and an optional
     /// entitlements blob (`entitlements_xml`, if given), plus the
@@ -1485,15 +1697,20 @@ pub(crate) mod tests_support {
         cds: &[(u32, u32)],
         cms_payload_len: Option<usize>,
     ) -> Vec<u8> {
+        build_signature_blob_der(entitlements_xml, None, cds, cms_payload_len)
+    }
+
+    /// As [`build_signature_blob`], plus a slot-7 DER entitlements blob after
+    /// the XML one when `der` is given. `der: None` gives identical bytes.
+    fn build_signature_blob_der(
+        entitlements_xml: Option<&[u8]>,
+        der: Option<&[u8]>,
+        cds: &[(u32, u32)],
+        cms_payload_len: Option<usize>,
+    ) -> Vec<u8> {
         let mut entries: Vec<(u32, Vec<u8>)> = Vec::new();
         for &(slot_type, flags) in cds {
-            // Minimal CodeDirectory: magic(4), length(4), version(4), flags(4).
-            let mut cd = Vec::new();
-            cd.extend_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes());
-            cd.extend_from_slice(&16u32.to_be_bytes());
-            cd.extend_from_slice(&0x0002_0400u32.to_be_bytes()); // version
-            cd.extend_from_slice(&flags.to_be_bytes());
-            entries.push((slot_type, cd));
+            entries.push((slot_type, code_directory_blob(flags, CS_HASHTYPE_SHA256)));
         }
         if let Some(xml) = entitlements_xml {
             let mut blob = Vec::new();
@@ -1501,6 +1718,13 @@ pub(crate) mod tests_support {
             blob.extend_from_slice(&((8 + xml.len()) as u32).to_be_bytes());
             blob.extend_from_slice(xml);
             entries.push((CSSLOT_ENTITLEMENTS, blob));
+        }
+        if let Some(der) = der {
+            let mut blob = Vec::new();
+            blob.extend_from_slice(&CSMAGIC_EMBEDDED_DER_ENTITLEMENTS.to_be_bytes());
+            blob.extend_from_slice(&((8 + der.len()) as u32).to_be_bytes());
+            blob.extend_from_slice(der);
+            entries.push((CSSLOT_DER_ENTITLEMENTS, blob));
         }
         if let Some(payload_len) = cms_payload_len {
             let mut blob = Vec::new();
@@ -1715,6 +1939,35 @@ pub(crate) mod tests_support {
         (v, range, sig_off)
     }
 
+    /// As [`synth_macho_64_full_with_cd_flags`] (always signed), with a
+    /// slot-7 DER entitlements blob `der` added after the XML one, if given.
+    pub(crate) fn synth_macho_64_der(
+        text_payload: &[u8],
+        dylibs: &[&str],
+        entitlements_xml: Option<&[u8]>,
+        der: Option<&[u8]>,
+        cd_flags: Option<u32>,
+    ) -> Vec<u8> {
+        let cds: Vec<(u32, u32)> = cd_flags
+            .map(|flags| vec![(CSSLOT_CODEDIRECTORY, flags)])
+            .unwrap_or_default();
+        let (mut v, _, sig_off) =
+            synth_macho_64_full_with_cds(text_payload, dylibs, &[], true, None, &cds);
+        // Swap the trailing SuperBlob and patch LC_CODE_SIGNATURE's datasize.
+        let blob = build_signature_blob_der(entitlements_xml, der, &cds, None);
+        let mut cmd = LC_CODE_SIGNATURE.to_le_bytes().to_vec();
+        cmd.extend_from_slice(&16u32.to_le_bytes());
+        cmd.extend_from_slice(&(sig_off as u32).to_le_bytes());
+        let at = v[..sig_off]
+            .windows(cmd.len())
+            .position(|w| w == cmd)
+            .unwrap();
+        v.truncate(sig_off);
+        v[at + 12..at + 16].copy_from_slice(&(blob.len() as u32).to_le_bytes());
+        v.extend_from_slice(&blob);
+        v
+    }
+
     /// A thin 64-bit Mach-O with **two** `LC_CODE_SIGNATURE` load commands:
     /// the first pointing at a real SuperBlob (`entitlements_xml`/`cd_flags`
     /// as given), the second pointing at zero-length data — the malformed
@@ -1925,16 +2178,111 @@ pub(crate) mod tests_support {
         }
         v
     }
+
+    /// A fat file of `n` slices at distinct offsets whose single unknown
+    /// command jumps every slice into one shared block of `k` `/tmp/…`
+    /// `LC_LOAD_DYLIB`s (paths `path_len`+8 long). `reverse` lists the slices
+    /// in descending offset order in the fat table.
+    pub(crate) fn overlapping_slices(
+        n: usize,
+        k: usize,
+        path_len: usize,
+        reverse: bool,
+    ) -> Vec<u8> {
+        let stride = 64;
+        let first = (8 + 20 * n + 15) & !15;
+        let shared = first + n * stride;
+        let mut cmds = Vec::new();
+        for j in 0..k {
+            let path = format!("/tmp/{}{j:08x}", "A".repeat(path_len));
+            cmds.extend_from_slice(&lc_str_command(LC_LOAD_DYLIB, &path));
+        }
+        let end = shared + cmds.len();
+        let mut v = Vec::new();
+        v.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+        v.extend_from_slice(&(n as u32).to_be_bytes());
+        for i in 0..n {
+            let off = first + if reverse { n - 1 - i } else { i } * stride;
+            for w in [0x0100_000c, i as u32, off as u32, (end - off) as u32, 0] {
+                v.extend_from_slice(&w.to_be_bytes());
+            }
+        }
+        for slot in 0..n {
+            let off = first + slot * stride;
+            v.resize(off, 0);
+            let jump = shared - (off + 32);
+            v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
+            let sizeofcmds = (jump + cmds.len()) as u32;
+            for w in [0x0100_000c, 0, 2, 1 + k as u32, sizeofcmds, 0, 0] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+            v.extend_from_slice(&0x7fff_0000u32.to_le_bytes());
+            v.extend_from_slice(&(jump as u32).to_le_bytes());
+        }
+        v.resize(shared, 0);
+        v.extend_from_slice(&cmds);
+        v
+    }
+
+    /// A fat file of `n` slices at distinct offsets, each only an
+    /// `LC_CODE_SIGNATURE` whose `dataoff` points every slice at one shared
+    /// ad-hoc SuperBlob carrying `entitlements_xml`. `reverse` as for
+    /// [`overlapping_slices`].
+    pub(crate) fn shared_signature_slices(
+        n: usize,
+        entitlements_xml: &[u8],
+        reverse: bool,
+    ) -> Vec<u8> {
+        let stride = 64;
+        let first = (8 + 20 * n + 15) & !15;
+        let shared = first + n * stride;
+        let blob = build_signature_blob(
+            Some(entitlements_xml),
+            &[(CSSLOT_CODEDIRECTORY, super::CS_ADHOC)],
+            None,
+        );
+        let end = shared + blob.len();
+        let mut v = Vec::new();
+        v.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+        v.extend_from_slice(&(n as u32).to_be_bytes());
+        for i in 0..n {
+            let off = first + if reverse { n - 1 - i } else { i } * stride;
+            for w in [0x0100_000c, i as u32, off as u32, (end - off) as u32, 0] {
+                v.extend_from_slice(&w.to_be_bytes());
+            }
+        }
+        for slot in 0..n {
+            let off = first + slot * stride;
+            v.resize(off, 0);
+            v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
+            for w in [0x0100_000cu32, 0, 2, 1, 16, 0, 0] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+            for w in [
+                LC_CODE_SIGNATURE,
+                16,
+                (shared - off) as u32,
+                blob.len() as u32,
+            ] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+        }
+        v.resize(shared, 0);
+        v.extend_from_slice(&blob);
+        v
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::tests_support::{
         build_segments, seg, synth_fat, synth_fat_with_bogus_arches,
-        synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_duplicate_code_signature,
-        synth_macho_64_full, synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
-        synth_macho_64_full_with_cds_and_cms, SegSpec,
+        synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_der,
+        synth_macho_64_duplicate_code_signature, synth_macho_64_full,
+        synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
+        synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, SegSpec,
     };
+    use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
     use super::*;
 
     /// Every slice `scan_ranged` walks, treating `data` as the whole file.
@@ -2137,6 +2485,39 @@ mod tests {
     }
 
     #[test]
+    fn collects_dyld_environment() {
+        let image = synth_macho_dyld_env(&["DYLD_LIBRARY_PATH=/tmp/x", "FOO=1"]);
+        let parsed = first_image(&image).unwrap();
+        assert!(parsed.rpaths.is_empty());
+        assert_eq!(
+            parsed.dyld_environment,
+            ["DYLD_LIBRARY_PATH=/tmp/x", "FOO=1"]
+        );
+        assert!(parsed.dyld_environment_complete);
+    }
+
+    /// An entry past the cap is a gap, and a long `:` list is read whole.
+    #[test]
+    fn dyld_environment_limits() {
+        let filler = vec!["A=1"; MAX_DYLD_ENVIRONMENT + 1];
+        assert!(
+            !first_image(&synth_macho_dyld_env(&filler))
+                .unwrap()
+                .dyld_environment_complete
+        );
+
+        let mut bad_offset = synth_macho_dyld_env(&["DYLD_LIBRARY_PATH=/tmp/x"]);
+        let lc = 32 + 152;
+        bad_offset[lc + 8..lc + 12].copy_from_slice(&0xffffu32.to_le_bytes());
+        let parsed = first_image(&bad_offset).unwrap();
+        assert!(parsed.dyld_environment.is_empty() && !parsed.dyld_environment_complete);
+
+        let long = format!("DYLD_LIBRARY_PATH={}/tmp/x", "/usr/lib:".repeat(600));
+        let parsed = first_image(&synth_macho_dyld_env(&[&long])).unwrap();
+        assert_eq!(parsed.dyld_environment, [long]);
+    }
+
+    #[test]
     fn collects_dylibs_and_rpaths_in_order() {
         let (image, _, _) = synth_macho_64_full(
             b"code",
@@ -2181,6 +2562,43 @@ mod tests {
         let parsed = first_image(&image).unwrap();
         assert!(parsed.has_code_signature);
         assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
+    }
+
+    /// The slot-7 DER blob is recovered alongside the XML one, thin and fat.
+    #[test]
+    fn extracts_der_entitlements() {
+        let xml = b"<plist><dict/></plist>";
+        let der = [0x70, 0x08, 0x02, 0x01, 0x01, 0xb0, 0x03, 0x01, 0x01, 0xff];
+        let thin = synth_macho_64_der(b"code", &[], Some(xml), Some(&der), Some(CS_ADHOC));
+        let parsed = first_image(&thin).unwrap();
+        assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
+        assert_eq!(parsed.code_directory_flags, Some(CS_ADHOC));
+
+        let der_only = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let parsed = first_image(&der_only).unwrap();
+        assert_eq!(parsed.entitlements, None);
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
+
+        for img in images(&synth_fat(&[&der_only, &thin])) {
+            assert_eq!(img.der_entitlements.as_deref(), Some(&der[..]));
+        }
+    }
+
+    /// A slot-7 blob with the wrong magic, or the XML magic, isn't DER.
+    #[test]
+    fn der_needs_its_magic() {
+        let der = [0x70, 0x00];
+        let mut image = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let at = image
+            .windows(4)
+            .rposition(|w| w == CSMAGIC_EMBEDDED_DER_ENTITLEMENTS.to_be_bytes())
+            .unwrap();
+        image[at..at + 4].copy_from_slice(&CSMAGIC_EMBEDDED_ENTITLEMENTS.to_be_bytes());
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.der_entitlements, None);
+        assert_eq!(parsed.entitlements, None);
+        assert_eq!(parsed.signature_region, SignatureRegion::Read);
     }
 
     #[test]
@@ -2302,27 +2720,118 @@ mod tests {
         assert_ne!(flags & CS_ADHOC, 0);
     }
 
-    /// A CodeDirectory in slot 0 saying "real identity" must not shadow an
-    /// ad-hoc one sitting in an alternate slot — the OR must catch it (#37).
+    /// A signed image whose SuperBlob holds exactly `blobs` (slot, blob).
+    fn image_with_blobs(blobs: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let index_len = 12 + 8 * blobs.len();
+        let total = index_len + blobs.iter().map(|(_, b)| b.len()).sum::<usize>();
+        let mut sb = Vec::new();
+        sb.extend_from_slice(&CSMAGIC_EMBEDDED_SIGNATURE.to_be_bytes());
+        sb.extend_from_slice(&(total as u32).to_be_bytes());
+        sb.extend_from_slice(&(blobs.len() as u32).to_be_bytes());
+        let mut cursor = index_len as u32;
+        for (slot, blob) in blobs {
+            sb.extend_from_slice(&slot.to_be_bytes());
+            sb.extend_from_slice(&cursor.to_be_bytes());
+            cursor += blob.len() as u32;
+        }
+        for (_, blob) in blobs {
+            sb.extend_from_slice(blob);
+        }
+        let (mut image, _, sig_off) = synth_macho_64_full(b"code", &[], &[], true, None);
+        image.truncate(sig_off);
+        image.extend_from_slice(&sb);
+        // LC_CODE_SIGNATURE follows the 32-byte header and the 152-byte __TEXT command.
+        let lc = 32 + 152;
+        assert_eq!(&image[lc..lc + 4], &LC_CODE_SIGNATURE.to_le_bytes());
+        image[lc + 12..lc + 16].copy_from_slice(&(sb.len() as u32).to_le_bytes());
+        image
+    }
+
+    fn enforced_flags(blobs: &[(u32, Vec<u8>)]) -> Option<u32> {
+        let img = first_image(&image_with_blobs(blobs)).unwrap();
+        assert_eq!(img.signature_region, SignatureRegion::Read);
+        img.code_directory_flags
+    }
+
+    /// xnu takes flags from the strongest CodeDirectory only: a weaker sha1
+    /// decoy can't add `CS_LINKER_SIGNED` to a hand ad-hoc sha256 one (#386).
     #[test]
-    fn ad_hoc_flag_from_slot_0_plus_alternate_is_ored_in() {
-        let (image, _, _) = synth_macho_64_full_with_cds(
-            b"code",
-            &[],
-            &[],
-            true,
-            None,
-            &[
-                (CSSLOT_CODEDIRECTORY, 0x10000), // slot 0: identity, no CS_ADHOC
-                (CSSLOT_ALTERNATE_CODEDIRECTORIES, CS_ADHOC), // alternate: ad-hoc
-            ],
-        );
-        let flags = first_image(&image).unwrap().code_directory_flags.unwrap();
-        assert_ne!(
-            flags & CS_ADHOC,
-            0,
-            "any CD being ad-hoc must OR in as ad-hoc"
-        );
+    fn strongest_cd_flags() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, CS_HASHTYPE_SHA1),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    /// A stronger ad-hoc CD in an alternate slot beats an identity CD in
+    /// slot 0, as in xnu (#37).
+    #[test]
+    fn stronger_alternate_cd_wins() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(0x10000, CS_HASHTYPE_SHA1),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    #[test]
+    fn tied_cds_first_wins() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, CS_HASHTYPE_SHA256),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    /// A CD whose declared length ends before `hashType` is skipped, even
+    /// when the next blob's bytes would read as a stronger type.
+    #[test]
+    fn short_cd_skipped() {
+        let mut short = code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, CS_HASHTYPE_SHA256);
+        short[4..8].copy_from_slice(&20u32.to_be_bytes());
+        let flags = enforced_flags(&[
+            (CSSLOT_CODEDIRECTORY, short),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA1),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
+    }
+
+    /// A CD of a hash type xnu rejects is skipped, not ranked.
+    #[test]
+    fn unknown_hash_type_skipped() {
+        let flags = enforced_flags(&[
+            (
+                CSSLOT_CODEDIRECTORY,
+                code_directory_blob(CS_ADHOC, CS_HASHTYPE_SHA256),
+            ),
+            (
+                CSSLOT_ALTERNATE_CODEDIRECTORIES,
+                code_directory_blob(CS_ADHOC | CS_LINKER_SIGNED, 9),
+            ),
+        ]);
+        assert_eq!(flags, Some(CS_ADHOC));
     }
 
     /// A signature region fully held, but whose CodeDirectory blob is cut
@@ -2337,7 +2846,7 @@ mod tests {
             .windows(4)
             .position(|w| w == LC_CODE_SIGNATURE.to_le_bytes())
             .expect("LC_CODE_SIGNATURE present");
-        // index (12 + 8*1 entry = 20 bytes) + 12 bytes into the 16-byte CD
+        // index (12 + 8*1 entry = 20 bytes) + 12 bytes into the 44-byte CD
         // blob: sig_end lands inside the CD, short of the flags field.
         let new_datasize = 20u32 + 12;
         image[lc_off + 12..lc_off + 16].copy_from_slice(&new_datasize.to_le_bytes());
@@ -2347,13 +2856,19 @@ mod tests {
 
     #[test]
     fn dylib_and_rpath_counts_are_capped() {
-        // MAX_RPATHS is 256 — build one more and confirm the parser doesn't
-        // choke or unbounded-allocate; it just stops collecting.
-        let many: Vec<String> = (0..300).map(|i| format!("/tmp/{i}")).collect();
+        let many: Vec<String> = (0..=MAX_RPATHS).map(|i| format!("/tmp/{i}")).collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
         let (image, _, _) = synth_macho_64_full(b"code", &[], &refs, false, None);
         let parsed = first_image(&image).unwrap();
-        assert!(parsed.rpaths.len() <= MAX_RPATHS);
+        assert_eq!(parsed.rpaths.len(), MAX_RPATHS);
+        assert!(!parsed.rpaths_complete && parsed.dylibs_complete);
+
+        let (image, _, _) = synth_macho_64_full(b"code", &[], &refs[..MAX_RPATHS], false, None);
+        assert!(first_image(&image).unwrap().rpaths_complete);
+
+        let long = format!("@executable_path/{}/x", "a".repeat(MAX_LC_STR_BYTES));
+        let (image, _, _) = synth_macho_64_full(b"code", &[&long], &[], false, None);
+        assert!(!first_image(&image).unwrap().dylibs_complete);
     }
 
     #[test]
@@ -3041,6 +3556,46 @@ mod tests {
             assert!(sect.file_range.is_some());
             assert_eq!(sect.file_range, img.text_range);
             assert!(img.segments.iter().any(|s| s.is_named(b"__LINKEDIT")));
+        }
+    }
+
+    /// Slices whose load commands overlap one already walked are skipped,
+    /// whatever the table order, so held bytes aren't re-parsed (#369).
+    #[test]
+    fn overlapping_slices_walked_once() {
+        for reverse in [false, true] {
+            let bytes = super::tests_support::overlapping_slices(64, 64, 1000, reverse);
+            let scan = scan_ranged(bytes.as_slice());
+            assert_eq!(scan.images.len(), 1, "reverse={reverse}");
+            assert_eq!(scan.skipped_slices, 63, "reverse={reverse}");
+            assert_eq!(scan.images[0].dylibs.len(), 64);
+        }
+    }
+
+    /// Slices whose signatures overlap one already parsed keep it unread,
+    /// so a shared blob is parsed once (#369).
+    #[test]
+    fn shared_signature_parsed_once() {
+        let xml = b"<plist><dict><key>k</key><true/></dict></plist>";
+        for reverse in [false, true] {
+            let bytes = super::tests_support::shared_signature_slices(16, xml, reverse);
+            let scan = scan_ranged(bytes.as_slice());
+            assert_eq!(scan.images.len(), 16, "reverse={reverse}");
+            assert_eq!(scan.skipped_slices, 0, "reverse={reverse}");
+            let (read, unread): (Vec<_>, Vec<_>) = scan
+                .images
+                .iter()
+                .partition(|img| img.signature_region == SignatureRegion::Read);
+            assert_eq!(read.len(), 1, "reverse={reverse}");
+            assert_eq!(scan.images[0].signature_region, SignatureRegion::Read);
+            assert_eq!(read[0].entitlements.as_deref(), Some(&xml[..]));
+            assert_eq!(read[0].code_directory_flags, Some(super::CS_ADHOC));
+            for img in unread {
+                assert!(img.has_code_signature);
+                assert_eq!(img.signature_region, SignatureRegion::Unread);
+                assert_eq!(img.entitlements, None);
+                assert_eq!(img.code_directory_flags, None);
+            }
         }
     }
 }

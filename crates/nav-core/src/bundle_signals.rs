@@ -36,7 +36,10 @@ pub(crate) enum SigningKind {
     LinkerSigned,
     /// A real identity that does not chain to an Apple anchor.
     SelfSigned,
-    /// Any other real identity, Apple's included.
+    /// A real identity whose signature does not verify.
+    Invalid,
+    /// Any other real identity, Apple's included. Its Team ID is kept only
+    /// when the anchor check passed; otherwise it is not comparable.
     Signed,
 }
 
@@ -69,6 +72,10 @@ pub(crate) struct MemberFacts {
     pub(crate) dylibs: Vec<String>,
     /// `LC_RPATH` entries of every slice, in load-command order.
     pub(crate) rpaths: Vec<String>,
+    /// Some slice's dylib list was cut short by the parser.
+    pub(crate) dylibs_dropped: bool,
+    /// Some slice's rpath list was cut short by the parser.
+    pub(crate) rpaths_dropped: bool,
 }
 
 /// A scanned member: its path under the bundle root and its facts.
@@ -146,8 +153,10 @@ fn signer_mismatch(members: &[Member], main: usize) -> Mismatch {
         .filter(|(i, m)| *i != main && m.facts.is_macho && !in_nested_app(&m.rel))
         .filter_map(|(_, m)| m.facts.signing.as_ref())
         .collect();
-    let Some(team) = majority_team(&siblings) else {
-        return Mismatch::Clean;
+    let team = match majority_team(&siblings) {
+        Majority::Team(team) => team,
+        Majority::Unknown => return Mismatch::Unchecked,
+        Majority::None => return Mismatch::Clean,
     };
     let Some(signing) = main_facts.signing.as_ref() else {
         return Mismatch::Unchecked;
@@ -185,7 +194,7 @@ fn signer_mismatch(members: &[Member], main: usize) -> Mismatch {
     })
 }
 
-/// `summary`'s Team ID, only for a real (Apple-anchored) identity:
+/// `summary`'s Team ID, only for an identity the anchor check verified:
 /// `codesign -dv` prints the CodeDirectory's claim unverified.
 fn trusted_team(summary: &SigningSummary) -> Option<&str> {
     (summary.kind == SigningKind::Signed)
@@ -193,19 +202,38 @@ fn trusted_team(summary: &SigningSummary) -> Option<&str> {
         .flatten()
 }
 
+/// What the siblings' trusted Team IDs add up to.
+#[derive(Debug, PartialEq, Eq)]
+enum Majority<'a> {
+    Team(&'a str),
+    None,
+    /// No majority, but real identities with an unknown Team ID could make one.
+    Unknown,
+}
+
 /// The Team ID shared by at least 2/3 of `siblings`, if there are enough of them.
-fn majority_team<'a>(siblings: &[&'a SigningSummary]) -> Option<&'a str> {
+fn majority_team<'a>(siblings: &[&'a SigningSummary]) -> Majority<'a> {
     if siblings.len() < MIN_SIBLINGS {
-        return None;
+        return Majority::None;
     }
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for team in siblings.iter().filter_map(|s| trusted_team(s)) {
         *counts.entry(team).or_default() += 1;
     }
-    counts
-        .into_iter()
-        .find(|&(_, n)| n * 3 >= siblings.len() * 2)
-        .map(|(team, _)| team)
+    let is_majority = |n: usize| n * 3 >= siblings.len() * 2;
+    if let Some((team, _)) = counts.iter().find(|&(_, &n)| is_majority(n)) {
+        return Majority::Team(team);
+    }
+    let unknown = siblings
+        .iter()
+        .filter(|s| s.kind == SigningKind::Signed && s.team_id.is_none())
+        .count();
+    let best = counts.values().max().copied().unwrap_or(0);
+    if unknown > 0 && is_majority(best + unknown) {
+        Majority::Unknown
+    } else {
+        Majority::None
+    }
 }
 
 fn load_signal(target: &MemberFacts) -> MatchedSignal {
@@ -227,7 +255,9 @@ fn load_signal(target: &MemberFacts) -> MatchedSignal {
 /// Index of the plain-Resources member that one of `member`'s loads reaches.
 /// Each load resolves to the first bundle file dyld's search order finds.
 /// `Err` when nothing fired and the `@rpath/` expansions passed
-/// [`MAX_RPATH_LOOKUPS`]; non-`@rpath` loads are still checked past the cap.
+/// [`MAX_RPATH_LOOKUPS`], the member lost dylibs to the parser, or an
+/// unresolved `@rpath/` load's owners lost rpaths; non-`@rpath` loads are
+/// still checked past the lookup cap.
 fn load_target(
     members: &[Member],
     i: usize,
@@ -243,6 +273,7 @@ fn load_target(
     rpath_owners.extend(main.filter(|m| !std::ptr::eq(*m, member)));
     let mut lookups = 0;
     let mut capped = false;
+    let mut rpath_miss = false;
     for load in &member.facts.dylibs {
         let found = match load.strip_prefix("@rpath/") {
             None => resolve_load(load, &member.rel, main_rel)
@@ -266,6 +297,7 @@ fn load_target(
                         }
                     }
                 }
+                rpath_miss |= found.is_none();
                 found
             }
         };
@@ -273,7 +305,9 @@ fn load_target(
             return Ok(Some(t));
         }
     }
-    if capped {
+    // A dropped rpath matters only to an `@rpath/` load the kept ones missed.
+    let rpaths_dropped = rpath_miss && rpath_owners.iter().any(|m| m.facts.rpaths_dropped);
+    if capped || member.facts.dylibs_dropped || rpaths_dropped {
         Err(())
     } else {
         Ok(None)
@@ -358,6 +392,8 @@ mod tests {
                 signing,
                 dylibs: dylibs.iter().map(|s| s.to_string()).collect(),
                 rpaths: Vec::new(),
+                dylibs_dropped: false,
+                rpaths_dropped: false,
             },
         }
     }
@@ -405,6 +441,7 @@ mod tests {
             SigningKind::AdHoc,
             SigningKind::LinkerSigned,
             SigningKind::SelfSigned,
+            SigningKind::Invalid,
         ] {
             let b = bundle(Some(summary(kind, None, true)), 4, true);
             assert_eq!(mismatch_weight(&b), Some(MISMATCH_WEAK_WEIGHT), "{kind:?}");
@@ -589,6 +626,29 @@ mod tests {
             f.as_slice(),
             [(0, Finding::NotApplicable(MISMATCH_ID))]
         ));
+    }
+
+    /// Siblings whose Team ID is unknown could hold the majority: a gap,
+    /// never clean. An invalid sibling's claim never votes (#378).
+    #[test]
+    fn unknown_siblings_unchecked() {
+        let mut b = bundle(Some(adhoc(true)), 1, true);
+        for i in 0..2 {
+            let unknown = summary(SigningKind::Signed, None, true);
+            b.push(member(&format!("Contents/MacOS/H{i}"), Some(unknown), &[]));
+        }
+        let f = findings(&b, Some(0));
+        assert!(matches!(
+            f.as_slice(),
+            [(0, Finding::NotApplicable(MISMATCH_ID))]
+        ));
+
+        let mut b = bundle(Some(adhoc(true)), 1, true);
+        for i in 0..2 {
+            let invalid = summary(SigningKind::Invalid, Some(TEAM), true);
+            b.push(member(&format!("Contents/MacOS/H{i}"), Some(invalid), &[]));
+        }
+        assert!(findings(&b, Some(0)).is_empty());
     }
 
     /// dyld resolves on a case-insensitive volume, so the check does too.
@@ -776,6 +836,26 @@ mod tests {
         assert!(all.iter().any(|(i, f)| *i == 1
             && matches!(f, Finding::NotApplicable(id) if *id == LOAD_FROM_RESOURCES_ID)));
         assert!(load_findings(&b).is_empty());
+    }
+
+    /// Dropped rpaths are a gap for an unresolved `@rpath/` load only (#370).
+    #[test]
+    fn dropped_rpath_is_gap() {
+        let gap = |b: &[Member]| {
+            findings(b, Some(0)).iter().any(|(i, f)| {
+                *i == 1 && matches!(f, Finding::NotApplicable(id) if *id == LOAD_FROM_RESOURCES_ID)
+            })
+        };
+        let mut b = loading("Contents/Frameworks/V.dylib", "@rpath/lib.dylib", &[]);
+        b[0].facts.rpaths_dropped = true;
+        assert!(gap(&b));
+
+        let mut b = loading("Contents/Frameworks/V.dylib", "/usr/lib/libz.dylib", &[]);
+        b[0].facts.rpaths_dropped = true;
+        b[0].facts.dylibs_dropped = true;
+        assert!(!gap(&b));
+        b[1].facts.dylibs_dropped = true;
+        assert!(gap(&b));
     }
 
     /// Hitting the cap still checks the member's direct loads.

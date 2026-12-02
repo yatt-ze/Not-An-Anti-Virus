@@ -23,6 +23,7 @@ use crate::inflate;
 use crate::source::ByteSource;
 use crate::xml::{self, Event, Next, Scanner};
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 /// `xar!`, read big-endian.
@@ -137,20 +138,28 @@ pub enum XarHalt {
     /// The TOC's byte range lies outside the data we hold (lying header, or a
     /// bounded read that stopped short).
     TocOutOfRange,
-    /// The TOC declares more than `max_toc_bytes`, inflates to more than it
-    /// declares, or exceeds inflate's work cap. Not a maliciousness finding
-    /// on its own (§6.2).
+    /// The TOC inflates to more than `max_toc_bytes` or exceeds inflate's
+    /// work cap; its declared size is ignored, as libxar ignores it. Not a
+    /// maliciousness finding on its own (§6.2).
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
-    /// The TOC inflated but is not well-formed XML we can walk, or holds a
-    /// base64 `<name>` that can't be decoded as libxar would.
+    /// The TOC inflated but is not well-formed UTF-8 XML we can walk, holds a
+    /// `<!DOCTYPE>` or other declaration, holds a base64 `<name>` that can't
+    /// be decoded as libxar would, or has more namespace declarations in
+    /// scope at once than NAV tracks (§6.2).
     TocMalformed,
     /// Hit `max_entries`.
     EntryLimit,
     /// Hit `max_depth` — §6.2's bounded recursion for nested containers.
     DepthLimit,
+    /// The entries' full paths would total more than twice `max_toc_bytes`.
+    PathLimit,
 }
+
+/// Bytes of resolved [`XarFile::path`]s allowed per byte of `max_toc_bytes`
+/// (§6.2).
+const PATH_BYTES_PER_TOC_BYTE: usize = 2;
 
 /// A parsed container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,8 +172,8 @@ pub struct XarArchive {
     /// Absolute offset where the heap begins.
     pub heap_start: u64,
     pub halted: Option<XarHalt>,
-    /// Bytes the TOC decompressed to, its output ceiling if the inflate
-    /// failed; 0 if no inflate was attempted.
+    /// Work the TOC's inflate did, failed or not: bytes written plus
+    /// `inflate`'s block charges (§11.12); 0 if none was attempted.
     pub toc_bytes: usize,
 }
 
@@ -274,12 +283,6 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
     };
     archive.heap_start = toc_end as u64;
 
-    // Reject an absurd declared size before doing any work for it.
-    if header.toc_len_uncompressed > limits.max_toc_bytes as u64 {
-        archive.halted = Some(XarHalt::TocTooLarge);
-        return Some(archive);
-    }
-
     let Some(toc_compressed) = data.get(header_size..toc_end) else {
         archive.halted = Some(XarHalt::TocOutOfRange);
         return Some(archive);
@@ -289,24 +292,23 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
         return Some(archive);
     }
 
-    // The declared size, already within `max_toc_bytes`, is the output ceiling.
-    let toc_budget = usize::try_from(header.toc_len_uncompressed)
-        .unwrap_or(limits.max_toc_bytes)
-        .min(limits.max_toc_bytes);
-    let toc = match inflate::zlib_decompress(toc_compressed, toc_budget) {
-        Ok(t) => t,
-        Err(e) => {
-            // A failed inflate may have done up to its budget's work.
-            archive.toc_bytes = toc_budget;
-            archive.halted = Some(match e {
-                DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
-                _ => XarHalt::TocUndecodable,
-            });
-            return Some(archive);
-        }
-    };
+    // libxar ignores the declared uncompressed size, so only the cap bounds it.
+    let mut toc = Vec::new();
+    let (_, paid, result) = inflate::zlib_decompress_metered_to(
+        toc_compressed,
+        limits.max_toc_bytes,
+        usize::MAX,
+        &mut |b| toc.extend_from_slice(b),
+    );
+    archive.toc_bytes = paid.work;
+    if let Err(e) = result {
+        archive.halted = Some(match e {
+            DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
+            _ => XarHalt::TocUndecodable,
+        });
+        return Some(archive);
+    }
 
-    archive.toc_bytes = toc.len();
     walk_toc(&toc, limits, &mut archive);
     Some(archive)
 }
@@ -1285,18 +1287,57 @@ struct Node {
     depth: usize,
 }
 
+/// How libxar's TOC walk treats an element's children: which `<file>`s it
+/// lists, and whose text it reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// Before the first `<xar>` (at any depth), which libxar skips to.
+    BeforeXar,
+    /// From the first `<xar>` to its `<toc>` child: other children are read
+    /// whole.
+    Xar,
+    /// From that `<toc>` to the end: a `<file>` child is an entry.
+    Toc,
+    /// A listed entry: a `<file>` child is an entry, the rest its properties.
+    Entry,
+    /// Inside a property, a `<signature>` or another `<toc>`, read whole.
+    Skipped,
+}
+
+impl Scope {
+    /// The scope of a child element `name` opened in this one.
+    fn child(self, name: &str) -> Scope {
+        match (self, name) {
+            (Scope::BeforeXar, "xar") => Scope::Xar,
+            (Scope::BeforeXar, _) => Scope::BeforeXar,
+            (Scope::Xar, "toc") => Scope::Toc,
+            (Scope::Toc | Scope::Entry, "file") => Scope::Entry,
+            _ => Scope::Skipped,
+        }
+    }
+}
+
 fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
+    if !reads_as_utf8(toc) {
+        archive.halted = Some(XarHalt::TocMalformed);
+        return;
+    }
     let mut sc = Scanner::new(toc);
-    // Stack of open elements, so text is attributed to the right parent
-    // (`<offset>` under `<data>` vs. under `<checksum>`).
+    // Open elements as the XML nests them: well-formedness, namespace scope
+    // and the root `<signature>`.
     let mut elems: Vec<&str> = Vec::new();
+    // The elements libxar has open, with their scopes, and the document's
+    // scope outside any of them. A self-closing `<file/>` stays open here
+    // (libxar sees no end tag for it), so this can run deeper than `elems`.
+    let mut ctx: Vec<(&str, Scope)> = Vec::new();
+    let mut root = Scope::BeforeXar;
     let mut open_files: Vec<usize> = Vec::new();
     let mut nodes: Vec<Node> = Vec::new();
     let mut sig: Option<XarSignature> = None;
     // True while the recorded root-level `<signature>` is the open element.
     let mut in_sig = false;
-    // A TOC with no `<toc>` element must halt, not come back "complete, zero
-    // files" (which reads as "package contains nothing").
+    // A TOC with no `<toc>` child of the first `<xar>` must halt, not come
+    // back "complete, zero files" (which reads as "package contains nothing").
     let mut saw_toc = false;
     // The open `<file>`'s `<name>` is `enctype="base64"`; a base64 name NAV
     // can't decode as libxar would leaves the TOC incomplete (#180).
@@ -1305,7 +1346,13 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     let mut ns = Prefixes::default();
 
     loop {
-        match sc.next_event() {
+        let next = sc.next_event();
+        // libxml2 applies a DTD's entities and attribute defaults; NAV skips it.
+        if sc.saw_declaration() {
+            archive.halted = Some(XarHalt::TocMalformed);
+            break;
+        }
+        match next {
             Next::End => {
                 // Elements still open at EOF => the TOC was cut short.
                 if !elems.is_empty() {
@@ -1322,12 +1369,26 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 attrs,
                 self_closing,
             }) => {
-                ns.declare(attrs, elems.len() + 1);
+                if !ns.declare(attrs, elems.len() + 1) {
+                    archive.halted = Some(XarHalt::TocMalformed);
+                    break;
+                }
                 let name = ns.local(name);
-                let parent_elem = elems.last().copied();
+                let parent = ancestor(&ctx, 1);
+                let parent_elem = parent.map(|(n, _)| n);
+                let here = parent.map_or(root, |(_, s)| s);
+                let scope = here.child(name);
+                if matches!(scope, Scope::Xar | Scope::Toc) {
+                    // libxar's loops for `<xar>` and its `<toc>` run from here
+                    // to the end of the document.
+                    root = scope;
+                    ctx.iter_mut().for_each(|c| c.1 = scope);
+                    saw_toc |= scope == Scope::Toc;
+                }
+                let in_entry = here == Scope::Entry;
 
                 match name {
-                    "file" => {
+                    "file" if scope == Scope::Entry => {
                         if open_files.len() >= limits.max_depth {
                             archive.halted = Some(XarHalt::DepthLimit);
                             break;
@@ -1347,18 +1408,26 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                             size: None,
                             depth: open_files.len(),
                         });
-                        if !self_closing {
-                            open_files.push(idx);
+                        open_files.push(idx);
+                    }
+                    "name" if in_entry => {
+                        name_b64 = ns.has_attr(attrs, "enctype", "base64");
+                    }
+                    // libxar locates an entry by its last direct `<data>` alone.
+                    "data" if in_entry => {
+                        if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
+                            n.offset = None;
+                            n.length = None;
+                            n.size = None;
+                            n.encoding = None;
                         }
                     }
-                    "name" if parent_elem == Some("file") => {
-                        name_b64 = ns.attr(attrs, "enctype").as_deref() == Some("base64");
-                    }
-                    "encoding" if parent_elem == Some("data") => {
-                        if let Some(i) = open_files.last().copied() {
-                            if let Some(n) = nodes.get_mut(i) {
-                                n.encoding = ns.attr(attrs, "style");
-                            }
+                    "encoding"
+                        if parent_elem == Some("data")
+                            && ancestor(&ctx, 2).is_some_and(|(_, s)| s == Scope::Entry) =>
+                    {
+                        if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
+                            n.encoding = ns.attr(attrs, "style");
                         }
                     }
                     "signature" if sig.is_none() && elems.as_slice() == ["xar", "toc"] => {
@@ -1372,21 +1441,23 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     "checksum" if archive.checksum_style.is_none() => {
                         archive.checksum_style = ns.attr(attrs, "style");
                     }
-                    "toc" => saw_toc = true,
                     _ => {}
                 }
 
                 if self_closing {
                     ns.close(elems.len());
+                    // An empty `<file/>` takes what follows, up to the next
+                    // end tag, as libxar reads it.
+                    if scope == Scope::Entry {
+                        ctx.push((name, scope));
+                    }
                 } else {
                     elems.push(name);
+                    ctx.push((name, scope));
                 }
             }
             Next::Event(Event::Close { name }) => {
                 let name = ns.local(name);
-                if name == "file" {
-                    open_files.pop();
-                }
                 if name == "signature" && elems.len() == 3 {
                     in_sig = false;
                 }
@@ -1394,6 +1465,10 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 if elems.last() == Some(&name) {
                     elems.pop();
                     ns.close(elems.len());
+                    // libxar ends its innermost open element at any end tag.
+                    if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
+                        open_files.pop();
+                    }
                 }
             }
             // libxar sets a value from text nodes only: CDATA and
@@ -1401,20 +1476,18 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
             Next::Event(Event::CData(_)) => {}
             Next::Event(Event::Text(raw)) if is_blank(raw) => {}
             Next::Event(Event::Text(raw)) => {
-                let Some(&elem) = elems.last() else { continue };
-                let parent = elems
-                    .len()
-                    .checked_sub(2)
-                    .and_then(|i| elems.get(i))
-                    .copied();
+                let Some(elem) = ancestor(&elems, 1) else {
+                    continue;
+                };
+                let parent = ancestor(&elems, 2);
 
                 // Offset/size of the recorded signature only; any other
                 // <signature> never fills it in.
                 if parent == Some("signature") {
                     if let (Some(s), true) = (sig.as_mut(), in_sig && elems.len() == 4) {
                         match elem {
-                            "offset" => s.offset = parse_u64(raw),
-                            "size" => s.size = parse_u64(raw),
+                            "offset" => s.offset = parse_u64(xml::decode_entities(raw).as_bytes()),
+                            "size" => s.size = parse_u64(xml::decode_entities(raw).as_bytes()),
                             _ => {}
                         }
                     }
@@ -1428,8 +1501,17 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     continue;
                 };
 
-                match (parent, elem) {
-                    (Some("file"), "name") => {
+                // Only a listed entry's own properties, by libxar's nesting:
+                // text inside any other element there, an unlisted `<file>`
+                // included, is skipped.
+                let Some((elem, _)) = ancestor(&ctx, 1) else {
+                    continue;
+                };
+                let in_entry = ancestor(&ctx, 2).is_some_and(|(_, s)| s == Scope::Entry);
+                let in_data = ancestor(&ctx, 2).is_some_and(|(n, _)| n == "data")
+                    && ancestor(&ctx, 3).is_some_and(|(_, s)| s == Scope::Entry);
+                match elem {
+                    "name" if in_entry => {
                         let text = xml::decode_entities(raw);
                         node.name = if name_b64 {
                             let decoded = base64_name(&text);
@@ -1439,16 +1521,22 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                             Some(text)
                         };
                     }
-                    (Some("file"), "type") => {
+                    "type" if in_entry => {
                         node.kind = match xml::decode_entities(raw).as_str() {
                             "file" => XarKind::File,
                             "directory" => XarKind::Directory,
                             other => XarKind::Other(other.to_string()),
                         }
                     }
-                    (Some("data"), "offset") => node.offset = strtoll(raw, 0),
-                    (Some("data"), "length") => node.length = strtoll(raw, 10),
-                    (Some("data"), "size") => node.size = parse_u64(raw),
+                    "offset" if in_data => {
+                        node.offset = strtoll(xml::decode_entities(raw).as_bytes(), 0);
+                    }
+                    "length" if in_data => {
+                        node.length = strtoll(xml::decode_entities(raw).as_bytes(), 10);
+                    }
+                    "size" if in_data => {
+                        node.size = parse_u64(xml::decode_entities(raw).as_bytes())
+                    }
                     _ => {}
                 }
             }
@@ -1460,37 +1548,46 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     }
 
     archive.signature = sig;
-    archive.files = resolve_paths(&nodes, limits);
+    let (files, cut) = resolve_paths(&nodes, limits);
+    archive.files = files;
+    if cut && archive.halted.is_none() {
+        archive.halted = Some(XarHalt::PathLimit);
+    }
 }
 
-/// Second pass: now that every node's name is known, build full paths.
-fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> Vec<XarFile> {
-    let name_of = |i: usize| -> &str {
-        nodes
-            .get(i)
-            .and_then(|n| n.name.as_deref())
-            .unwrap_or("<unnamed>")
-    };
+/// The `n`th innermost open element's entry: 1 is the current one, 2 its
+/// parent.
+fn ancestor<T: Copy>(stack: &[T], n: usize) -> Option<T> {
+    stack
+        .len()
+        .checked_sub(n)
+        .and_then(|i| stack.get(i))
+        .copied()
+}
 
-    let mut out = Vec::with_capacity(nodes.len());
-    for (i, n) in nodes.iter().enumerate() {
-        // Walk to the root, bounded by max_depth against a malformed chain.
-        let mut parts: Vec<&str> = vec![name_of(i)];
-        let mut cur = n.parent;
-        let mut guard = 0usize;
-        while let Some(p) = cur {
-            if guard > limits.max_depth {
-                break;
-            }
-            parts.push(name_of(p));
-            cur = nodes.get(p).and_then(|x| x.parent);
-            guard += 1;
+/// Second pass: now that every node's name is known, build full paths, in
+/// TOC order until their total would pass [`PATH_BYTES_PER_TOC_BYTE`] times
+/// `max_toc_bytes`. Returns the entries and whether that cut them short.
+/// A node's parent always precedes it in `nodes`.
+fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
+    let budget = limits.max_toc_bytes.saturating_mul(PATH_BYTES_PER_TOC_BYTE);
+    let mut spent = 0usize;
+    let mut out: Vec<XarFile> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let name = n.name.as_deref().unwrap_or("<unnamed>");
+        let parent = n.parent.and_then(|p| out.get(p)).map(|p| p.path.as_str());
+        let len = parent.map_or(0, |p| p.len() + 1) + name.len();
+        spent = spent.saturating_add(len);
+        if spent > budget {
+            return (out, true);
         }
-        parts.reverse();
-
+        let path = match parent {
+            Some(p) => format!("{p}/{name}"),
+            None => name.to_string(),
+        };
         out.push(XarFile {
-            path: parts.join("/"),
-            name: name_of(i).to_string(),
+            path,
+            name: name.to_string(),
             depth: n.depth,
             kind: n.kind.clone(),
             encoding: n.encoding.clone(),
@@ -1499,7 +1596,25 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> Vec<XarFile> {
             size: n.size,
         });
     }
-    out
+    (out, false)
+}
+
+/// Whether libxml2 reads `toc` as UTF-8, as NAV does: no UTF-16/32 byte
+/// order mark or other signature libxml2 detects in the first four bytes,
+/// and no XML declaration naming an encoding but UTF-8 or US-ASCII (§6.2).
+fn reads_as_utf8(toc: &[u8]) -> bool {
+    let b = toc.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(toc);
+    let head = b.get(..4).unwrap_or(b);
+    // UTF-16 and UCS-4, with or without a BOM, put a NUL in the first four
+    // bytes; `Lo\xA7\x94` is `<?xm` in EBCDIC.
+    if b.starts_with(b"\xFE\xFF")
+        || b.starts_with(b"\xFF\xFE")
+        || head.contains(&0)
+        || head == b"Lo\xA7\x94"
+    {
+        return false;
+    }
+    xml::declares_utf8(b)
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar
@@ -1520,6 +1635,9 @@ fn base64_name(text: &str) -> Option<String> {
     Some(String::from_utf8_lossy(name).into_owned())
 }
 
+/// Most namespace declarations in scope at once (§6.2).
+const MAX_NS_DECLARATIONS: usize = 256;
+
 /// Namespace prefixes declared on the open elements. libxml2 strips only a
 /// prefix declared in scope, so an undeclared `<x:name>` is a different
 /// element to libxar (#181).
@@ -1533,8 +1651,9 @@ struct Prefixes {
 
 impl Prefixes {
     /// Record an element's `xmlns:p` declarations at `depth`. An empty
-    /// namespace is an error to libxml2 and declares nothing.
-    fn declare(&mut self, attrs: &[u8], depth: usize) {
+    /// namespace is an error to libxml2 and declares nothing. False, past
+    /// the last one that fits, once [`MAX_NS_DECLARATIONS`] are in scope.
+    fn declare(&mut self, attrs: &[u8], depth: usize) -> bool {
         for (name, value) in xml::attrs(attrs) {
             let Some(p) = name.strip_prefix(b"xmlns:") else {
                 continue;
@@ -1542,18 +1661,27 @@ impl Prefixes {
             if xml::decode_entities(value).is_empty() {
                 continue;
             }
+            if self.stack.len() >= MAX_NS_DECLARATIONS {
+                return false;
+            }
             let p = String::from_utf8_lossy(p).into_owned();
             *self.count.entry(p.clone()).or_default() += 1;
             self.stack.push((p, depth));
         }
+        true
     }
 
     /// Drop declarations made deeper than `depth` (their element closed).
     fn close(&mut self, depth: usize) {
         while self.stack.last().is_some_and(|(_, d)| *d > depth) {
             if let Some((p, _)) = self.stack.pop() {
-                if let Some(n) = self.count.get_mut(&p) {
-                    *n = n.saturating_sub(1);
+                if let Entry::Occupied(mut n) = self.count.entry(p) {
+                    let left = n.get().saturating_sub(1);
+                    if left == 0 {
+                        n.remove();
+                    } else {
+                        *n.get_mut() = left;
+                    }
                 }
             }
         }
@@ -1571,6 +1699,15 @@ impl Prefixes {
         } else {
             name
         }
+    }
+
+    /// Whether any attribute whose name resolves to `want` decodes to
+    /// `value`, as libxar tests `enctype` (an `xmlns:enctype` counts too).
+    fn has_attr(&self, attrs: &[u8], want: &str, value: &str) -> bool {
+        xml::attrs(attrs).any(|(n, v)| {
+            std::str::from_utf8(n).is_ok_and(|n| self.local(n) == want)
+                && xml::decode_entities(v) == value
+        })
     }
 
     /// The decoded value of the attribute whose name resolves to `want`.
@@ -1727,6 +1864,10 @@ mod tests {
             ("version_absurd", adversarial!("version_absurd")),
             ("toc_not_xml", adversarial!("toc_not_xml")),
             ("toc_unclosed", adversarial!("toc_unclosed")),
+            ("toc_doctype_literal", adversarial!("toc_doctype_literal")),
+            ("toc_dtd_subset", adversarial!("toc_dtd_subset")),
+            ("toc_utf7", adversarial!("toc_utf7")),
+            ("toc_utf16_bom", adversarial!("toc_utf16_bom")),
             ("deep_nesting", adversarial!("deep_nesting")),
             ("wide_toc", adversarial!("wide_toc")),
             ("heap_past_eof", adversarial!("heap_past_eof")),
@@ -1890,13 +2031,19 @@ mod tests {
     /// as a clean archive. The excluded vectors have valid TOCs and hostile
     /// *heap* pointers only — those are `read_entry`'s job, covered by
     /// `heap_pointers_outside_the_buffer_are_out_of_range` and
-    /// `a_heap_entry_bomb_is_stopped_by_the_entry_budget`.
+    /// `a_heap_entry_bomb_is_stopped_by_the_entry_budget` — or, for
+    /// `toc_u_absurd`, only a declared size libxar ignores
+    /// (`declared_toc_size_is_ignored`).
     #[test]
     fn hostile_tocs_halt_rather_than_look_clean() {
         for (name, bytes) in adversarial_vectors() {
             if matches!(
                 name,
-                "valid_minimal" | "heap_past_eof" | "heap_entry_bomb" | "offset_overflow"
+                "valid_minimal"
+                    | "heap_past_eof"
+                    | "heap_entry_bomb"
+                    | "offset_overflow"
+                    | "toc_u_absurd"
             ) {
                 continue;
             }
@@ -1911,10 +2058,304 @@ mod tests {
         }
     }
 
+    /// A xar whose whole TOC document, prolog included, is `doc`.
+    fn doc_xar(doc: impl AsRef<[u8]>) -> Vec<u8> {
+        let doc = doc.as_ref();
+        xar_from_zlib_toc(&stored_zlib(doc), doc.len() as u64)
+    }
+
+    /// A `<file>` named `Scripts` whose data is at heap offset `off`.
+    fn scripts_at(off: u64) -> String {
+        format!(
+            r#"<file id="1"><name>Scripts</name><type>file</type><data><offset>{off}</offset><length>300</length></data></file>"#
+        )
+    }
+
+    /// A `<!DOCTYPE>` or other declaration halts the walk as `TocMalformed`:
+    /// libxml2 reads its literals whole and applies its entities and
+    /// attribute defaults (§6.2).
     #[test]
-    fn declared_toc_size_bomb_is_refused_without_inflating() {
-        let a = parse(adversarial!("toc_u_absurd"), &XarLimits::default()).expect("xar");
-        assert_eq!(a.halted, Some(XarHalt::TocTooLarge));
+    fn declarations_halt_the_walk() {
+        let decoy = format!("<xar><toc>{}</toc></xar>", scripts_at(1));
+        let real = format!("<xar><toc>{}</toc></xar>", scripts_at(200));
+        let p = "<p:file id=\"1\"><p:name>Scripts</p:name><p:data><p:offset>200</p:offset>\
+                 <p:length>300</p:length></p:data></p:file>";
+        let data = "<data><offset>200</offset><length>300</length></data>";
+        for doc in [
+            format!("<!DOCTYPE xar SYSTEM 'x>{decoy}<!--'>{real}<!--x-->"),
+            format!("<!DOCTYPE xar [<!ENTITY e 'x>{decoy}<!--'>]>{real}<!--x-->"),
+            format!(
+                "<!DOCTYPE xar [<!ATTLIST toc xmlns:p CDATA #FIXED \"urn:x\">]>\
+                 <xar><toc>{p}</toc></xar>"
+            ),
+            format!(
+                "<!DOCTYPE xar [<!ENTITY b \"base64\">]><xar><toc>\
+                 <file id=\"1\"><name enctype=\"&b;\">U2NyaXB0cw==</name>{data}</file></toc></xar>"
+            ),
+            format!("{real}<!DOCTYPE x>"),
+        ] {
+            let doc = format!("<?xml version=\"1.0\"?>{doc}");
+            let a = parse(&doc_xar(&doc), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{doc}");
+        }
+        let ok = parse(
+            &doc_xar(format!("<?xml version=\"1.0\"?><!-- x -->{real}")),
+            &XarLimits::default(),
+        );
+        assert!(ok.expect("xar").is_complete());
+    }
+
+    /// A TOC libxml2 would decode as anything but UTF-8 halts as
+    /// `TocMalformed`; UTF-8 and US-ASCII, declared or not, read (§6.2).
+    #[test]
+    fn foreign_encodings_halt() {
+        let decoy = format!("<xar><toc>{}</toc></xar>", scripts_at(1));
+        let real = format!("<xar><toc>{}</toc></xar>", scripts_at(200));
+        // `+ADwAIQAtAC0-` and `+AC0ALQA+-` are UTF-7 for `<!--` and `-->`.
+        let utf7 = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-7\"?>+ADwAIQAtAC0-{decoy}+AC0ALQA+-{}",
+            real.replace('<', "+ADw-")
+        );
+        let utf16le: Vec<u8> = real.bytes().flat_map(|c| [c, 0]).collect();
+        let mut halts: Vec<Vec<u8>> = vec![utf7.into_bytes(), utf16le.clone()];
+        for enc in ["UTF-16", "utf-7", "ISO-8859-1", "UTF8", "EBCDIC-US"] {
+            halts.push(format!("<?xml version='1.0' encoding = '{enc}'?>{real}").into_bytes());
+        }
+        for bom in [
+            &b"\xFF\xFE"[..],
+            b"\xFE\xFF",
+            b"\xEF\xBB\xBF\xFF\xFE",
+            b"Lo\xA7\x94",
+        ] {
+            halts.push([bom, real.as_bytes()].concat());
+        }
+        halts.push([&b"\xFF\xFE"[..], &utf16le].concat());
+        for doc in &halts {
+            let a = parse(&doc_xar(doc), &XarLimits::default()).expect("xar");
+            assert_eq!(
+                a.halted,
+                Some(XarHalt::TocMalformed),
+                "{}",
+                doc.escape_ascii()
+            );
+        }
+        for decl in [
+            "",
+            "<?xml version=\"1.0\"?>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<?xml version=\"1.0\" encoding='utf-8' standalone=\"yes\"?>",
+            "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>",
+            "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        ] {
+            let a = parse(&doc_xar(format!("{decl}{real}")), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "{decl}: {:?}", a.halted);
+            assert_eq!(a.files[0].offset, Some(200), "{decl}");
+        }
+    }
+
+    /// An entry's location and encoding come from its last direct `<data>`
+    /// alone: a `<data>` deeper in the file, or inside that `<data>`, is
+    /// ignored, and a later direct `<data>` replaces it whole (§6.2).
+    #[test]
+    fn only_direct_data_counts() {
+        let data = |off: u64, len: u64, enc: &str| {
+            format!(
+                r#"<data><offset>{off}</offset><length>{len}</length><size>{len}</size><encoding style="{enc}"/></data>"#
+            )
+        };
+        let real = data(200, 300, "application/x-gzip");
+        let decoy = data(1, 2, "application/x-bzip2");
+        let gz = Some("application/x-gzip");
+        let bz = Some("application/x-bzip2");
+        for (body, want) in [
+            (
+                format!("{real}<x-meta>{decoy}</x-meta>"),
+                (Some(200), Some(300), gz),
+            ),
+            (
+                real.replace("<length>", &format!("{decoy}<length>")),
+                (Some(200), Some(300), gz),
+            ),
+            (format!("{decoy}{real}"), (Some(200), Some(300), gz)),
+            (format!("{real}{decoy}"), (Some(1), Some(2), bz)),
+            (
+                format!("{real}<data><size>5</size></data>"),
+                (None, None, None),
+            ),
+            (format!("{real}<data/>"), (None, None, None)),
+        ] {
+            let a = toc_archive(&format!(
+                r#"<file id="1"><name>Scripts</name><type>file</type>{body}</file>"#
+            ));
+            let f = &a.files[0];
+            assert_eq!((f.offset, f.length, f.encoding.as_deref()), want, "{body}");
+        }
+    }
+
+    /// Heap and signature numbers are parsed after entity decoding, as
+    /// libxml2 hands libxar decoded text (§6.2).
+    #[test]
+    fn numbers_decode_entities() {
+        let a = toc_archive(
+            r#"<signature style="RSA"><offset>&#50;0</offset><size>2&#x30;</size></signature><file id="1"><name>Scripts</name><data><offset>20&#48;</offset><length>3&#x30;6</length><size>&#51;06</size></data></file>"#,
+        );
+        let f = &a.files[0];
+        assert_eq!(
+            (f.offset, f.length, f.size),
+            (Some(200), Some(306), Some(306))
+        );
+        let sig = a.signature.expect("signature");
+        assert_eq!((sig.offset, sig.size), (Some(20), Some(20)));
+    }
+
+    /// A `<name>` is base64 if any attribute whose local name is `enctype`
+    /// decodes to exactly `base64`, wherever it sits among the attributes
+    /// (§6.2).
+    #[test]
+    fn any_base64_enctype() {
+        let data = "<data><offset>200</offset><length>300</length></data>";
+        for (attrs, want) in [
+            (r#" p:enctype="x" enctype="base64""#, "Scripts"),
+            (r#" enctype="base64" p:enctype="x""#, "Scripts"),
+            (r#" enctype="x" p:enctype="base64""#, "Scripts"),
+            (r#" xmlns:enctype="base64""#, "Scripts"),
+            (r#" enctype="base&#54;4""#, "Scripts"),
+            (r#" enctype="Base64""#, "U2NyaXB0cw=="),
+            (r#" q:enctype="base64""#, "U2NyaXB0cw=="),
+        ] {
+            let a = toc_archive(&format!(
+                r#"<file id="1" xmlns:p="urn:p"><name{attrs}>U2NyaXB0cw==</name>{data}</file>"#
+            ));
+            assert_eq!(a.files[0].name, want, "{attrs}");
+        }
+    }
+
+    /// Only the `<file>`s libxar lists are entries: those in the `<toc>`
+    /// child of the first `<xar>` or after it at its level, and their
+    /// `<file>` children. One before that `<toc>`, inside another element, a
+    /// `<signature>` or a later `<toc>` is not, and its text changes no entry
+    /// (§6.2).
+    #[test]
+    fn only_listed_files_count() {
+        let file = |id: u32, name: &str, inner: &str| {
+            format!(r#"<file id="{id}"><name>{name}</name>{inner}</file>"#)
+        };
+        let doc = [
+            "<?xml version=\"1.0\"?><xar>".to_string(),
+            file(8, "Before", ""),
+            "<toc>".to_string(),
+            file(
+                1,
+                "A",
+                &format!(
+                    "<x-meta>{}</x-meta>{}",
+                    file(9, "InMeta", "<type>directory</type>"),
+                    file(2, "Child", "")
+                ),
+            ),
+            format!("<x-meta>{}</x-meta>", file(7, "TocMeta", "")),
+            format!(
+                "<signature style=\"RSA\">{}</signature>",
+                file(6, "InSig", "")
+            ),
+            "</toc>".to_string(),
+            format!("<toc>{}</toc>", file(5, "LaterToc", "")),
+            file(3, "After", ""),
+            "</xar>".to_string(),
+        ]
+        .concat();
+        let a = parse(&doc_xar(&doc), &XarLimits::default()).expect("xar");
+        assert!(a.is_complete(), "{:?}", a.halted);
+        let paths: Vec<&str> = a.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["A", "A/Child", "After"]);
+        assert_eq!(a.files[0].kind, XarKind::Unspecified);
+
+        // Unlisted files count toward neither the depth nor the entry limit.
+        let limits = XarLimits {
+            max_entries: 2,
+            ..XarLimits::default()
+        };
+        let deep = "<file><name>x</name>".repeat(6) + &"</file>".repeat(6);
+        let a = parse(&toc_xar_bytes(&format!("<x-meta>{deep}</x-meta>")), &limits).expect("xar");
+        assert!(a.is_complete() && a.files.is_empty(), "{:?}", a.halted);
+    }
+
+    /// The TOC is the `<toc>` child of the first `<xar>` at any depth: a
+    /// `<toc>` before that `<xar>` or inside another of its children is not
+    /// read, and without one the walk halts (§6.2).
+    #[test]
+    fn toc_only_under_xar() {
+        let decoy = format!("<toc>{}</toc>", scripts_at(1));
+        let real = format!("<toc>{}</toc>", scripts_at(200));
+        for doc in [
+            format!("<r>{decoy}<xar>{real}</xar></r>"),
+            format!("<xar><x-meta>{decoy}</x-meta>{real}</xar>"),
+            format!("<xar><subdoc subdoc_name=\"s\">{decoy}</subdoc>{real}</xar>"),
+            format!("<xar><file id=\"9\"><name>F</name>{decoy}</file>{real}</xar>"),
+            format!("<r><a><xar>{real}</xar></a></r>"),
+            format!(
+                "<xar xmlns:p=\"urn:p\"><p:toc>{}</p:toc></xar>",
+                scripts_at(200)
+            ),
+        ] {
+            let doc = format!("<?xml version=\"1.0\"?>{doc}");
+            let a = parse(&doc_xar(&doc), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "{doc}: {:?}", a.halted);
+            let located: Vec<_> = a
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.offset))
+                .collect();
+            assert_eq!(located, [("Scripts", Some(200))], "{doc}");
+        }
+        for doc in [
+            format!("<r>{real}</r>"),
+            format!("<xar><xar>{real}</xar></xar>"),
+            format!("<xar><x-meta>{real}</x-meta></xar>"),
+        ] {
+            let doc = format!("<?xml version=\"1.0\"?>{doc}");
+            let a = parse(&doc_xar(&doc), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{doc}");
+        }
+    }
+
+    /// A self-closing `<file/>` stays open, as libxar sees no end tag for
+    /// it: what follows, up to the next end tag, is its content (§6.2).
+    #[test]
+    fn self_closing_file_stays_open() {
+        let data = |off: u64| format!("<data><offset>{off}</offset><length>300</length></data>");
+        let cases = [
+            (
+                format!(
+                    r#"<file id="1"/><name>comp.pkg</name><type>directory</type><file id="2"><name>Scripts</name>{}</file>"#,
+                    data(200)
+                ),
+                vec![("comp.pkg", None), ("comp.pkg/Scripts", Some(200))],
+            ),
+            (
+                r#"<file id="1"><name>A</name><file id="2"/><name>B</name></file><file id="3"><name>C</name></file>"#
+                    .to_string(),
+                vec![("A", None), ("A/B", None), ("A/C", None)],
+            ),
+            (
+                format!(
+                    r#"<file id="1"><name>Scripts</name>{}<file id="2"/>{}</file>"#,
+                    data(200),
+                    data(1)
+                ),
+                vec![("Scripts", Some(200)), ("Scripts/<unnamed>", Some(1))],
+            ),
+        ];
+        for (body, want) in cases {
+            let a = toc_archive(&body);
+            assert!(a.is_complete(), "{body}: {:?}", a.halted);
+            let got: Vec<_> = a
+                .files
+                .iter()
+                .map(|f| (f.path.as_str(), f.offset))
+                .collect();
+            assert_eq!(got, want, "{body}");
+        }
     }
 
     /// A zlib stream holding `toc` as one stored block.
@@ -1928,41 +2369,79 @@ mod tests {
         z
     }
 
+    /// The header's declared uncompressed TOC size neither caps nor halts
+    /// the inflate, as libxar ignores it (§6.2).
     #[test]
-    fn toc_declared_length_is_the_inflate_ceiling() {
-        let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+    fn declared_toc_size_is_ignored() {
+        let toc = b"<?xml version=\"1.0\"?><xar><toc><file><name>x</name></file></toc></xar>";
         let z = stored_zlib(toc);
         let real = toc.len() as u64;
-        let limits = XarLimits::default();
-
-        let exact = parse(&xar_from_zlib_toc(&z, real), &limits).expect("xar");
-        assert_eq!(exact.halted, None);
-        assert!(exact.is_complete());
-
-        let short = parse(&xar_from_zlib_toc(&z, real - 1), &limits).expect("xar");
-        assert_eq!(short.halted, Some(XarHalt::TocTooLarge));
-        assert!(!short.is_complete());
-
-        let larger = parse(&xar_from_zlib_toc(&z, real + 100), &limits).expect("xar");
-        assert_eq!(larger.halted, None);
-        assert!(larger.is_complete());
+        for declared in [0, 1, real - 1, real, real + 100, 1 << 40, u64::MAX] {
+            let a = parse(&xar_from_zlib_toc(&z, declared), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "declared {declared}: {:?}", a.halted);
+            assert_eq!(a.files.len(), 1);
+        }
+        let absurd = parse(adversarial!("toc_u_absurd"), &XarLimits::default()).expect("xar");
+        assert!(absurd.is_complete(), "{:?}", absurd.halted);
     }
 
+    /// `max_toc_bytes` alone caps the inflated TOC, whatever is declared
+    /// (§6.2).
     #[test]
-    fn toc_bytes_is_the_decoded_size_or_the_ceiling_on_failure() {
+    fn toc_inflate_stops_at_the_cap() {
         let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
         let z = stored_zlib(toc);
         let real = toc.len() as u64;
+        let fits = XarLimits {
+            max_toc_bytes: toc.len(),
+            ..XarLimits::default()
+        };
+        let short = XarLimits {
+            max_toc_bytes: toc.len() - 1,
+            ..XarLimits::default()
+        };
+        for declared in [0, real, u64::MAX] {
+            let toc_of = |limits| parse(&xar_from_zlib_toc(&z, declared), limits).expect("xar");
+            assert!(toc_of(&fits).is_complete());
+            assert_eq!(toc_of(&short).halted, Some(XarHalt::TocTooLarge));
+        }
+    }
+
+    /// `toc_bytes` is the inflate's work, output plus block charges, whether
+    /// it succeeds or fails (§11.12).
+    #[test]
+    fn toc_bytes_is_the_work_done() {
         let limits = XarLimits::default();
-        let larger = parse(&xar_from_zlib_toc(&z, real + 100), &limits).expect("xar");
-        assert_eq!(larger.toc_bytes, toc.len());
-        let short = parse(&xar_from_zlib_toc(&z, real - 1), &limits).expect("xar");
-        assert_eq!(short.toc_bytes, toc.len() - 1);
+        let work = |z: &[u8]| {
+            inflate::zlib_decompress_metered(z, limits.max_toc_bytes, usize::MAX)
+                .1
+                .work
+        };
+        let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+        let z = stored_zlib(toc);
+        let ok = parse(&xar_from_zlib_toc(&z, 5000), &limits).expect("xar");
+        assert!(ok.is_complete());
+        assert_eq!(ok.toc_bytes, work(&z));
+        assert!(ok.toc_bytes >= toc.len());
+
+        // Blocks that decode to nothing are paid for too.
+        let mut padding = vec![0x78, 0x9c];
+        padding.extend_from_slice(&inflate::empty_dynamic_blocks(100));
+        padding.extend_from_slice(&1u32.to_be_bytes());
+        let empty = parse(&xar_from_zlib_toc(&padding, 0), &limits).expect("xar");
+        assert_eq!(empty.halted, Some(XarHalt::TocMalformed));
+        assert_eq!(empty.toc_bytes, work(&padding));
+        assert!(empty.toc_bytes >= 100 * inflate::DYNAMIC_BLOCK_WORK);
+
+        let mut cut = z.clone();
+        cut.truncate(z.len() - 10); // mid stored block
         let mut bad = z.clone();
         bad[2] = 0x07; // reserved block type
-        let failed = parse(&xar_from_zlib_toc(&bad, 5000), &limits).expect("xar");
-        assert_eq!(failed.halted, Some(XarHalt::TocUndecodable));
-        assert_eq!(failed.toc_bytes, 5000);
+        for broken in [cut, bad] {
+            let a = parse(&xar_from_zlib_toc(&broken, 5000), &limits).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocUndecodable));
+            assert_eq!(a.toc_bytes, work(&broken));
+        }
     }
 
     #[test]
@@ -3539,5 +4018,97 @@ mod tests {
         assert!(!budget.last_cut_by_share());
         assert!(!budget.last_input_over_share());
         assert_eq!(src.read.get(), MAX_RANGE_READ as u64);
+    }
+
+    /// Paths that would total more than twice `max_toc_bytes` halt the walk
+    /// as `PathLimit`, keeping the entries resolved before it (§6.2).
+    #[test]
+    fn path_bytes_are_bounded() {
+        let name = "a".repeat(4096);
+        let leaves = "<file><name>x</name></file>".repeat(1500);
+        let toc = format!(
+            "<file><name>{name}</name><file><name>{name}</name><file><name>{name}</name>{leaves}</file></file></file>"
+        );
+        let limits = XarLimits {
+            max_toc_bytes: 64 * 1024,
+            ..XarLimits::default()
+        };
+        let a = parse(&toc_xar_bytes(&toc), &limits).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::PathLimit));
+        let paths: usize = a.files.iter().map(|f| f.path.len()).sum();
+        assert!(paths <= 2 * limits.max_toc_bytes, "{paths}");
+        assert!(a.files.len() > 3, "{}", a.files.len());
+        assert_eq!(a.files[3].path, format!("{name}/{name}/{name}/x"));
+        // The same tree with short names is read in full.
+        let short = toc.replace(&name, "d");
+        assert!(parse(&toc_xar_bytes(&short), &limits)
+            .expect("xar")
+            .is_complete());
+    }
+
+    /// A halt keeps every entry read before it, one still open included;
+    /// the halt alone makes the archive incomplete (#362).
+    #[test]
+    fn halt_keeps_entries() {
+        let deep = "<file><name>d</name>".repeat(4);
+        let open = format!("<file><name>done</name></file><file><name>open</name>{deep}");
+        let a = parse(&toc_xar_bytes(&open), &XarLimits::default()).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::DepthLimit));
+        let paths: Vec<&str> = a.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["done", "open", "open/d", "open/d/d", "open/d/d/d"]);
+
+        // A TOC cut off mid-entry keeps what came before the cut.
+        let cut = "<file><name>done</name></file><file><name>open</name></toc></xar>";
+        let a = parse(&toc_xar_bytes(cut), &XarLimits::default()).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::TocMalformed));
+        let paths: Vec<&str> = a.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["done", "open"]);
+    }
+
+    fn declaring(n: usize) -> String {
+        (0..n).map(|i| format!(r#" xmlns:p{i}="u""#)).collect()
+    }
+
+    /// More than [`MAX_NS_DECLARATIONS`] in scope halt the walk as
+    /// `TocMalformed`; declarations that went out of scope free their room
+    /// (§6.2).
+    #[test]
+    fn namespace_scope_is_bounded() {
+        let fits = toc_archive(&format!(
+            "<a{}><file><name>x</name></file></a>",
+            declaring(MAX_NS_DECLARATIONS)
+        ));
+        assert!(fits.is_complete(), "{:?}", fits.halted);
+        let over = toc_archive(&format!("<a{}/>", declaring(MAX_NS_DECLARATIONS + 1)));
+        assert_eq!(over.halted, Some(XarHalt::TocMalformed));
+        // Declarations that go out of scope free their room.
+        let siblings = format!("<a{}/>", declaring(MAX_NS_DECLARATIONS)).repeat(4);
+        assert!(toc_archive(&siblings).is_complete());
+    }
+
+    /// A prefix whose last declaration closed is forgotten, not kept at 0.
+    #[test]
+    fn closed_prefixes_are_dropped() {
+        let mut ns = Prefixes::default();
+        assert!(ns.declare(br#" xmlns:a="u" xmlns:b="u""#, 1));
+        assert!(ns.declare(br#" xmlns:a="v""#, 2));
+        ns.close(1);
+        assert_eq!(ns.count.get("a"), Some(&1));
+        ns.close(0);
+        assert!(ns.count.is_empty() && ns.stack.is_empty());
+        assert_eq!(ns.local("a:file"), "a:file");
+    }
+
+    /// A `<data>` after `<!-->` or `<!--->` is inside a comment and does not
+    /// relocate the entry (§6.2).
+    #[test]
+    fn short_comment_hides_data() {
+        for opener in ["<!-->", "<!--->"] {
+            let a = toc_archive(&format!(
+                r#"<file id="1"><name>Scripts</name><type>file</type><data><offset>200</offset><length>300</length></data>{opener}<data><offset>1</offset><length>2</length></data>--></file>"#
+            ));
+            assert!(a.is_complete(), "{opener}: {:?}", a.halted);
+            assert_eq!(a.files[0].offset, Some(200), "{opener}");
+        }
     }
 }

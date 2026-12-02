@@ -140,8 +140,16 @@ const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
         "a disk image in a pkg's Scripts is not inspected until #86 part 2; must scan Partial, never clean",
     ),
     (
+        "suspicious/unparsed_plist_in_zip.zip",
+        "a plist-named member NAV cannot parse (UTF-7) is a gap only (§5.2, #400); must scan Partial, never clean",
+    ),
+    (
         "suspicious/dropper_in_encrypted_zip.zip",
         "an encrypted member cannot be inspected (§6.2); must scan Partial, never clean",
+    ),
+    (
+        "suspicious/dropper_in_zip_past_count_cut_record.zip",
+        "a directory record past the count that does not parse is not read (§6.2); must scan Partial, never clean",
     ),
     (
         "suspicious/macho_self_signed_identity",
@@ -170,6 +178,10 @@ const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
     (
         "suspicious/macho_fat_malformed_slice",
         "exercises a parser edge case, not a complete malicious sample",
+    ),
+    (
+        "suspicious/macho_rpath_past_cap",
+        "exercises a parser cap: the result is Partial, not a detection",
     ),
     (
         "suspicious/macho_fat_many_arches",

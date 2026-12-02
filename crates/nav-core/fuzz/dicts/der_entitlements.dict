@@ -1,0 +1,12 @@
+# libFuzzer dictionary for parse_der_entitlements: the envelope and tags.
+"\x70\x81"
+"\x02\x01\x01"
+"\xb0\x81"
+"\x30"
+"\x0c"
+"\x01\x01\xff"
+"\x01\x01\x00"
+"\x02\x01"
+"\x81"
+"\x82"
+"com.apple.security.cs.disable-library-validation"

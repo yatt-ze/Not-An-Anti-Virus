@@ -97,30 +97,114 @@ pub fn skip_ws(b: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// Skip whitespace, comments, processing instructions and the DOCTYPE. Loops,
-/// not recurses (a long run of comments would overflow the stack). An
-/// unterminated construct consumes the rest of the buffer.
-pub fn skip_junk(b: &[u8], mut pos: usize) -> usize {
+/// Skip whitespace, comments, processing instructions and the DOCTYPE inside
+/// the root element. Loops, not recurses (a long run of comments would
+/// overflow the stack). An unterminated construct consumes the rest of the
+/// buffer.
+pub fn skip_junk(b: &[u8], pos: usize) -> usize {
+    skip(b, pos, false)
+}
+
+/// [`skip_junk`] before the root element, where CoreFoundation ends `<?>` at
+/// the next `?>` rather than at its own `>` (§5.2).
+pub fn skip_prolog(b: &[u8], pos: usize) -> usize {
+    skip(b, pos, true)
+}
+
+fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
     loop {
         pos = skip_ws(b, pos);
         let rest = match b.get(pos..) {
             Some(r) => r,
             None => return b.len(),
         };
-        let closer: &[u8] = if rest.starts_with(b"<!--") {
-            b"-->"
+        // Where the closer search starts: after `<!--`, so `<!-->` opens a
+        // comment (as to libxml2 and CoreFoundation), and for `<?` only in
+        // the prolog, so `<?>` in content is whole.
+        let (opener, closer): (usize, &[u8]) = if rest.starts_with(b"<!--") {
+            (4, b"-->")
         } else if rest.starts_with(b"<?") {
-            b"?>"
+            (if prolog { 2 } else { 1 }, b"?>")
         } else if rest.starts_with(b"<!") {
             // DOCTYPE (a plist's has no internal subset); stop at the next '>'.
-            b">"
+            (2, b">")
         } else {
             return pos;
         };
-        match find(rest, closer) {
-            Some(i) => pos = pos.saturating_add(i).saturating_add(closer.len()),
+        match rest.get(opener..).and_then(|r| find(r, closer)) {
+            Some(i) => {
+                pos = pos
+                    .saturating_add(opener)
+                    .saturating_add(i)
+                    .saturating_add(closer.len())
+            }
             None => return b.len(),
         }
+    }
+}
+
+/// False if `b` starts with an XML declaration whose `encoding` is anything
+/// but UTF-8 or US-ASCII (ASCII case-insensitive). No declaration, or none
+/// naming an encoding, is true. A malformed declaration (unquoted or
+/// unterminated value, junk, no `?>`) is false: how CoreFoundation reads one
+/// was not measured.
+pub fn declares_utf8(b: &[u8]) -> bool {
+    // XML's whitespace only: a form feed between attributes is junk.
+    fn skip_decl_ws(b: &[u8], mut pos: usize) -> usize {
+        while matches!(b.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            pos = pos.saturating_add(1);
+        }
+        pos
+    }
+    let Some(decl) = b.strip_prefix(b"<?xml") else {
+        return true;
+    };
+    if !decl.first().is_some_and(u8::is_ascii_whitespace) {
+        return true; // another processing instruction, e.g. `<?xml-stylesheet`
+    }
+    let mut pos = 0usize;
+    loop {
+        let start = pos;
+        pos = skip_decl_ws(decl, pos);
+        if decl.get(pos..).is_some_and(|r| r.starts_with(b"?>")) {
+            return true;
+        }
+        if pos == start {
+            return false; // attributes must be whitespace-separated
+        }
+        let name_start = pos;
+        while decl
+            .get(pos)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':' | b'.'))
+        {
+            pos = pos.saturating_add(1);
+        }
+        let Some(name) = decl.get(name_start..pos).filter(|n| !n.is_empty()) else {
+            return false;
+        };
+        pos = skip_decl_ws(decl, pos);
+        if decl.get(pos) != Some(&b'=') {
+            return false;
+        }
+        pos = skip_decl_ws(decl, pos.saturating_add(1));
+        let Some(&quote) = decl.get(pos).filter(|q| matches!(q, b'"' | b'\'')) else {
+            return false;
+        };
+        let value_start = pos.saturating_add(1);
+        let Some(len) = decl
+            .get(value_start..)
+            .and_then(|r| r.iter().position(|&c| c == quote))
+        else {
+            return false;
+        };
+        let value_end = value_start.saturating_add(len);
+        let value = decl.get(value_start..value_end).unwrap_or_default();
+        if name.eq_ignore_ascii_case(b"encoding")
+            && !(value.eq_ignore_ascii_case(b"UTF-8") || value.eq_ignore_ascii_case(b"US-ASCII"))
+        {
+            return false;
+        }
+        pos = value_end.saturating_add(1);
     }
 }
 
@@ -309,11 +393,23 @@ pub enum Next<'a> {
 pub struct Scanner<'a> {
     b: &'a [u8],
     pos: usize,
+    saw_declaration: bool,
 }
 
 impl<'a> Scanner<'a> {
     pub fn new(b: &'a [u8]) -> Self {
-        Scanner { b, pos: 0 }
+        Scanner {
+            b,
+            pos: 0,
+            saw_declaration: false,
+        }
+    }
+
+    /// Whether a `<!` declaration (`<!DOCTYPE`, `<!ENTITY`, …) outside
+    /// comments and CDATA has been skipped. It is skipped to its first `>`,
+    /// not parsed.
+    pub fn saw_declaration(&self) -> bool {
+        self.saw_declaration
     }
 
     /// The bytes not yet consumed.
@@ -340,9 +436,10 @@ impl<'a> Scanner<'a> {
             }
 
             if rest.starts_with(b"<!--") {
-                match find(rest, b"-->") {
+                // `-->` after the opener: `<!-->` and `<!--->` open a comment.
+                match rest.get(4..).and_then(|r| find(r, b"-->")) {
                     Some(i) => {
-                        self.pos = self.pos.saturating_add(i + 3);
+                        self.pos = self.pos.saturating_add(i + 7);
                         continue;
                     }
                     None => return Next::Bad,
@@ -359,6 +456,12 @@ impl<'a> Scanner<'a> {
                 }
             }
             if rest.starts_with(b"<?") {
+                // libxml2 refuses a PI without a target (`<?>`, `<? x?>`).
+                if !rest.get(2).is_some_and(|&c| {
+                    c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80
+                }) {
+                    return Next::Bad;
+                }
                 // A processing instruction ends at `?>`, not the first `>`.
                 match rest.get(2..).and_then(|r| find(r, b"?>")) {
                     Some(i) => {
@@ -369,6 +472,7 @@ impl<'a> Scanner<'a> {
                 }
             }
             if rest.starts_with(b"<!") {
+                self.saw_declaration = true;
                 match find(rest, b">") {
                     Some(i) => {
                         self.pos = self.pos.saturating_add(i + 1);
@@ -570,6 +674,66 @@ mod tests {
         assert_eq!(peek_tag_name(&doc, skip_junk(&doc, 0)), Some("toc"));
     }
 
+    /// A comment ends at the first `-->` after `<!--`, so `<!-->` and
+    /// `<!--->` open one (§6.2).
+    #[test]
+    fn short_comment_openers() {
+        for opener in ["<!-->", "<!--->"] {
+            let doc = format!("{opener}<a/>--><b/>");
+            let mut sc = Scanner::new(doc.as_bytes());
+            match sc.next_event() {
+                Next::Event(Event::Open { name, .. }) => assert_eq!(name, "b", "{opener}"),
+                other => panic!("{opener}: {other:?}"),
+            }
+            assert_eq!(
+                peek_tag_name(doc.as_bytes(), skip_junk(doc.as_bytes(), 0)),
+                Some("b")
+            );
+        }
+        assert_eq!(Scanner::new(b"<!-->").next_event(), Next::Bad);
+    }
+
+    /// `<?>` ends at its own `>` in content and at the next `?>` in the
+    /// prolog, as CoreFoundation reads plists; the scanner refuses a PI with
+    /// no target, as libxml2 does (§5.2, §6.2).
+    #[test]
+    fn short_pi_by_position() {
+        let doc = b"<?> x ?><a/>";
+        assert_eq!(skip_junk(doc, 0), 4); // at `x`
+        assert_eq!(peek_tag_name(doc, skip_prolog(doc, 0)), Some("a"));
+        assert_eq!(skip_junk(b"<?x?><a/>", 0), 5);
+        for bad in [&b"<?><a/>"[..], b"<? x?><a/>", b"<a><??></a>"] {
+            let mut sc = Scanner::new(bad);
+            let end = loop {
+                match sc.next_event() {
+                    Next::Event(_) => {}
+                    other => break other,
+                }
+            };
+            assert_eq!(end, Next::Bad, "{}", bad.escape_ascii());
+        }
+        let mut sc = Scanner::new(b"<?p?><a/>");
+        assert!(matches!(
+            sc.next_event(),
+            Next::Event(Event::Open { name: "a", .. })
+        ));
+    }
+
+    /// `saw_declaration` is set by a skipped `<!DOCTYPE>`/`<!ENTITY>`, not by
+    /// a comment, CDATA section or processing instruction.
+    #[test]
+    fn declarations_are_flagged() {
+        for (doc, flagged) in [
+            ("<?xml version=\"1.0\"?><!-- c --><![CDATA[x]]><a/>", false),
+            ("<!DOCTYPE a><a/>", true),
+            ("<a><!ENTITY e 'x'></a>", true),
+        ] {
+            let mut sc = Scanner::new(doc.as_bytes());
+            while !matches!(sc.next_event(), Next::End | Next::Bad) {}
+            assert_eq!(sc.saw_declaration(), flagged, "{doc}");
+        }
+    }
+
     #[test]
     fn unterminated_constructs_are_bad_not_end() {
         assert_eq!(Scanner::new(b"<!-- unterminated").next_event(), Next::Bad);
@@ -711,5 +875,42 @@ mod tests {
         assert_eq!(sc.next_event(), Next::End);
         assert_eq!(Scanner::new(b"<?pi >").next_event(), Next::Bad);
         assert_eq!(Scanner::new(b"<?>").next_event(), Next::Bad);
+    }
+
+    /// Only a declaration that names UTF-8/US-ASCII, or no encoding at all,
+    /// reads as UTF-8; a malformed declaration is refused (#373).
+    #[test]
+    fn declared_encoding() {
+        for (decl, utf8) in [
+            ("<a/>", true),
+            ("<?xml-stylesheet encoding='x'?><a/>", true),
+            ("<?xml version=\"1.0\"?>", true),
+            ("<?xml\tversion='1.0' encoding = 'utf-8'?>", true),
+            ("<?xml version=\"1.0\" encoding=\"US-ASCII\"?>", true),
+            ("<?xml version=\"1.0\" encoding=\"UTF-7\"?>", false),
+            ("<?xml version=1.0 encoding=\"UTF-7\"?>", false),
+            ("<?xml encoding=\"UTF-8\" v=1 encoding=\"UTF-7\"?>", false),
+            ("<?xml version=\"1.0\" encoding=\"UTF-7?>", false),
+            ("<?xml version=\"1.0?>\" encoding=\"UTF-7\"?>", false),
+            (
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" comment=\"encoding\"?>",
+                true,
+            ),
+            ("<?xml version=\"1.0\" ENCODING=\"UTF-7\"?>", false),
+            ("<?xml version=\"1.0\" encoding=utf-8?>", false),
+            ("<?xml version=\"1.0\"", false),
+            ("<?xml version=\"1.0\"encoding=\"UTF-7\"?>", false),
+            ("<?xml ?>", true),
+            (
+                "<?xml version=\"1.0\"\n  encoding=\"UTF-8\" standalone=\"yes\" ?>",
+                true,
+            ),
+            ("<?xml version='1?>' encoding='UTF-7'?>", false),
+            ("<?xml encoding=\"UTF-7\" encoding=\"UTF-8\"?>", false),
+            ("<?xml\x0Cversion=\"1.0\"?>", false),
+            ("<?xml version=\"1.0\"\x0Bencoding=\"UTF-7\"?>", false),
+        ] {
+            assert_eq!(declares_utf8(decl.as_bytes()), utf8, "{decl}");
+        }
     }
 }

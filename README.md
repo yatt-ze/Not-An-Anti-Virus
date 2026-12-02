@@ -18,7 +18,7 @@ Suspicious  crates/nav-core/fixtures/suspicious/packed_payload.sh
    +19  suspicious-strings
         decoded payload piped to a shell
         references osascript (AppleScript/JXA interpreter)
-        curl/download-pipe-to-shell pattern
+        pipes output into sh
    +15  high-entropy-content
         binary data embedded in a script/text file (entropy: 7.9 bits/byte over 4369 bytes)
 ```
@@ -55,7 +55,7 @@ macOS's built-in defences turned on.
 
 ## Status
 
-NAV is in **early development** (v0.24.0).
+NAV is in **early development** (v0.25.0).
 
 - [x] `navctl scan`: a verdict for a file, a folder or a `.app` bundle
 - [x] `navctl rules test`: the full signal-by-signal breakdown, as text or JSON

@@ -14,9 +14,12 @@
 
 use super::container::unread_container_reasons;
 use super::zip_member::{inspection_with, ZipInspection};
-use super::{embedded_content_ruleset, Rule, RuleOutcome, UninspectedContainerRule, ZipMemberRule};
+use super::{
+    embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
+    ZipMemberRule,
+};
 use crate::context::ScanContext;
-use crate::model::{MatchedSignal, SignalCategory};
+use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
 use crate::zip::ZipLimits;
@@ -91,10 +94,9 @@ impl InstallerScriptRule {
         let Some(archive) = parse_within(ctx, content, limits) else {
             return Ok(None); // not a package
         };
-        // Couldn't read in full => "couldn't check", never "clean" (§10, §11.8).
-        if !archive.is_complete() {
-            return Err(RuleOutcome::NotApplicable);
-        }
+        // A halted walk's entries are scanned; the halt itself is a gap, so
+        // the result is never "clean" (§10, §11.8, #362).
+        let halted = !archive.is_complete();
 
         // Read-back first, member zips from what the allowance has left past it.
         let left = usize::try_from(ctx.allowance_left()).unwrap_or(usize::MAX);
@@ -273,16 +275,17 @@ impl InstallerScriptRule {
             findings.absorb(found);
         }
 
+        let gap = unreadable || halted;
         // Nothing scored: clean only if every entry was actually read.
         if findings.descriptions.is_empty() || findings.total <= 0 {
-            return if unreadable {
+            return if gap {
                 Err(RuleOutcome::NotApplicable)
             } else {
                 Ok(None)
             };
         }
         // A finding outranks the gap, but the gap is still reported (§11.8).
-        if unreadable {
+        if gap {
             ctx.mark_incomplete(self.id());
         }
 
@@ -295,8 +298,8 @@ impl InstallerScriptRule {
     }
 }
 
-/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its decoded
-/// bytes charged to `ctx`.
+/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
+/// work charged to `ctx`.
 fn parse_within(
     ctx: &ScanContext,
     content: &[u8],
@@ -696,12 +699,22 @@ impl ScriptsScanned {
             .as_deref()
             .is_some_and(|c| c.starts_with(b"PK\x03\x04"));
         if !read || !starts_as_zip {
-            let signals = scan_context(&ctx, &embedded_content_ruleset()).signals;
-            self.findings.record(prefix, &signals);
+            let result = scan_context(&ctx, &embedded_content_ruleset());
+            self.findings.record(prefix, &result.signals);
+            // A plist member that would not parse is unchecked (#400); other
+            // rules' gaps on extracted bytes are expected and not counted.
+            self.nested_gap |= !truncated && result.coverage_gaps.contains(&launchd_gap());
         }
         // Reads the zip cached by `zips.inspect`, never again.
         self.nested_gap |= !matches!(UninspectedContainerRule.evaluate(&ctx), Ok(None));
         zips.decoded = zips.decoded.saturating_add(ctx.decoded_bytes() as usize);
+    }
+}
+
+/// The gap the launchd rule leaves on a plist-named member it could not parse.
+fn launchd_gap() -> CoverageGap {
+    CoverageGap::RuleNotApplicable {
+        rule: LaunchdPersistenceRule.id().to_string(),
     }
 }
 
@@ -751,9 +764,9 @@ impl ZipAllowance {
 /// bodies as an XML parser would deliver them (see [`script_body_texts`]) and
 /// every attribute value (entity-decoded), joined with `\n`. Over-inclusive on
 /// purpose: any attribute can carry an expression. Empty if there is none.
-/// `NotApplicable` on malformed XML, an unterminated `<script>`, or any
-/// document we could not read the way Installer's parser would (see
-/// [`check_faithfully_readable`], §11.8).
+/// `NotApplicable` on malformed XML, an unterminated `<script>`, any `<!`
+/// declaration, or any document we could not read the way Installer's
+/// parser would (see [`check_faithfully_readable`], §11.8).
 #[cfg(test)]
 fn distribution_js(raw: &[u8]) -> Result<Vec<u8>, RuleOutcome> {
     let decoded = utf16_to_utf8(raw);
@@ -815,7 +828,9 @@ fn distribution_pieces(
             xml::Next::Event(_) => {}
         }
     }
-    if !saw_element {
+    // The scanner skips a DOCTYPE to its first `>`; libxml2 reads its literals
+    // and internal subset whole, so what follows may not be what Installer sees.
+    if !saw_element || scanner.saw_declaration() {
         return Err(RuleOutcome::NotApplicable);
     }
     Ok(())
@@ -1724,6 +1739,14 @@ mod tests {
         assert!(not_applicable(br#"<a b="&p;"/>"#));
     }
 
+    /// A DOCTYPE literal holding `>` would hide the real script behind a decoy.
+    #[test]
+    fn doctype_is_not_applicable() {
+        let doc = br#"<!DOCTYPE a SYSTEM 'x><a/><!--'><a><script>run()</script></a><!--x-->"#;
+        assert!(not_applicable(doc));
+        assert!(not_applicable(b"<!DOCTYPE a><a/>"));
+    }
+
     #[test]
     fn predefined_numeric_and_bare_ampersands_are_fine() {
         let out = js("<a><script>if (a &amp;&amp; b &lt; c &#38; d &#x26; e &quot; &apos; &gt;) x(a && b);</script></a>").unwrap();
@@ -2041,6 +2064,36 @@ mod tests {
             .expect("evaluates")
             .is_some());
         assert!(!c.marked_incomplete("installer-script-suspicious"));
+    }
+
+    /// A TOC walk forced to halt after or inside `Scripts` still scans it,
+    /// marked incomplete (#362).
+    #[test]
+    fn halted_walk_scans_scripts() {
+        let pkgs: [&[u8]; 3] = [
+            include_bytes!(
+                "../../fixtures/suspicious/installer_curl_pipe_preinstall_depth_limit.pkg"
+            ),
+            include_bytes!(
+                "../../fixtures/suspicious/installer_curl_pipe_preinstall_entry_limit.pkg"
+            ),
+            include_bytes!(
+                "../../fixtures/suspicious/installer_curl_pipe_preinstall_open_at_halt.pkg"
+            ),
+        ];
+        for pkg in pkgs {
+            let c = ctx("s.pkg", pkg);
+            let signal = InstallerScriptRule
+                .evaluate(&c)
+                .expect("evaluates")
+                .expect("the preinstall scores");
+            assert!(
+                signal.description.contains("preinstall"),
+                "{}",
+                signal.description
+            );
+            assert!(c.marked_incomplete("installer-script-suspicious"));
+        }
     }
 
     /// A wrong block CRC does not hide the decoded bytes: libxar yields them
@@ -2534,6 +2587,23 @@ mod tests {
             .expect("the dropper scores");
         assert!(signal.description.contains("postinstall"));
         assert!(c.marked_incomplete("installer-script-suspicious"));
+    }
+
+    /// A plist-named `Scripts` member that won't parse is a gap (#400).
+    #[test]
+    fn unparsed_plist_member_partial() {
+        let utf7 = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict>\
+            <key>Label</key><string>x+ADw-</string></dict></plist>";
+        let pkg = pkg_with_script_member(("com.example.plist", utf7), false);
+        assert!(matches!(
+            InstallerScriptRule.evaluate(&ctx("d.pkg", &pkg)),
+            Err(RuleOutcome::NotApplicable)
+        ));
+        let pkg = pkg_with_script_member(("notes.xml", utf7), false);
+        assert!(matches!(
+            InstallerScriptRule.evaluate(&ctx("d.pkg", &pkg)),
+            Ok(None)
+        ));
     }
 
     /// A ZIP read in full inside `Scripts` stays a clean read.
@@ -5267,5 +5337,34 @@ mod tests {
         let read = disk_read(&c);
         assert!(read > 0);
         assert!(read <= limits.max_read_back_bytes as u64, "{read}");
+    }
+
+    /// A `Distribution` libxar does not list (inside another element) is
+    /// not the one Installer reads, so it cannot void the real one's
+    /// references and let padding starve the real `Scripts` (§6.2).
+    #[test]
+    fn unlisted_decoy_distribution() {
+        let limits = padding_limits();
+        let pads = starving_padding(&limits);
+        let mut heap = Heap::default();
+        let decoy = format!(
+            "<x-meta>{}</x-meta>",
+            file("Distribution", heap.add(&distribution_xml(&[])))
+        );
+        let real = file("Distribution", heap.add(&distribution_xml(&["#comp.pkg"])));
+        let scripts = nested(
+            "comp.pkg",
+            file("Scripts", heap.add(&scripts_blob("preinstall"))),
+        );
+        let pad = padding(&mut heap, pads);
+        let (d, _) = found(
+            &archive(&format!("{decoy}{real}{scripts}{pad}"), &heap),
+            &limits,
+        );
+        assert!(
+            d.as_deref()
+                .is_some_and(|d| d.contains("install script preinstall")),
+            "{d:?}"
+        );
     }
 }

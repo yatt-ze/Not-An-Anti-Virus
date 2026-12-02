@@ -5,16 +5,18 @@
 //!
 //! The main executable is resolved from `Contents/Info.plist`'s
 //! `CFBundleExecutable` via [`crate::plist`], falling back to the
-//! `Contents/MacOS/<name>` convention. Resolution only affects which member is
-//! *labelled* primary; the whole bundle is scanned regardless.
+//! `Contents/MacOS/<name>` convention. An Info.plist that exists but can't be
+//! used sets [`BundleLayout::info_plist_unread`] (§11.8). Resolution decides
+//! which member is *labelled* primary and judged by the bundle rules; the whole
+//! bundle is scanned regardless.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::beneath::ScanRoot;
 
-/// Cap on the `Contents/Info.plist` read; a larger one is corrupt or hostile,
-/// and the convention fallback covers both.
+/// Cap on the `Contents/Info.plist` read; a larger one is unread (the
+/// convention fallback guesses).
 const MAX_INFO_PLIST_BYTES: u64 = 1 << 20; // 1 MiB
 
 /// The structure of an `.app` bundle target, as far as NAV needs it.
@@ -25,6 +27,8 @@ pub struct BundleLayout {
     /// `Contents/MacOS/<executable>`, from `CFBundleExecutable` or the naming
     /// convention. `None` = couldn't identify one; never a reason to skip the scan.
     pub main_executable: Option<PathBuf>,
+    /// `Contents/Info.plist` exists but couldn't be read or parsed, so `main_executable` is a guess.
+    pub info_plist_unread: bool,
 }
 
 impl BundleLayout {
@@ -46,30 +50,54 @@ impl BundleLayout {
         }
 
         let stem = &name[..name.len() - ".app".len()];
-        let main_executable = executable_from_info_plist(path, &contents)
-            .or_else(|| resolve_main_executable(&contents, stem));
+        let (named, info_plist_unread) = match executable_from_info_plist(path, &contents) {
+            Ok(named) => (named, false),
+            Err(()) => (None, true),
+        };
+        let main_executable = named.or_else(|| resolve_main_executable(&contents, stem));
 
         Some(BundleLayout {
             root: path.to_path_buf(),
             main_executable,
+            info_plist_unread,
         })
     }
 }
 
-/// `Contents/MacOS/<CFBundleExecutable>` if the plist names one and it exists.
-/// The value is reduced to its final component, so a hostile
-/// `../../elsewhere` can't escape `Contents/MacOS/`.
-fn executable_from_info_plist(bundle: &Path, contents: &Path) -> Option<PathBuf> {
+/// `Contents/MacOS/<CFBundleExecutable>` if the plist names a regular file
+/// there. The value is reduced to its final component, so a hostile
+/// `../../elsewhere` can't escape `Contents/MacOS/`. `Ok(None)`: no Info.plist,
+/// or it parses but names nothing usable (CoreFoundation sees the same).
+/// `Err`: it exists but is a symlink, unreadable, over the cap or unparseable.
+fn executable_from_info_plist(bundle: &Path, contents: &Path) -> Result<Option<PathBuf>, ()> {
+    let rel = Path::new("Contents/Info.plist");
+    match std::fs::symlink_metadata(contents.join("Info.plist")) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    }
     let mut buf = Vec::new();
     ScanRoot::open(bundle)
-        .ok()?
-        .open_file(Path::new("Contents/Info.plist"))
-        .ok()?
-        .take(MAX_INFO_PLIST_BYTES)
+        .map_err(drop)?
+        .open_file(rel)
+        .map_err(drop)?
+        .take(MAX_INFO_PLIST_BYTES + 1)
         .read_to_end(&mut buf)
-        .ok()?;
+        .map_err(drop)?;
+    if buf.len() as u64 > MAX_INFO_PLIST_BYTES {
+        return Err(());
+    }
 
-    let info = crate::plist::parse(&buf)?;
+    let info = crate::plist::parse(&buf).ok_or(())?;
+    Ok(named_executable(&info, &buf, contents))
+}
+
+/// The `CFBundleExecutable` file under `Contents/MacOS`, if `info` names one.
+fn named_executable(
+    info: &crate::plist::PlistValue,
+    buf: &[u8],
+    contents: &Path,
+) -> Option<PathBuf> {
     let key = "CFBundleExecutable";
     // CoreFoundation keeps the first of a repeated key in a binary plist and
     // the last in XML (#183); `get` is last-wins.
@@ -331,6 +359,77 @@ mod tests {
             layout.main_executable,
             Some(root.join("Contents/MacOS/Foo"))
         );
+        assert!(layout.info_plist_unread);
+    }
+
+    /// An XML Info.plist naming `real`, padded with a comment to `pad` bytes.
+    fn padded_bundle(tmp: &Path, pad: usize) -> PathBuf {
+        let root = make_bundle(tmp, "Decoy.app", Some("Decoy"));
+        fs::write(root.join("Contents/MacOS/real"), b"#!/bin/sh\n").unwrap();
+        let plist = format!(
+            "<?xml version=\"1.0\"?><plist><!--{}--><dict><key>CFBundleExecutable</key>\
+             <string>real</string></dict></plist>",
+            "x".repeat(pad)
+        );
+        fs::write(root.join("Contents/Info.plist"), plist).unwrap();
+        root
+    }
+
+    #[test]
+    fn plist_under_cap_is_read() {
+        let tmp = TempDir::new();
+        let root = padded_bundle(&tmp.0, 1000);
+        let layout = BundleLayout::detect(&root).unwrap();
+        assert_eq!(
+            layout.main_executable,
+            Some(root.join("Contents/MacOS/real"))
+        );
+        assert!(!layout.info_plist_unread);
+    }
+
+    #[test]
+    fn oversized_plist_is_unread() {
+        let tmp = TempDir::new();
+        let root = padded_bundle(&tmp.0, (MAX_INFO_PLIST_BYTES as usize) + 10);
+        let layout = BundleLayout::detect(&root).unwrap();
+        assert_eq!(
+            layout.main_executable,
+            Some(root.join("Contents/MacOS/Decoy"))
+        );
+        assert!(layout.info_plist_unread);
+    }
+
+    #[test]
+    fn garbage_plist_is_unread() {
+        let tmp = TempDir::new();
+        let root = make_bundle(&tmp.0, "Foo.app", Some("Foo"));
+        fs::write(root.join("Contents/Info.plist"), b"\x00\xff not a plist").unwrap();
+        assert!(BundleLayout::detect(&root).unwrap().info_plist_unread);
+    }
+
+    #[test]
+    fn absent_plist_is_not_a_gap() {
+        let tmp = TempDir::new();
+        let root = make_bundle(&tmp.0, "Foo.app", Some("Foo"));
+        fs::remove_file(root.join("Contents/Info.plist")).unwrap();
+        let layout = BundleLayout::detect(&root).unwrap();
+        assert!(!layout.info_plist_unread);
+        assert_eq!(
+            layout.main_executable,
+            Some(root.join("Contents/MacOS/Foo"))
+        );
+    }
+
+    #[test]
+    fn keyless_plist_is_not_a_gap() {
+        let tmp = TempDir::new();
+        let root = make_bundle(&tmp.0, "Foo.app", Some("Foo"));
+        fs::write(
+            root.join("Contents/Info.plist"),
+            b"<plist><dict><key>A</key><string>b</string></dict></plist>",
+        )
+        .unwrap();
+        assert!(!BundleLayout::detect(&root).unwrap().info_plist_unread);
     }
 
     #[test]

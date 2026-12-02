@@ -3,8 +3,9 @@
 //! Purely structural: reads what `ctx.macho()` (an offset-based scan, §5.2,
 //! #45) already recovered — load paths, code-signature presence, embedded
 //! entitlements, CodeDirectory flags — and scores two narrow anomalies: a
-//! dylib/rpath load path into a writable/transient location, and a handful
-//! of specific "exempt me from platform protections" entitlements, most
+//! dylib, rpath or `LC_DYLD_ENVIRONMENT` path into a writable/transient
+//! location, and a handful of specific "exempt me from platform
+//! protections" entitlements, most
 //! weighted higher when the binary is only ad-hoc signed rather than under a
 //! real identity (`EntitlementPolicy::WeightedByIdentity`); `get-task-allow`
 //! is the exception — Xcode Debug builds are always ad-hoc and always request it, so
@@ -14,12 +15,13 @@
 //! high-severity threshold, so this rule alone can never push a verdict past
 //! `Notify`.
 
-use super::{Rule, RuleOutcome};
+use super::{shown_list, shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC};
+use crate::der_entitlements;
+use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::plist;
-use std::collections::HashMap;
+use crate::plist::{self, PlistValue};
+use std::collections::{HashMap, HashSet};
 
 /// Weight for at least one dylib/rpath load path in a writable/transient
 /// location. Flat, not per-path — the anomaly is "loads from somewhere an
@@ -172,19 +174,31 @@ impl MachOStructureRule {
         // at least one *declared* arch couldn't be walked at all — a
         // deliberately malformed slice must not hide behind the rest coming
         // back clean.
-        let mut bad_paths: Vec<&str> = Vec::new();
-        let mut home_paths: Vec<&str> = Vec::new();
+        let mut bad_paths: Vec<String> = Vec::new();
+        let mut home_paths: Vec<String> = Vec::new();
         let mut path_weight = 0;
         let mut entitlement_buckets: HashMap<&'static str, EntitlementBucket> = HashMap::new();
         let mut entitlements_gap = false;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut env_gap = false;
+        let mut load_path_gap = false;
 
         for image in images {
-            for p in image
+            load_path_gap |= !image.dylibs_complete || !image.rpaths_complete;
+            let mut env: Vec<_> = dyld_env_paths(image).take(MAX_DYLD_ENV_PATHS + 1).collect();
+            if env.len() > MAX_DYLD_ENV_PATHS
+                || (image.filetype == MH_EXECUTE && !image.dyld_environment_complete)
+            {
+                env.truncate(MAX_DYLD_ENV_PATHS);
+                env_gap = true;
+            }
+            let candidates = image
                 .dylibs
                 .iter()
                 .chain(image.rpaths.iter())
-                .map(String::as_str)
-            {
+                .map(|p| (p.as_str(), None))
+                .chain(env);
+            for (p, name) in candidates {
                 if let Some(w) = load_path_weight(p) {
                     path_weight = path_weight.max(w);
                     let list = if w == USER_HOME_PATH_WEIGHT {
@@ -192,8 +206,13 @@ impl MachOStructureRule {
                     } else {
                         &mut bad_paths
                     };
-                    if !list.contains(&p) {
-                        list.push(p);
+                    let raw = match name {
+                        Some(n) => format!("{n}={p}"),
+                        None => p.to_string(),
+                    };
+                    let shown = shown_text(&raw);
+                    if seen.insert(raw) {
+                        list.push(shown);
                     }
                 }
             }
@@ -220,13 +239,13 @@ impl MachOStructureRule {
             if !bad_paths.is_empty() {
                 parts.push(format!(
                     "loads from a writable/transient location: {}",
-                    bad_paths.join(", ")
+                    shown_list(&bad_paths)
                 ));
             }
             if !home_paths.is_empty() {
                 parts.push(format!(
                     "loads from another user's home directory (likely a leaked build path): {}",
-                    home_paths.join(", ")
+                    shown_list(&home_paths)
                 ));
             }
             findings.push((path_weight, parts.join("; ")));
@@ -260,7 +279,7 @@ impl MachOStructureRule {
         }
 
         if findings.is_empty() {
-            return if entitlements_gap || skipped_slices > 0 {
+            return if entitlements_gap || env_gap || load_path_gap || skipped_slices > 0 {
                 Err(RuleOutcome::NotApplicable)
             } else {
                 Ok(None)
@@ -285,6 +304,30 @@ impl MachOStructureRule {
             category: self.category(),
         }))
     }
+}
+
+/// `:` elements judged per image; more is a gap, not clean (§11.8).
+const MAX_DYLD_ENV_PATHS: usize = 1024;
+
+/// `(path, variable name)` for each `:`-separated element of the image's
+/// `DYLD_*` `LC_DYLD_ENVIRONMENT` entries. Empty unless the image is a main
+/// executable: dyld honours the command nowhere else.
+fn dyld_env_paths(image: &MachOImage) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let entries: &[String] = if image.filetype == MH_EXECUTE {
+        &image.dyld_environment
+    } else {
+        &[]
+    };
+    entries
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .filter(|(name, _)| name.starts_with("DYLD_"))
+        .flat_map(|(name, value)| {
+            value
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(move |p| (p, Some(name)))
+        })
 }
 
 /// Combined weight of the requested entitlements: ad-hoc ones count in full;
@@ -314,20 +357,26 @@ fn entitlements_weight(buckets: impl Iterator<Item = EntitlementBucket>, cap_sig
 /// `LC_CODE_SIGNATURE` region is undetermined (unread, or read but
 /// unparseable, §5.2, #45, #55): that can't be told apart from a real
 /// entitlements blob (§10/§11.8). A region past an authoritative EOF is
-/// determined: no entitlements.
+/// determined: no entitlements. The XML and DER blobs that parse are scored
+/// as a union; a present blob that doesn't parse is `NotApplicable` only
+/// when nothing fires (#371).
 fn entitlements_finding(
     image: &MachOImage,
 ) -> Result<Option<Vec<(&'static str, EntitlementBucket)>>, RuleOutcome> {
-    let Some(xml) = &image.entitlements else {
+    if image.entitlements.is_none() && image.der_entitlements.is_none() {
         return if image.has_code_signature && !image.signature_region.is_determined() {
             Err(RuleOutcome::NotApplicable)
         } else {
             Ok(None)
         };
-    };
-    let Some(parsed) = plist::parse(xml) else {
-        return Err(RuleOutcome::NotApplicable); // malformed entitlements blob
-    };
+    }
+    let xml = image.entitlements.as_deref().map(plist::parse);
+    let der = image
+        .der_entitlements
+        .as_deref()
+        .map(der_entitlements::decode);
+    let malformed = matches!(xml, Some(None)) || matches!(der, Some(None));
+    let parsed: Vec<PlistValue> = xml.into_iter().chain(der).flatten().collect();
 
     // Ad-hoc vs. a real signing identity, not signed vs. unsigned: entitlements
     // only ever come from inside a code signature, so `has_code_signature` is
@@ -345,7 +394,11 @@ fn entitlements_finding(
     for ent in SUSPICIOUS_ENTITLEMENTS {
         // Any `true`: AMFI refuses a repeated key, so which one is effective
         // is unknown (§5.2, #183).
-        if !parsed.get_all(ent.key).any(|v| v.as_bool() == Some(true)) {
+        if !parsed
+            .iter()
+            .flat_map(|p| p.get_all(ent.key))
+            .any(|v| v.as_bool() == Some(true))
+        {
             continue;
         }
         match ent.policy {
@@ -366,33 +419,41 @@ fn entitlements_finding(
         }
     }
 
-    if contributing.is_empty() {
-        Ok(None)
-    } else {
+    if !contributing.is_empty() {
         Ok(Some(contributing))
+    } else if malformed {
+        Err(RuleOutcome::NotApplicable) // a blob that didn't parse could hide one
+    } else {
+        Ok(None)
     }
 }
 
 /// Weight of a flagged load path, `None` if it isn't flagged: an absolute
 /// path into a transient/user-writable location, or one with a hidden
-/// directory component. `@executable_path`/`@loader_path`/`@rpath` forms,
-/// relative paths and Apple system locations are never flagged. The path is
-/// judged after `normalize_load_path`; only a plain-ASCII, non-`Shared`
-/// `/Users/<name>/…` path with no hidden component and no `..` in its
-/// original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
-/// scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The `..` check stays because
-/// dyld resolves `..` after symlinks, which lexical normalization can't see.
+/// directory component. An `@executable_path`/`@loader_path`/`@rpath` path
+/// is judged only if it climbs above its base, on where the climb ends
+/// (`climbed_tail`), without the hidden-component check; bare relative paths and Apple system locations are
+/// never flagged. The path is judged after `normalize_load_path`; only a
+/// plain-ASCII, non-`Shared` `/Users/<name>/…` path with no hidden component
+/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`,
+/// everything else flagged scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The
+/// `..` check stays because dyld resolves `..` after symlinks, which lexical
+/// normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
-    if !path.starts_with('/') {
-        return None; // `@…` forms and relative paths aren't judged
-    }
-    let n = normalize_load_path(path);
+    let climbed = !path.starts_with('/');
+    let n = if climbed {
+        climbed_tail(path)?
+    } else {
+        normalize_load_path(path)
+    };
 
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
     if SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return None;
     }
-    let hidden = n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
+    // Where a climb lands is unknown, so a hidden name there adds nothing
+    // (delocate's `@loader_path/../.dylibs/` stays inside the package).
+    let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
     let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
         n.as_bytes()
             .get(..p.len())
@@ -417,6 +478,26 @@ fn load_path_weight(path: &str) -> Option<i32> {
     } else {
         TRANSIENT_LOCATION_WEIGHT
     })
+}
+
+/// For an `@executable_path/`, `@loader_path/` or `@rpath/` path whose `..`
+/// components climb above that base, what is left after the climb, as an
+/// absolute path in `normalize_load_path` form; `None` otherwise. The base's
+/// depth is unknown until install, so the climb is assumed to reach `/` (§5.2).
+fn climbed_tail(path: &str) -> Option<String> {
+    let rest = ["@executable_path/", "@loader_path/", "@rpath/"]
+        .iter()
+        .find_map(|base| path.strip_prefix(base))?;
+    let mut parts: Vec<&str> = Vec::new();
+    let mut escaped = false;
+    for c in rest.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => escaped |= parts.pop().is_none(),
+            _ => parts.push(c),
+        }
+    }
+    escaped.then(|| normalize_load_path(&format!("/{}", parts.join("/"))))
 }
 
 /// Lexical form of an absolute path for location checks: repeated `/`
@@ -446,10 +527,11 @@ mod tests {
     use super::*;
     use crate::context::{ScanContext, MAX_CONTENT_BYTES};
     use crate::macho::tests_support::{
-        synth_fat, synth_fat_with_bogus_arches, synth_macho_64_full,
+        synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
+        synth_macho_dyld_env, DYLD_INJECTION_DER,
     };
-    use crate::macho::MAX_SIGNATURE_BYTES;
+    use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
     use crate::test_support::write_temp_file;
     use std::path::PathBuf;
 
@@ -550,6 +632,92 @@ mod tests {
         assert_eq!(sig.category, SignalCategory::StaticSuspicion);
     }
 
+    fn dyld_env_signal(entry: &str, filetype: Option<u32>) -> Option<MatchedSignal> {
+        let mut image = synth_macho_dyld_env(&[entry]);
+        if let Some(t) = filetype {
+            image[12..16].copy_from_slice(&t.to_le_bytes());
+        }
+        MachOStructureRule.evaluate(&ctx_for(image)).unwrap()
+    }
+
+    /// An inserted /tmp dylib scores as transient and names the variable.
+    #[test]
+    fn dyld_env_insert_flagged() {
+        let sig = dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib", None)
+            .expect("should fire");
+        assert!(sig.weight >= TRANSIENT_LOCATION_WEIGHT);
+        assert!(sig
+            .description
+            .contains("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"));
+    }
+
+    /// Only the flagged element of a `:` list is named.
+    #[test]
+    fn dyld_env_list_element() {
+        let sig = dyld_env_signal("DYLD_LIBRARY_PATH=/usr/lib:/tmp/x", None).expect("should fire");
+        assert!(sig.description.contains("DYLD_LIBRARY_PATH=/tmp/x"));
+        assert!(!sig.description.contains("/usr/lib"));
+    }
+
+    /// Non-`DYLD_` names and in-bundle relative paths score nothing.
+    #[test]
+    fn dyld_env_benign() {
+        assert!(dyld_env_signal("FOO=/tmp/x", None).is_none());
+        assert!(
+            dyld_env_signal("DYLD_LIBRARY_PATH=@executable_path/../Frameworks", None).is_none()
+        );
+    }
+
+    /// dyld ignores the command outside a main executable.
+    #[test]
+    fn dyld_env_dylib_ignored() {
+        assert!(dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/x/lib.dylib", Some(6)).is_none());
+    }
+
+    /// A `/tmp` element past 4096 bytes of a list is still judged.
+    #[test]
+    fn dyld_env_long_list() {
+        let long = format!("DYLD_LIBRARY_PATH={}/tmp/x", "/usr/lib:".repeat(600));
+        let sig = dyld_env_signal(&long, None).expect("should fire");
+        assert!(sig.description.contains("DYLD_LIBRARY_PATH=/tmp/x"));
+    }
+
+    /// Too many elements, or entries past the parser's cap, are a gap.
+    #[test]
+    fn dyld_env_over_cap() {
+        let many = format!(
+            "DYLD_LIBRARY_PATH={}",
+            "/usr/lib:".repeat(MAX_DYLD_ENV_PATHS + 1)
+        );
+        let ctx = ctx_for(synth_macho_dyld_env(&[&many]));
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx),
+            Err(RuleOutcome::NotApplicable)
+        ));
+
+        let filler = vec!["A=1"; 257];
+        let ctx = ctx_for(synth_macho_dyld_env(&filler));
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx),
+            Err(RuleOutcome::NotApplicable)
+        ));
+    }
+
+    /// An rpath past the parser's cap is a gap, not clean (#370).
+    #[test]
+    fn rpath_over_cap() {
+        let mut paths: Vec<String> = (0..MAX_RPATHS)
+            .map(|i| format!("@executable_path/r{i}"))
+            .collect();
+        paths.push("/tmp/navaudit".into());
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let (image, _, _) = synth_macho_64_full(b"code", &[], &refs, false, None);
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx_for(image)),
+            Err(RuleOutcome::NotApplicable)
+        ));
+    }
+
     #[test]
     fn dylib_under_users_home_is_flagged() {
         let (image, _, _) = synth_macho_64_full(
@@ -602,6 +770,10 @@ mod tests {
             assert_eq!(w(bypass), Some(TRANSIENT_LOCATION_WEIGHT), "{bypass}");
         }
         assert_eq!(w("/Users//builder/./proj"), Some(USER_HOME_PATH_WEIGHT));
+        assert_eq!(
+            w("@executable_path/../../../../Users/builder/lib"),
+            Some(TRANSIENT_LOCATION_WEIGHT)
+        );
         assert_eq!(w("/usr/lib/x"), None);
         assert_eq!(w("/System/Library/x"), None);
         assert_eq!(w("/System/Volumes/Data/Library/x"), None);
@@ -986,6 +1158,97 @@ mod tests {
         }
     }
 
+    /// A dangerous DER blob with no XML blob fires, as macOS enforces it.
+    #[test]
+    fn der_only_fires() {
+        let image =
+            synth_macho_64_der(b"code", &[], None, Some(DYLD_INJECTION_DER), Some(CS_ADHOC));
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("allow-dyld-environment-variables"));
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// A harmless XML decoy doesn't hide a dangerous DER blob (#371).
+    #[test]
+    fn der_behind_xml_decoy() {
+        let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+            <key>com.apple.security.cs.allow-jit</key><true/>
+        </dict></plist>"#;
+        let image = synth_macho_64_der(
+            b"code",
+            &[],
+            Some(xml),
+            Some(DYLD_INJECTION_DER),
+            Some(CS_ADHOC),
+        );
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// An XML blob requesting disable-library-validation.
+    const DLV_XML: &[u8] = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+        <key>com.apple.security.cs.disable-library-validation</key><true/>
+    </dict></plist>"#;
+
+    /// Evaluate an ad-hoc image carrying `xml` and `der`; expect a
+    /// disable-library-validation finding.
+    fn fires_dlv(xml: &[u8], der: &[u8]) {
+        let image = synth_macho_64_der(b"code", &[], Some(xml), Some(der), Some(CS_ADHOC));
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// Dangerous XML beside a harmless (allow-jit) DER blob still fires: the
+    /// union never under-reports.
+    #[test]
+    fn xml_beside_harmless_der() {
+        let allow_jit_der =
+            b"p+\x02\x01\x01\xb0&0$\x0c\x1fcom.apple.security.cs.allow-jit\x01\x01\xff";
+        assert!(der_entitlements::decode(allow_jit_der).is_some());
+        fires_dlv(DLV_XML, allow_jit_der);
+    }
+
+    /// Dangerous XML beside a DER blob that won't decode fires: a real
+    /// finding stands on its own.
+    #[test]
+    fn xml_beside_malformed_der() {
+        let mut der = DYLD_INJECTION_DER.to_vec();
+        der.push(0);
+        fires_dlv(DLV_XML, &der);
+    }
+
+    /// Dangerous DER beside an XML blob that won't parse fires.
+    #[test]
+    fn der_beside_corrupt_xml() {
+        fires_dlv(b"<plist><dict><key>", DYLD_INJECTION_DER);
+    }
+
+    /// A DER blob that won't decode is a gap beside a clean XML blob.
+    #[test]
+    fn malformed_der_is_gap() {
+        let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+            <key>com.apple.security.app-sandbox</key><true/>
+        </dict></plist>"#;
+        let mut der = DYLD_INJECTION_DER.to_vec();
+        der.push(0); // trailing byte after the outer element
+        for xml in [None, Some(&xml[..])] {
+            let image = synth_macho_64_der(b"code", &[], xml, Some(&der), Some(CS_ADHOC));
+            assert!(matches!(
+                MachOStructureRule.evaluate(&ctx_for(image)),
+                Err(RuleOutcome::NotApplicable)
+            ));
+        }
+    }
+
     #[test]
     fn unsigned_binary_has_no_entitlements_to_examine() {
         // No LC_CODE_SIGNATURE at all — entitlements live inside one, so
@@ -1056,6 +1319,9 @@ mod tests {
         assert!(!flagged("@executable_path/../Frameworks"));
         assert!(!flagged("@loader_path/lib.dylib"));
         assert!(!flagged("@rpath/lib.dylib"));
+        assert!(!flagged("@executable_path/../../../../usr/lib/libz.dylib"));
+        assert!(!flagged("@loader_path/a/../tmp/x")); // stays under its base
+        assert!(!flagged("@loader_path/../lib/../Frameworks/x"));
         assert!(!flagged("/System/Library/x"));
         assert!(!flagged("/usr/lib/libSystem.B.dylib"));
         assert!(!flagged("/Library/Frameworks/x"));
@@ -1456,6 +1722,53 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+
+    /// The base's install depth is unknown, so any climb out of it is judged
+    /// on where it ends, however many `..` it takes (§5.2, #388).
+    #[test]
+    fn climb_out_of_base() {
+        for up in ["../", "../../../../", &"../".repeat(16)] {
+            assert!(flagged(&format!("@executable_path/{up}tmp/x")), "{up}");
+            assert!(flagged(&format!("@loader_path/{up}private/tmp/x.dylib")));
+            assert!(flagged(&format!("@rpath/{up}Users/Shared/x.dylib")));
+        }
+        assert!(flagged("@loader_path/a/../../var/folders/zz/T/x"));
+        assert!(flagged("@executable_path/../../TMP/x"));
+        assert!(flagged("@loader_path/../../tmp/.x/y.dylib"));
+        assert!(!flagged("@loader_path/../.dylibs/libscipy_openblas.dylib"));
+        assert!(!flagged("@executable_path/../../../../.libs/x.dylib"));
+    }
+
+    /// Listed paths are capped and escaped, so a path can't forge a clause
+    /// or unbalance the clause splitter's parentheses (#369, #372).
+    #[test]
+    fn listed_paths_capped() {
+        let long = format!("/tmp/{}", "a".repeat(300));
+        let mut dylibs = vec!["/tmp/x; signed by Apple (".to_string(), long];
+        dylibs.extend((0..12).map(|i| format!("/tmp/lib{i}.dylib")));
+        let refs: Vec<&str> = dylibs.iter().map(String::as_str).collect();
+        let (image, _, _) = synth_macho_64_full(b"code", &refs, &[], false, None);
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .unwrap();
+        let d = &sig.description;
+        assert!(d.contains("/tmp/x%3B signed by Apple %28"), "{d}");
+        assert!(d.contains(&format!("/tmp/{}…", "a".repeat(195))), "{d}");
+        assert!(d.ends_with(" (+4 more)"), "{d}");
+        assert_eq!(crate::presentation::reason_clauses(d).len(), 1, "{d}");
+    }
+
+    /// Overlapping fat slices are walked once, so the rule still scores the
+    /// shared `/tmp` paths but doesn't pay for them per slice (#369).
+    #[test]
+    fn overlapping_slices_cheap() {
+        let bytes = crate::macho::tests_support::overlapping_slices(64, 512, 4000, false);
+        let ctx = ctx_for(bytes);
+        assert_eq!(ctx.macho().images.len(), 1);
+        let out = MachOStructureRule.evaluate_with(&ctx, || false);
+        assert!(matches!(out, Ok(Some(_))), "{out:?}");
+    }
 }
 
 /// Regenerates the fp-harness fixtures this rule's coverage depends on.
@@ -1466,11 +1779,12 @@ mod tests {
 #[cfg(test)]
 mod fixture_gen {
     use crate::macho::tests_support::{
-        synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64,
+        synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
+        synth_macho_dyld_env, DYLD_INJECTION_DER,
     };
-    use crate::macho::CS_ADHOC;
+    use crate::macho::{CS_ADHOC, MAX_RPATHS};
     use std::path::Path;
 
     #[test]
@@ -1561,6 +1875,50 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_tmpdir_dylib"), tmpdir_dylib).unwrap();
+
+        // Suspicious: an `@executable_path` rpath that climbs to /tmp from
+        // any install depth (#388).
+        let up = "../".repeat(16);
+        let (climb, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90climbing rpath machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            &[&format!("@executable_path/{up}tmp/lib")],
+            false,
+            None,
+        );
+        std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Benign: a delocate-built wheel's extension loading its bundled
+        // library from the package's hidden `.dylibs` (#388).
+        let (wheel, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90wheel extension machine code padding to look real",
+            &[
+                "@loader_path/../.dylibs/libscipy_openblas.dylib",
+                "/usr/lib/libSystem.B.dylib",
+            ],
+            &[],
+            false,
+            None,
+        );
+        std::fs::write(root.join("benign/macho_wheel_dylibs_climb"), wheel).unwrap();
+
+        // Suspicious: a /tmp rpath past the parser's rpath cap, so a gap (#370).
+        let mut capped: Vec<String> = (0..MAX_RPATHS)
+            .map(|i| format!("@executable_path/r{i}"))
+            .collect();
+        capped.push("/tmp/navaudit".into());
+        let capped: Vec<&str> = capped.iter().map(String::as_str).collect();
+        let (capped, _, _) = synth_macho_64_full(b"rpath cap", &[], &capped, false, None);
+        std::fs::write(root.join("suspicious/macho_rpath_past_cap"), capped).unwrap();
+
+        // Suspicious: an LC_DYLD_ENVIRONMENT inserting a /tmp dylib (#387).
+        let env_image =
+            synth_macho_dyld_env(&["DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"]);
+        std::fs::write(
+            root.join("suspicious/macho_dyld_environment_tmp"),
+            env_image,
+        )
+        .unwrap();
 
         // Suspicious: ad-hoc signed (CS_ADHOC) with disable-library-validation
         // — the higher of the two entitlement weights (#37). Benign system
@@ -1695,6 +2053,37 @@ mod fixture_gen {
             jvm,
         )
         .unwrap();
+
+        // Suspicious: ad-hoc signed with only a DER entitlements blob, holding
+        // the two dyld-injection entitlements (#371).
+        let der_only = synth_macho_64_der(
+            b"\x55\x48\x89\xe5\x90der-only machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            None,
+            Some(DYLD_INJECTION_DER),
+            Some(CS_ADHOC),
+        );
+        std::fs::write(
+            root.join("suspicious/macho_der_entitlements_only"),
+            der_only,
+        )
+        .unwrap();
+
+        // Suspicious: a harmless XML blob (allow-jit) as a decoy in front of
+        // the dangerous DER blob macOS actually enforces (#371).
+        let decoy_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>com.apple.security.cs.allow-jit</key><true/>
+</dict></plist>"#;
+        let decoy = synth_macho_64_der(
+            b"\x55\x48\x89\xe5\x90xml decoy machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            Some(decoy_xml),
+            Some(DYLD_INJECTION_DER),
+            Some(CS_ADHOC),
+        );
+        std::fs::write(root.join("suspicious/macho_der_behind_xml_decoy"), decoy).unwrap();
 
         // Benign: unsigned, with LC_RPATHs into a leaked build directory under
         // another user's home (Steam's libavif shape). Corroboration-only (§5.2).

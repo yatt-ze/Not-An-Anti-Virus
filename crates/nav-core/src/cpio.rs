@@ -20,8 +20,9 @@ const NEWC_MAGIC: &[u8] = b"070701";
 const NEWC_CRC_MAGIC: &[u8] = b"070702";
 const NEWC_HEADER: usize = 110;
 
-/// The name marking the end of an archive.
-const TRAILER: &[u8] = b"TRAILER!!!";
+/// The raw name, NUL and all, marking the end of an archive. libarchive ends
+/// only on namesize 11, so a NUL-less `TRAILER!!!` is an ordinary member (§6.2).
+const TRAILER: &[u8] = b"TRAILER!!!\0";
 
 /// Ceilings on what a single archive may yield. Far below §6.2's extraction
 /// limits: a real `Scripts` archive is under ten small files.
@@ -143,12 +144,11 @@ pub fn parse<'a>(data: &'a [u8], limits: &CpioLimits) -> Option<CpioArchive<'a>>
         let Some(name_bytes) = data.get(hdr.name_start..hdr.name_end) else {
             break Some(CpioHalt::Truncated);
         };
-        // The recorded namesize includes a trailing NUL.
-        let name_bytes = name_bytes.strip_suffix(b"\0").unwrap_or(name_bytes);
-
         if name_bytes == TRAILER {
             break None; // clean end of archive
         }
+        // The recorded namesize includes a trailing NUL.
+        let name_bytes = name_bytes.strip_suffix(b"\0").unwrap_or(name_bytes);
         if entries.len() >= limits.max_entries {
             break Some(CpioHalt::EntryLimit);
         }
@@ -683,11 +683,11 @@ fn header(
     let Some(name_bytes) = avail.get(hdr.name_start..hdr.name_end) else {
         return at_end.then_some(Err(Some(CpioHalt::Truncated)));
     };
-    // The recorded namesize includes a trailing NUL.
-    let name_bytes = name_bytes.strip_suffix(b"\0").unwrap_or(name_bytes);
     if name_bytes == TRAILER {
         return Some(Err(None));
     }
+    // The recorded namesize includes a trailing NUL.
+    let name_bytes = name_bytes.strip_suffix(b"\0").unwrap_or(name_bytes);
     if *entries >= limits.max_entries {
         return Some(Err(Some(CpioHalt::EntryLimit)));
     }
@@ -1229,5 +1229,33 @@ mod tests {
         assert_eq!(parse_radix(b"00075\0", 8), None);
         assert_eq!(parse_radix(b"000778", 8), None); // 8 is not an octal digit
         assert_eq!(parse_radix(b"FFFFFFFF", 16), Some(0xFFFF_FFFF));
+    }
+
+    /// A `TRAILER!!!` without its NUL is a member, as in libarchive; the walk
+    /// reads on to the members after it.
+    #[test]
+    fn nul_less_trailer() {
+        let mut fake = format!(
+            "070707000000000000100644000000000000000001000000{:011o}{:06o}{:011o}",
+            0, 10, 0
+        )
+        .into_bytes();
+        fake.extend_from_slice(b"TRAILER!!!");
+        let data = [
+            odc("readme", b"echo hi\n"),
+            fake,
+            odc("postinstall", b"echo marker\n"),
+            odc("TRAILER!!!", b""),
+        ]
+        .concat();
+        let names = ["readme", "TRAILER!!!", "postinstall"];
+        let a = parse(&data, &CpioLimits::default()).expect("cpio");
+        assert!(a.is_complete());
+        let got: Vec<_> = a.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(got, names);
+        let (members, end) = stream(&data, 7, UNCAPPED);
+        let got: Vec<_> = members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(got, names);
+        assert!(matches!(end, StreamEnd::Archive { halted: None, .. }));
     }
 }

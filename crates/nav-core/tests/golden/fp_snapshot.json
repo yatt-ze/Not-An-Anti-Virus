@@ -296,6 +296,14 @@
     "rule_ids": [],
     "completeness": "complete"
   },
+  "benign/macho_wheel_dylibs_climb": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "benign/nested_archive_ordinary.zip": {
     "score": 0,
     "recommendation": "no-action",
@@ -541,6 +549,22 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_in_padded_zip_zero_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_prefixed_zip_zero_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_in_stored_zip.zip": {
     "score": 20,
     "recommendation": "notify",
@@ -559,6 +583,102 @@
   },
   "suspicious/dropper_in_zip_behind_pk_junk.zip": {
     "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_dangling_locator.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_forward_scan.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_negative_shift.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_oversized_directory.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_past_count_cut_record.zip": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "uninspected-container"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/dropper_in_zip_past_entry_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_trailing_bytes.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_trailing_decoy_end.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_unshifted_header.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_unsigned_zip64.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_zip64_decoy.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_zip64_no_size.zip": {
+    "score": 20,
     "recommendation": "notify",
     "rule_ids": [
       "zip-member-suspicious"
@@ -644,6 +764,40 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_char_ref_offset.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_comment_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_depth_limit.pkg": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/installer_curl_pipe_preinstall_entry_limit.pkg": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious"
+    ],
+    "completeness": "partial"
+  },
   "suspicious/installer_curl_pipe_preinstall_gzip_cut_midstream.pkg": {
     "score": 25,
     "recommendation": "notify",
@@ -671,7 +825,60 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_nested_data_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_nested_toc_decoy.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/installer_curl_pipe_preinstall_octal_offset.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_open_at_halt.pkg": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/installer_curl_pipe_preinstall_repeated_enctype.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_self_closing_file.pkg": {
+    "score": 25,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_unlisted_files.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -688,6 +895,15 @@
       "unsigned-installer-package"
     ],
     "completeness": "complete"
+  },
+  "suspicious/installer_distribution_js_doctype_decoy.pkg": {
+    "score": 26,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious",
+      "unsigned-installer-package"
+    ],
+    "completeness": "partial"
   },
   "suspicious/installer_distribution_js_dropper.pkg": {
     "score": 26,
@@ -814,6 +1030,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/launch_agent_in_zip.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/launchd_differing_repeated_program.plist": {
     "score": 16,
     "recommendation": "notify",
@@ -858,6 +1082,24 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/macho_der_behind_xml_decoy": {
+    "score": 34,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho_der_entitlements_only": {
+    "score": 34,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_duplicate_code_signature": {
     "score": 4,
     "recommendation": "no-action",
@@ -865,6 +1107,15 @@
       "unsigned-binary"
     ],
     "completeness": "partial"
+  },
+  "suspicious/macho_dyld_environment_tmp": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
   },
   "suspicious/macho_fat_adhoc_native_self_signed_slice": {
     "score": 5,
@@ -908,6 +1159,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/macho_rpath_climbs_to_tmp": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_rpath_install_command": {
     "score": 23,
     "recommendation": "notify",
@@ -917,6 +1177,14 @@
       "unsigned-binary"
     ],
     "completeness": "complete"
+  },
+  "suspicious/macho_rpath_past_cap": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unsigned-binary"
+    ],
+    "completeness": "partial"
   },
   "suspicious/macho_self_signed_corrupt_cms": {
     "score": 5,
@@ -1034,5 +1302,13 @@
       "suspicious-strings"
     ],
     "completeness": "complete"
+  },
+  "suspicious/unparsed_plist_in_zip.zip": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "uninspected-container"
+    ],
+    "completeness": "partial"
   }
 }
