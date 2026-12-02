@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.70 (2026-12-03):** §13: releases follow a weekly Friday cadence instead of "whenever a meaningful batch has landed". Urgent fixes (false-positive regressions, crashes or hangs, security fixes, broken install/update/uninstall) ship out of band, work soaks at least a day in `staging` first, and the week's full `staging`→`main` diff gets a final code review before merging (the 0.25.0 release review caught #388). Releases had swung between three in a day, some fixing the one before, and a 15-PR hold; each release prompts users to update. Decided with the user.
+
+---
+
 **Changelog from v1.69 (2026-12-03):** §5.2: file-controlled text in every rule's description is percent-encoded the way `macho-loader-anomaly`'s load paths are (v1.61): zip member names in `zip-member-suspicious`, `zip-member-unsigned` and the not-fully-inspected gap list, `.pkg` script names in `installer-script-suspicious`, a launchd job's `Label`, program path and repeated key, and Mach-O segment and section names in `high-entropy-content`. A name such as `a; b (c` added a fake reason clause or merged every later clause into one, which could hide a real reason from the per-file rows (#408). Text that a rule matches against is unchanged; only the description is escaped.
 
 ---
