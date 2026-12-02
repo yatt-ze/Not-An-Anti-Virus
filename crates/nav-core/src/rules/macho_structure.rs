@@ -432,7 +432,7 @@ fn entitlements_finding(
 /// path into a transient/user-writable location, or one with a hidden
 /// directory component. An `@executable_path`/`@loader_path`/`@rpath` path
 /// is judged only if it climbs above its base, on where the climb ends
-/// (`climbed_tail`); bare relative paths and Apple system locations are
+/// (`climbed_tail`), without the hidden-component check; bare relative paths and Apple system locations are
 /// never flagged. The path is judged after `normalize_load_path`; only a
 /// plain-ASCII, non-`Shared` `/Users/<name>/…` path with no hidden component
 /// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`,
@@ -440,17 +440,20 @@ fn entitlements_finding(
 /// `..` check stays because dyld resolves `..` after symlinks, which lexical
 /// normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
-    let n = if path.starts_with('/') {
-        normalize_load_path(path)
-    } else {
+    let climbed = !path.starts_with('/');
+    let n = if climbed {
         climbed_tail(path)?
+    } else {
+        normalize_load_path(path)
     };
 
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
     if SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return None;
     }
-    let hidden = n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
+    // Where a climb lands is unknown, so a hidden name there adds nothing
+    // (delocate's `@loader_path/../.dylibs/` stays inside the package).
+    let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
     let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
         n.as_bytes()
             .get(..p.len())
@@ -1730,8 +1733,10 @@ mod tests {
             assert!(flagged(&format!("@rpath/{up}Users/Shared/x.dylib")));
         }
         assert!(flagged("@loader_path/a/../../var/folders/zz/T/x"));
-        assert!(flagged("@executable_path/../.hidden/x.dylib"));
         assert!(flagged("@executable_path/../../TMP/x"));
+        assert!(flagged("@loader_path/../../tmp/.x/y.dylib"));
+        assert!(!flagged("@loader_path/../.dylibs/libscipy_openblas.dylib"));
+        assert!(!flagged("@executable_path/../../../../.libs/x.dylib"));
     }
 
     /// Listed paths are capped and escaped, so a path can't forge a clause
@@ -1882,6 +1887,20 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Benign: a delocate-built wheel's extension loading its bundled
+        // library from the package's hidden `.dylibs` (#388).
+        let (wheel, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90wheel extension machine code padding to look real",
+            &[
+                "@loader_path/../.dylibs/libscipy_openblas.dylib",
+                "/usr/lib/libSystem.B.dylib",
+            ],
+            &[],
+            false,
+            None,
+        );
+        std::fs::write(root.join("benign/macho_wheel_dylibs_climb"), wheel).unwrap();
 
         // Suspicious: a /tmp rpath past the parser's rpath cap, so a gap (#370).
         let mut capped: Vec<String> = (0..MAX_RPATHS)
