@@ -21,6 +21,7 @@ fuzz_target!(|data: &[u8]| {
     };
     assert!(matches!(root, PlistValue::Dict(_)));
 
+    // Depth counts containers only, as the decoder does: the root dict is 1.
     let mut stack: Vec<(&PlistValue, usize)> = vec![(&root, 1)];
     let mut nodes = 0usize;
     while let Some((value, depth)) = stack.pop() {
@@ -35,13 +36,21 @@ fuzz_target!(|data: &[u8]| {
         );
         match value {
             PlistValue::Array(items) => {
-                stack.extend(items.iter().map(|i| (i, depth + 1)));
+                stack.extend(items.iter().map(|i| (i, child_depth(i, depth))));
             }
             PlistValue::Dict(entries) => {
-                stack.extend(entries.iter().map(|(_, v)| (v, depth + 1)));
+                stack.extend(entries.iter().map(|(_, v)| (v, child_depth(v, depth))));
             }
             PlistValue::Bool(_) | PlistValue::Integer(_) | PlistValue::String(_) => {}
             other => panic!("unexpected value type {other:?}"),
         }
     }
 });
+
+/// `depth + 1` for a nested container, `depth` for a scalar.
+fn child_depth(value: &PlistValue, depth: usize) -> usize {
+    match value {
+        PlistValue::Array(_) | PlistValue::Dict(_) => depth + 1,
+        _ => depth,
+    }
+}

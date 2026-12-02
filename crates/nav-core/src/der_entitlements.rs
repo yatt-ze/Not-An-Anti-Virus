@@ -238,6 +238,16 @@ mod tests {
         }
     }
 
+    /// The fuzz seeds in `testdata/der_entitlements/` decode.
+    #[test]
+    fn fuzz_seeds_decode() {
+        assert!(decode(include_bytes!("../testdata/der_entitlements/mixed.der")).is_some());
+        assert!(decode(include_bytes!(
+            "../testdata/der_entitlements/dyld_injection.der"
+        ))
+        .is_some());
+    }
+
     /// An empty dict and duplicate keys are kept as given, in order.
     #[test]
     fn keeps_duplicates() {
