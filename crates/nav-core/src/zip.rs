@@ -243,8 +243,9 @@ pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
 
 /// Whether `test` holds for a reading of the end record `record`, which is
 /// at `end_at`: its own values, then the Zip64 record its locator names
-/// (unzip's) and the one just before the locator (Python 3.9's). Readings
-/// are tried in that order; `None` if a read in range fails first.
+/// (unzip's, or libarchive's without a signature) and the one just before
+/// the locator (Python 3.9's). Readings are tried in that order; `None` if
+/// a read in range fails first.
 fn any_reading<S: ByteSource + ?Sized>(
     src: &S,
     record: &[u8],
@@ -262,11 +263,15 @@ fn any_reading<S: ByteSource + ?Sized>(
         return Some(false);
     }
     let before = locator_at.checked_sub(END64_LEN as u64);
-    for at in [le_u64(&locator, 8), before].into_iter().flatten() {
+    for (at, unsigned_ok) in [(le_u64(&locator, 8), true), (before, false)] {
+        let Some(at) = at else { continue };
         let Some(record) = read_within(src, at, END64_LEN)? else {
             continue;
         };
-        if record.starts_with(END64_SIG) && test(&zip64_end(&record, at)?)? {
+        let room = src.source_len() - at;
+        let taken = record.starts_with(END64_SIG)
+            || (unsigned_ok && libarchive_zip64(&locator, &record, room));
+        if taken && test(&zip64_end(&record, at)?)? {
             return Some(true);
         }
     }
@@ -444,31 +449,56 @@ impl End {
     }
 }
 
-/// The readings of the end record at `pos` in `data`: each Zip64 record a
-/// locator before it leads to (where it says, and just before it), else the
-/// record's own values, as when the locator names none. At most two; empty
-/// if the end record is cut short.
+/// Whether libarchive takes `record`, the 56 bytes at the offset `locator`
+/// names, as a Zip64 end record: it checks the locator's disk fields and
+/// the record's size, disk and count fields, never its signature. `room` is
+/// how many bytes the file has from the record on.
+fn libarchive_zip64(locator: &[u8], record: &[u8], room: u64) -> bool {
+    let size = le_u64(record, 4).and_then(|n| n.checked_add(12));
+    le_u32(locator, 4) == Some(0)
+        && le_u32(locator, 16) == Some(1)
+        && size.is_some_and(|n| (END64_LEN as u64..=16384).contains(&n) && n <= room)
+        && le_u32(record, 16) == Some(0)
+        && le_u32(record, 20) == Some(0)
+        && le_u64(record, 24) == le_u64(record, 32)
+}
+
+/// The readings of the end record at `pos` in `data`: the Zip64 record a
+/// locator before it names (with its signature, or as libarchive takes it
+/// without one), the one just before the locator, and the record's own
+/// values unless the named record is signed. At most three; empty if the
+/// end record is cut short.
 fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
     let Some(end) = data.get(pos..).and_then(|r| classic_end(r, pos as u64)) else {
         return Vec::new();
     };
     let mut readings = Vec::new();
+    let mut signed = false;
     let locator = pos
         .checked_sub(LOCATOR_LEN)
-        .filter(|&at| sig_at(data, at, LOCATOR_SIG));
+        .and_then(|at| data.get(at..pos))
+        .filter(|l| l.starts_with(LOCATOR_SIG));
     if let Some(locator) = locator {
-        let named = le_u64(data, locator + 8).and_then(|at| usize::try_from(at).ok());
-        let before = locator.checked_sub(END64_LEN);
-        for at in [named, before].into_iter().flatten() {
-            let zip64 = data.get(at..).filter(|r| r.starts_with(END64_SIG));
-            if let Some(end) = zip64.and_then(|r| zip64_end(r, at as u64)) {
-                if !readings.iter().any(|r: &End| r.ends_at == end.ends_at) {
-                    readings.push(end);
-                }
+        let named = le_u64(locator, 8).and_then(|at| usize::try_from(at).ok());
+        let before = (pos - LOCATOR_LEN).checked_sub(END64_LEN);
+        for (at, unsigned_ok) in [(named, true), (before, false)] {
+            let Some(at) = at else { continue };
+            let Some(record) = data.get(at..).filter(|r| r.len() >= END64_LEN) else {
+                continue;
+            };
+            let has_sig = record.starts_with(END64_SIG);
+            let taken =
+                has_sig || (unsigned_ok && libarchive_zip64(locator, record, record.len() as u64));
+            let Some(zip64) = zip64_end(record, at as u64).filter(|_| taken) else {
+                continue;
+            };
+            signed |= has_sig && unsigned_ok;
+            if !readings.iter().any(|r: &End| r.ends_at == zip64.ends_at) {
+                readings.push(zip64);
             }
         }
     }
-    if readings.is_empty() {
+    if !signed {
         readings.push(end);
     }
     readings
@@ -2843,6 +2873,7 @@ mod tests {
         cases.extend(trailing_cases());
         cases.push(("decoy end record after the real one", trailing_decoy_end()));
         cases.extend(forward_search_cases());
+        cases.push(("unsigned zip64 record libarchive takes", unsigned_zip64()));
         cases
     }
 
@@ -3589,6 +3620,66 @@ mod tests {
         assert!(is_zip(&zip));
         let (seen, r) = read_all(&zip);
         assert!(has_bytes(&seen, DECOYED), "{r:?}");
+    }
+
+    /// `a.txt` and its directory, then `run.sh` ([`DECOYED`]) and its own
+    /// directory, then 56 bytes with no Zip64 signature that pass
+    /// libarchive's checks and state `run.sh`'s directory, a locator naming
+    /// them, and an end record for `a.txt`'s directory that fails
+    /// libarchive's checks (2 entries on its disk, 1 in total).
+    fn unsigned_zip64() -> Vec<u8> {
+        let first = plain(&[Spec::stored("a.txt", b"a")]);
+        let end = first.len() - END_LEN;
+        let cd1 = le_u32(&first, end + 16).unwrap() as usize;
+        let mut zip = first[..end].to_vec();
+        let second = plain(&[Spec::deflated("run.sh", DECOYED)]);
+        let second_end = second.len() - END_LEN;
+        let base = zip.len();
+        let cd2 = base + le_u32(&second, second_end + 16).unwrap() as usize;
+        zip.extend(&second[..second_end]);
+        zip[cd2 + 42..cd2 + 46].copy_from_slice(&(base as u32).to_le_bytes());
+        let fake = zip.len() as u64;
+        let mut record = zip64_record(1, 0, cd2 as u64);
+        record[..4].copy_from_slice(END_SIG);
+        zip.extend(record);
+        zip.extend(locator(fake));
+        let size = (zip.len() - cd1) as u32;
+        zip.extend(END_SIG);
+        zip.extend([0, 0, 0, 0, 2, 0, 1, 0]);
+        zip.extend(size.to_le_bytes());
+        zip.extend((cd1 as u32).to_le_bytes());
+        zip.extend([0, 0]);
+        zip
+    }
+
+    /// A locator naming unsigned bytes that libarchive takes as a Zip64
+    /// record still has the directory they state read, as bsdtar does.
+    #[test]
+    fn unsigned_zip64_read() {
+        let zip = unsigned_zip64();
+        assert!(is_zip(&zip));
+        let (seen, r) = read_all(&zip);
+        assert!(has_bytes(&seen, DECOYED), "{r:?}");
+        assert!(has_bytes(&seen, b"a"), "{r:?}");
+    }
+
+    /// libarchive's checks on unsigned Zip64 bytes: the locator's disks, the
+    /// record's size, disks and counts.
+    #[test]
+    fn libarchive_zip64_checks() {
+        let record = zip64_record(1, 0, 0);
+        let locator = locator(0);
+        assert!(libarchive_zip64(&locator, &record, 56));
+        assert!(!libarchive_zip64(&locator, &record, 55));
+        let mut bad = record.clone();
+        bad[20] = 1;
+        assert!(!libarchive_zip64(&locator, &bad, 56));
+        let mut bad = record.clone();
+        bad[24] = 2;
+        assert!(!libarchive_zip64(&locator, &bad, 56));
+        let mut bad = locator.clone();
+        bad[16] = 2;
+        assert!(!libarchive_zip64(&bad, &record, 56));
     }
 
     /// `data` with its `fail`th read failing, as an I/O error or a refused
