@@ -585,10 +585,9 @@
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
-      "uninspected-container",
       "zip-member-suspicious"
     ],
-    "completeness": "partial"
+    "completeness": "complete"
   },
   "suspicious/dropper_in_zip_negative_shift.zip": {
     "score": 20,
@@ -608,6 +607,22 @@
     "completeness": "partial"
   },
   "suspicious/dropper_in_zip_past_entry_count.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_trailing_bytes.zip": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_trailing_decoy_end.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [

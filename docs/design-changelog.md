@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.63 (2026-12-02):** §6.2, §11.8: ZIP detection and the reader consider every end record unzip, bsdtar and Python use. Detection wanted an end record whose comment ends at the end of the file, so a prefixed zip followed by one trailing newline, or whose comment length did not match its comment, was "not a zip" while all three tools extract it; the last end record is now also accepted when, by any reading, a directory where a reader looks names a local header where the shift puts it, so a stray signature near the end of a non-zip still needs a real directory and member behind it. The reader took only the end record whose comment reaches the end; it now also reads the directory of the last end record (which the tools take), and of both Zip64 records a locator leads to, each distinct start once, so a decoy end record in the real one's comment no longer hides a member listed only by its directory. A locator naming no Zip64 record now leaves the classic values for the reader too, as Python 3.9 and bsdtar read them, instead of a no-directory gap (#368).
+
+---
+
 **Changelog from v1.62 (2026-12-02):** §6.2, §11.8: a `Distribution` with a `<!DOCTYPE>` or other `<!` declaration outside comments, CDATA and `<script>` bodies is unreadable (`NotApplicable`, so the package is `Partial`) and goes through the raw-text fallback, as a xar TOC already does. NAV's XML scanner skips a declaration to its first `>`, while libxml2 reads a quoted literal or internal subset whole, so `<!DOCTYPE x SYSTEM 'x><decoy/><!--'>` showed NAV a decoy and hid the real `<script>` in what NAV took for a comment: a `curl | bash` Distribution scanned Complete, no action. Modelling DTD syntax was rejected: productbuild and PackageMaker emit no DOCTYPE in Distribution, so the cost is a `Partial` on a hand-written file, never a verdict. (#366)
 
 ---
