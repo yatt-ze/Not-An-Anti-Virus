@@ -296,6 +296,14 @@
     "rule_ids": [],
     "completeness": "complete"
   },
+  "benign/macho_wheel_dylibs_climb": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "benign/nested_archive_ordinary.zip": {
     "score": 0,
     "recommendation": "no-action",

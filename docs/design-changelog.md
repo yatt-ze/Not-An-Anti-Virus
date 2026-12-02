@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.68 (2026-12-02):** §5.2: a hidden component after an `@executable_path/`, `@loader_path/` or `@rpath/` climb no longer weighs 15 in `macho-loader-anomaly`; the transient-prefix and `/Users/` checks still apply, and absolute paths keep the hidden check. delocate-built Python wheels load bundled libraries from `@loader_path/../.dylibs/`, which the v1.51 climb rule read as `/.dylibs/…`: measured in a VM, 19 extensions of the scipy 1.18.1 arm64 wheel scored 18, Suspicious, where 0.24.0 scored them clean. A short climb stays inside the package. Where a climb lands is unknown, so an attacker who can write there can use a non-hidden name just as well, and the hidden check added no coverage. Decided with the user in the 0.25.0 release review (#388).
+
+---
+
 **Changelog from v1.67 (2026-12-02):** §5.2, §11.8: `macho-loader-anomaly` reads the DER entitlements blob (SuperBlob slot 7) as well as the XML one and scores their union. Measured on macOS 27: the kernel enforces the DER blob when present and uses the XML only without it, so a binary with a harmless XML blob and a DER blob granting `allow-dyld-environment-variables` and `disable-library-validation` had dyld honour `DYLD_INSERT_LIBRARIES` while NAV scanned it Complete, no action. The union matches macOS for that case and stays conservative for the reverse one; benign binaries carry identical blobs. The DER decoder is strict and bounded (definite minimal lengths, known tags only, depth 16, 4096 elements), and a present blob that fails to parse is a gap unless the other blob fires. No new rule, id or weight (#371).
 
 ---
