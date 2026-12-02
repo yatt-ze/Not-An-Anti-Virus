@@ -13,7 +13,7 @@
 use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 
-use super::{Rule, RuleOutcome};
+use super::{shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
@@ -98,7 +98,10 @@ impl Rule for LaunchdPersistenceRule {
         if let Some(exe) = job.program_in_unusual_location() {
             findings.push((
                 12,
-                format!("executes a program from an unusual location: {exe}"),
+                format!(
+                    "executes a program from an unusual location: {}",
+                    shown_text(exe)
+                ),
             ));
         }
         if job.runs_inline_script() {
@@ -115,7 +118,7 @@ impl Rule for LaunchdPersistenceRule {
             ));
         }
         if let Some(key) = differing_repeat(&parsed) {
-            let key: String = key.chars().take(MAX_KEY_CHARS).collect();
+            let key = shown_text(&key.chars().take(MAX_KEY_CHARS).collect::<String>());
             findings.push((
                 DIFFERING_REPEAT_WEIGHT,
                 format!("key '{key}' repeated with differing values (tools may disagree on which applies)"),
@@ -138,7 +141,7 @@ impl Rule for LaunchdPersistenceRule {
         findings.sort_by_key(|(w, _)| std::cmp::Reverse(*w));
         let description = format!(
             "launchd job '{}': {}",
-            job.label.unwrap_or("(no Label)"),
+            job.label.map_or("(no Label)".to_string(), shown_text),
             findings
                 .iter()
                 .map(|(_, d)| d.as_str())
@@ -658,6 +661,23 @@ mod tests {
         </dict></plist>"#;
         let sig = eval(path, nested).unwrap().expect("should fire");
         assert!(sig.description.contains("DYLD_INSERT_LIBRARIES"));
+    }
+
+    /// Label, program and key text can't forge a reason clause (#408).
+    #[test]
+    fn job_text_escaped() {
+        let path = "/Users/x/Library/LaunchAgents/x.plist";
+        let body = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>x; RunAtLoad (y</string>
+            <key>Program</key><string>/tmp/a; b)/x</string>
+            <key>K; z</key><string>1</string>
+            <key>K; z</key><string>2</string>
+        </dict></plist>"#;
+        let d = eval(path, body).unwrap().expect("should fire").description;
+        assert!(d.starts_with("launchd job 'x%3B RunAtLoad %28y': "), "{d}");
+        assert!(d.contains("location: /tmp/a%3B b%29/x"), "{d}");
+        assert!(d.contains("key 'K%3B z' repeated"), "{d}");
+        assert_eq!(crate::presentation::reason_clauses(&d).len(), 2, "{d}");
     }
 
     #[test]

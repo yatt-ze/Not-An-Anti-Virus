@@ -5,7 +5,7 @@
 
 use super::codesign::member_signature;
 use super::container::{is_zip, unread_container_reasons};
-use super::{embedded_content_ruleset, Rule, RuleOutcome};
+use super::{embedded_content_ruleset, shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, ScanCompleteness, SignalCategory};
 use crate::scan::scan_context;
@@ -160,14 +160,15 @@ fn inspect_with_rules(
                     scan_context(&member, rules),
                 )
             });
-            let mut gap = |reason: &str| member_gaps.push(format!("{name}: {reason}"));
+            let shown = shown_text(name);
+            let mut gap = |reason: &str| member_gaps.push(format!("{shown}: {reason}"));
             for reason in reasons {
                 gap(reason);
             }
             if let Some(signature) = &signature {
                 if let Some((weight, description)) = &signature.finding {
                     unsigned_weight = unsigned_weight.max(*weight);
-                    unsigned.push(format!("{name}: {description}"));
+                    unsigned.push(format!("{shown}: {description}"));
                 }
                 if signature.unverified {
                     gap("signature not verified — extract and scan");
@@ -177,7 +178,7 @@ fn inspect_with_rules(
                 let key = (signal.id.clone(), finding_text(&signal.description));
                 let best = strongest.entry(key).or_insert(signal.weight);
                 *best = (*best).max(signal.weight);
-                findings.push(format!("{name}: {}", signal.description));
+                findings.push(format!("{shown}: {}", signal.description));
             }
             if !m.cut && result.completeness != ScanCompleteness::Complete {
                 gap("member not fully scanned");
@@ -188,7 +189,7 @@ fn inspect_with_rules(
     for g in &read.gaps {
         gaps.push(match g.member.as_str() {
             "" => g.kind.to_string(),
-            member => format!("{member}: {}", g.kind),
+            member => format!("{}: {}", shown_text(member), g.kind),
         });
     }
     gaps.more += read.more_gaps;
@@ -365,6 +366,22 @@ mod tests {
         );
         let zip = plain(&[Spec::stored("notes.xml", UTF7_PLIST)]);
         assert!(container_signal(&ctx(zip)).is_none());
+    }
+
+    /// A member name can't forge a reason clause or a gap (#408).
+    #[test]
+    fn member_name_escaped() {
+        let zip = plain(&[Spec::stored("a; forged (x.sh", DROPPER)]);
+        let d = member_signal(&ctx(zip)).expect("scores").description;
+        assert!(d.starts_with("a%3B forged %28x.sh: "), "{d}");
+
+        let zip = plain(&[Spec::stored("b) c; d.plist", UTF7_PLIST)]);
+        let d = container_signal(&ctx(zip)).expect("a gap").description;
+        assert!(
+            d.contains("(b%29 c%3B d.plist: member not fully scanned)"),
+            "{d}"
+        );
+        assert_eq!(crate::presentation::reason_clauses(&d).len(), 1, "{d}");
     }
 
     fn member_signal(ctx: &ScanContext) -> Option<MatchedSignal> {
