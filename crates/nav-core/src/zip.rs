@@ -1006,7 +1006,7 @@ impl Reader<'_> {
     }
 
     /// Queues every central-directory entry, from each distinct start of
-    /// each reading of each end record in `ends` (§6.2, #368). Records past
+    /// each reading of each end record in `ends` (§6.2). Records past
     /// the entry count are read while they parse and end before the end
     /// record; a record signature past the count that is not read makes the
     /// directory short.
@@ -3203,7 +3203,7 @@ mod tests {
     }
 
     /// A prefixed zip with bytes after its end record is detected and read
-    /// in full (#368).
+    /// in full.
     #[test]
     fn trailing_bytes_detected() {
         for (case, zip) in trailing_cases() {
@@ -3261,7 +3261,7 @@ mod tests {
     }
 
     /// The last end record's directory is read as well as the one whose
-    /// comment reaches the end (#368).
+    /// comment reaches the end.
     #[test]
     fn trailing_decoy_read() {
         let (seen, r) = read_all(&trailing_decoy_end());
@@ -3544,7 +3544,7 @@ mod tests {
         zip
     }
 
-    /// libarchive's forward search for the directory (#368).
+    /// libarchive's forward search for the directory.
     fn forward_search_cases() -> Vec<(&'static str, Vec<u8>)> {
         vec![
             (
