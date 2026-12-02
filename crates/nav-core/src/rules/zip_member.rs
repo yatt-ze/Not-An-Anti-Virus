@@ -518,7 +518,7 @@ mod tests {
     /// A plist name is scanned as one even when an earlier name of the same
     /// script class is not (§5.2).
     #[test]
-    fn each_name_of_a_member_gets_its_plist_test() {
+    fn plist_name_gap() {
         let broken = b"<plist><dict><key>Label</key></plist>";
         let ctx = aliased(Spec::stored("a", broken), &["notes.txt", "com.x.plist"]);
         let read = inspect(&ctx, &ZipLimits::default()).unwrap();
