@@ -456,13 +456,15 @@ fn add_rule_gap(result: &mut ScanResult, rule: &str) {
 
 /// An unread Info.plist leaves the main executable a guess, so the signer
 /// rule couldn't judge it (§11.8). The gap goes on the Info.plist's result,
-/// else the guessed main's; a budget-skipped plist already reads as such.
+/// else the guessed main's, else the first member's (a symlinked plist is
+/// never scanned).
 fn flag_guessed_main(results: &mut [ScanResult], root: &Path, main: Option<&Path>) {
     let plist = root.join("Contents/Info.plist");
     let hit = results
         .iter()
         .position(|r| r.path == plist)
-        .or_else(|| main.and_then(|m| results.iter().position(|r| r.path == m)));
+        .or_else(|| main.and_then(|m| results.iter().position(|r| r.path == m)))
+        .or((!results.is_empty()).then_some(0));
     if let Some(i) = hit {
         add_rule_gap(&mut results[i], bundle_signals::MISMATCH_ID);
     }
@@ -683,6 +685,31 @@ mod tests {
         let deep = scan_target(dir.path(), true).unwrap();
         assert_eq!(deep.results.len(), 3);
         assert!(deep.results.iter().any(|r| r.path.ends_with("sub/c.txt")));
+    }
+
+    /// A symlinked Info.plist is never scanned and two binaries leave no
+    /// guessed main, so the signer gap lands on the first member.
+    #[test]
+    fn symlinked_plist_gap() {
+        let dir = TempDir::new("bundle-linkplist");
+        let app = dir.path().join("Evil.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/a"), b"#!/bin/sh\n").unwrap();
+        fs::write(app.join("Contents/MacOS/b"), b"#!/bin/sh\n").unwrap();
+        fs::write(dir.path().join("real.plist"), b"<plist><dict/></plist>").unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("real.plist"),
+            app.join("Contents/Info.plist"),
+        )
+        .unwrap();
+
+        let scan = scan_target(&app, false).unwrap();
+        assert_eq!(scan.primary, None);
+        assert!(scan.results[0]
+            .coverage_gaps
+            .contains(&CoverageGap::RuleNotApplicable {
+                rule: "bundle-signer-mismatch".into()
+            }));
     }
 
     /// A >1 MiB Info.plist naming `real` is unread, so the guessed `Decoy`
