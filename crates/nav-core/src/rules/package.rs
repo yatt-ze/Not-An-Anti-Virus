@@ -764,9 +764,9 @@ impl ZipAllowance {
 /// bodies as an XML parser would deliver them (see [`script_body_texts`]) and
 /// every attribute value (entity-decoded), joined with `\n`. Over-inclusive on
 /// purpose: any attribute can carry an expression. Empty if there is none.
-/// `NotApplicable` on malformed XML, an unterminated `<script>`, or any
-/// document we could not read the way Installer's parser would (see
-/// [`check_faithfully_readable`], §11.8).
+/// `NotApplicable` on malformed XML, an unterminated `<script>`, any `<!`
+/// declaration, or any document we could not read the way Installer's
+/// parser would (see [`check_faithfully_readable`], §11.8).
 #[cfg(test)]
 fn distribution_js(raw: &[u8]) -> Result<Vec<u8>, RuleOutcome> {
     let decoded = utf16_to_utf8(raw);
@@ -828,7 +828,9 @@ fn distribution_pieces(
             xml::Next::Event(_) => {}
         }
     }
-    if !saw_element {
+    // The scanner skips a DOCTYPE to its first `>`; libxml2 reads its literals
+    // and internal subset whole, so what follows may not be what Installer sees.
+    if !saw_element || scanner.saw_declaration() {
         return Err(RuleOutcome::NotApplicable);
     }
     Ok(())
@@ -1735,6 +1737,14 @@ mod tests {
         // A reference to an entity declared elsewhere (external DTD).
         assert!(not_applicable(b"<a><script>&p;</script></a>"));
         assert!(not_applicable(br#"<a b="&p;"/>"#));
+    }
+
+    /// A DOCTYPE literal holding `>` would hide the real script behind a decoy.
+    #[test]
+    fn doctype_is_not_applicable() {
+        let doc = br#"<!DOCTYPE a SYSTEM 'x><a/><!--'><a><script>run()</script></a><!--x-->"#;
+        assert!(not_applicable(doc));
+        assert!(not_applicable(b"<!DOCTYPE a><a/>"));
     }
 
     #[test]
