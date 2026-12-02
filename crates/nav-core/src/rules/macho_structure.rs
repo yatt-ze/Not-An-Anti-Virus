@@ -357,8 +357,9 @@ fn entitlements_weight(buckets: impl Iterator<Item = EntitlementBucket>, cap_sig
 /// `LC_CODE_SIGNATURE` region is undetermined (unread, or read but
 /// unparseable, §5.2, #45, #55): that can't be told apart from a real
 /// entitlements blob (§10/§11.8). A region past an authoritative EOF is
-/// determined: no entitlements. The XML and DER blobs are scored as a union,
-/// and either one present but unparseable is also `NotApplicable` (#371).
+/// determined: no entitlements. The XML and DER blobs that parse are scored
+/// as a union; a present blob that doesn't parse is `NotApplicable` only
+/// when nothing fires (#371).
 fn entitlements_finding(
     image: &MachOImage,
 ) -> Result<Option<Vec<(&'static str, EntitlementBucket)>>, RuleOutcome> {
@@ -374,9 +375,7 @@ fn entitlements_finding(
         .der_entitlements
         .as_deref()
         .map(der_entitlements::decode);
-    if matches!(xml, Some(None)) || matches!(der, Some(None)) {
-        return Err(RuleOutcome::NotApplicable); // malformed entitlements blob
-    }
+    let malformed = matches!(xml, Some(None)) || matches!(der, Some(None));
     let parsed: Vec<PlistValue> = xml.into_iter().chain(der).flatten().collect();
 
     // Ad-hoc vs. a real signing identity, not signed vs. unsigned: entitlements
@@ -420,10 +419,12 @@ fn entitlements_finding(
         }
     }
 
-    if contributing.is_empty() {
-        Ok(None)
-    } else {
+    if !contributing.is_empty() {
         Ok(Some(contributing))
+    } else if malformed {
+        Err(RuleOutcome::NotApplicable) // a blob that didn't parse could hide one
+    } else {
+        Ok(None)
     }
 }
 
@@ -1187,7 +1188,48 @@ mod tests {
         assert!(sig.description.contains("disable-library-validation"));
     }
 
-    /// A DER blob that won't decode is a gap even beside a clean XML blob.
+    /// An XML blob requesting disable-library-validation.
+    const DLV_XML: &[u8] = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+        <key>com.apple.security.cs.disable-library-validation</key><true/>
+    </dict></plist>"#;
+
+    /// Evaluate an ad-hoc image carrying `xml` and `der`; expect a
+    /// disable-library-validation finding.
+    fn fires_dlv(xml: &[u8], der: &[u8]) {
+        let image = synth_macho_64_der(b"code", &[], Some(xml), Some(der), Some(CS_ADHOC));
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// Dangerous XML beside a harmless (allow-jit) DER blob still fires: the
+    /// union never under-reports.
+    #[test]
+    fn xml_beside_harmless_der() {
+        let allow_jit_der =
+            b"p+\x02\x01\x01\xb0&0$\x0c\x1fcom.apple.security.cs.allow-jit\x01\x01\xff";
+        assert!(der_entitlements::decode(allow_jit_der).is_some());
+        fires_dlv(DLV_XML, allow_jit_der);
+    }
+
+    /// Dangerous XML beside a DER blob that won't decode fires: a real
+    /// finding stands on its own.
+    #[test]
+    fn xml_beside_malformed_der() {
+        let mut der = DYLD_INJECTION_DER.to_vec();
+        der.push(0);
+        fires_dlv(DLV_XML, &der);
+    }
+
+    /// Dangerous DER beside an XML blob that won't parse fires.
+    #[test]
+    fn der_beside_corrupt_xml() {
+        fires_dlv(b"<plist><dict><key>", DYLD_INJECTION_DER);
+    }
+
+    /// A DER blob that won't decode is a gap beside a clean XML blob.
     #[test]
     fn malformed_der_is_gap() {
         let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
