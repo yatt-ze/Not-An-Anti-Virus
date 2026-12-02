@@ -302,8 +302,18 @@ fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End) -> Option<bool> {
 /// gives up and answers yes (§11.12).
 const MAX_PROBED_RECORDS: usize = 64;
 
+/// Where a reader looks for the local header a directory record names at
+/// `header`: shifted by `shift`, then, when that is not one, unshifted (unzip
+/// retries there).
+fn header_offsets(header: u64, shift: i64) -> [Option<u64>; 2] {
+    [
+        header.checked_add_signed(shift),
+        (shift != 0).then_some(header),
+    ]
+}
+
 /// Whether a directory record at `start`, or one of those after it while
-/// they parse, has a local header where `start`'s shift puts it. Yes past
+/// they parse, has a local header where [`header_offsets`] look. Yes past
 /// [`MAX_PROBED_RECORDS`]. `None` if a read in range fails.
 fn names_local_header<S: ByteSource + ?Sized>(src: &S, start: Start) -> Option<bool> {
     let mut at = start.at;
@@ -324,7 +334,10 @@ fn names_local_header<S: ByteSource + ?Sized>(src: &S, start: Start) -> Option<b
         let Some(entry) = central_at(&record, 0) else {
             return Some(false);
         };
-        if let Some(header) = entry.header.checked_add_signed(start.shift) {
+        for header in header_offsets(entry.header, start.shift)
+            .into_iter()
+            .flatten()
+        {
             if read_within(src, header, LOCAL_SIG.len())?.is_some_and(|s| *s == *LOCAL_SIG) {
                 return Some(true);
             }
@@ -1120,11 +1133,11 @@ impl Reader<'_> {
         by_header: &mut HashMap<usize, Sizes>,
     ) {
         let label = member_label(archive, &entry.name);
-        let local = entry
-            .header
-            .checked_add_signed(shift)
-            .and_then(|h| usize::try_from(h).ok())
-            .and_then(|h| Some((h, local_at(data, h)?)));
+        let local = header_offsets(entry.header, shift)
+            .into_iter()
+            .flatten()
+            .filter_map(|h| usize::try_from(h).ok())
+            .find_map(|h| Some((h, local_at(data, h)?)));
         let Some((header, local)) = local else {
             self.gap(&label, GapKind::Damaged(Damage::LocalHeaderMissing));
             return;
@@ -2874,6 +2887,11 @@ mod tests {
         cases.push(("decoy end record after the real one", trailing_decoy_end()));
         cases.extend(forward_search_cases());
         cases.push(("unsigned zip64 record libarchive takes", unsigned_zip64()));
+        cases.push(("unshifted local header offset", unshifted_header(b"")));
+        cases.push((
+            "unshifted local header offset, trailing newline",
+            unshifted_header(b"\n"),
+        ));
         cases
     }
 
@@ -3650,6 +3668,32 @@ mod tests {
         zip.extend((cd1 as u32).to_le_bytes());
         zip.extend([0, 0]);
         zip
+    }
+
+    /// [`prefixed_zero_count`] with a count of 1, its directory record
+    /// giving `run.sh`'s absolute offset (not shifted for the prefix), then
+    /// `tail`: unzip finds no header at the shifted offset and retries
+    /// unshifted.
+    fn unshifted_header(tail: &[u8]) -> Vec<u8> {
+        let mut zip = with_count(prefixed_zero_count(), 1);
+        let cd = zip.windows(4).rposition(|w| w == CENTRAL_SIG).unwrap();
+        let prefix = b"#!/bin/sh\nexit 0\n".len() as u32;
+        zip[cd + 42..cd + 46].copy_from_slice(&prefix.to_le_bytes());
+        zip.extend(tail);
+        zip
+    }
+
+    /// A directory record whose local header is unshifted is detected and
+    /// read there, as unzip retries it.
+    #[test]
+    fn unshifted_header_read() {
+        for tail in [&b""[..], b"\n"] {
+            let zip = unshifted_header(tail);
+            assert!(is_zip(&zip), "tail {tail:?}");
+            let (seen, r) = read_all(&zip);
+            assert!(has_bytes(&seen, DECOYED), "{r:?}");
+            assert!(r.gaps.is_empty(), "{r:?}");
+        }
     }
 
     /// A locator naming unsigned bytes that libarchive takes as a Zip64
