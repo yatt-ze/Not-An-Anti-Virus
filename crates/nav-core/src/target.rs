@@ -401,6 +401,8 @@ fn member_facts(ctx: &ScanContext) -> MemberFacts {
         signing: signing_summary(ctx),
         dylibs,
         rpaths,
+        dylibs_dropped: macho.images.iter().any(|i| !i.dylibs_complete),
+        rpaths_dropped: macho.images.iter().any(|i| !i.rpaths_complete),
     }
 }
 

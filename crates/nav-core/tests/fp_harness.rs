@@ -180,6 +180,10 @@ const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
         "exercises a parser edge case, not a complete malicious sample",
     ),
     (
+        "suspicious/macho_rpath_past_cap",
+        "exercises a parser cap: the result is Partial, not a detection",
+    ),
+    (
         "suspicious/macho_fat_many_arches",
         "exercises a parser edge case, not a complete malicious sample",
     ),
