@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.62 (2026-12-02):** §6.2, §11.8: a `Distribution` with a `<!DOCTYPE>` or other `<!` declaration outside comments, CDATA and `<script>` bodies is unreadable (`NotApplicable`, so the package is `Partial`) and goes through the raw-text fallback, as a xar TOC already does. NAV's XML scanner skips a declaration to its first `>`, while libxml2 reads a quoted literal or internal subset whole, so `<!DOCTYPE x SYSTEM 'x><decoy/><!--'>` showed NAV a decoy and hid the real `<script>` in what NAV took for a comment: a `curl | bash` Distribution scanned Complete, no action. Modelling DTD syntax was rejected: productbuild and PackageMaker emit no DOCTYPE in Distribution, so the cost is a `Partial` on a hand-written file, never a verdict. (#366)
+
+---
+
 **Changelog from v1.61 (2026-12-02):** §5.2, §11.12: a fat Mach-O slice whose `LC_CODE_SIGNATURE` region overlaps a signature region already parsed in the same file leaves its signature unread instead of parsing it again. `dataoff` is slice-relative, so up to 1024 slices with tiny, distinct load commands could all point at one shared blob of up to 16 MiB; bytes already held cost no read budget, so the blob and its entitlements (up to 256 KiB) were parsed and kept once per slice. Such a slice's signature facts are now unknown, a gap rather than unsigned (§11.8). Real universal binaries never share a signature (#369).
 
 ---
