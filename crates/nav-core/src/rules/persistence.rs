@@ -338,7 +338,7 @@ fn name_path(ctx: &ScanContext) -> &Path {
 
 /// Is `path` something we'd expect to *be* a plist — so a parse failure is a
 /// coverage gap rather than a non-match?
-fn looks_like_plist_target(path: &Path) -> bool {
+pub(crate) fn looks_like_plist_target(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("plist"))
         || in_launchd_dir(path)

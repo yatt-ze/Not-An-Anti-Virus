@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.71 (2026-12-03):** §6.2: a zip member reached under several names is scanned once per name class, and the class now covers every name-dependent content-rule decision: script extension, documentation extension, and plist/launchd-directory name. Before, only the script extension split the scans, so a `.plist` name sharing a class with an earlier `notes.txt` name lost its parse-failure gap (#400's test). Prerequisite for the Info-ZIP Unicode Path names (#356).
+
+---
+
 **Changelog from v1.70 (2026-12-03):** §13: releases follow a weekly Friday cadence instead of "whenever a meaningful batch has landed". Urgent fixes (false-positive regressions, crashes or hangs, security fixes, broken install/update/uninstall) ship out of band, work soaks at least a day in `staging` first, and the week's full `staging`→`main` diff gets a final code review before merging (the 0.25.0 release review caught #388). Releases had swung between three in a day, some fixing the one before, and a 15-PR hold; each release prompts users to update. Decided with the user.
 
 ---

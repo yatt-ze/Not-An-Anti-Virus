@@ -893,7 +893,7 @@ fn shell_runs_as_text(content: &[u8]) -> bool {
         .any(|&c| c == 0)
 }
 
-fn has_doc_extension(path: &Path) -> bool {
+pub(crate) fn has_doc_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| DOC_EXTENSIONS.iter().any(|d| d.eq_ignore_ascii_case(e)))
