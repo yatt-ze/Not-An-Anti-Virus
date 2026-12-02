@@ -17,9 +17,10 @@
 
 use super::{shown_list, shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
+use crate::der_entitlements;
 use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::plist;
+use crate::plist::{self, PlistValue};
 use std::collections::{HashMap, HashSet};
 
 /// Weight for at least one dylib/rpath load path in a writable/transient
@@ -356,20 +357,26 @@ fn entitlements_weight(buckets: impl Iterator<Item = EntitlementBucket>, cap_sig
 /// `LC_CODE_SIGNATURE` region is undetermined (unread, or read but
 /// unparseable, §5.2, #45, #55): that can't be told apart from a real
 /// entitlements blob (§10/§11.8). A region past an authoritative EOF is
-/// determined: no entitlements.
+/// determined: no entitlements. The XML and DER blobs that parse are scored
+/// as a union; a present blob that doesn't parse is `NotApplicable` only
+/// when nothing fires (#371).
 fn entitlements_finding(
     image: &MachOImage,
 ) -> Result<Option<Vec<(&'static str, EntitlementBucket)>>, RuleOutcome> {
-    let Some(xml) = &image.entitlements else {
+    if image.entitlements.is_none() && image.der_entitlements.is_none() {
         return if image.has_code_signature && !image.signature_region.is_determined() {
             Err(RuleOutcome::NotApplicable)
         } else {
             Ok(None)
         };
-    };
-    let Some(parsed) = plist::parse(xml) else {
-        return Err(RuleOutcome::NotApplicable); // malformed entitlements blob
-    };
+    }
+    let xml = image.entitlements.as_deref().map(plist::parse);
+    let der = image
+        .der_entitlements
+        .as_deref()
+        .map(der_entitlements::decode);
+    let malformed = matches!(xml, Some(None)) || matches!(der, Some(None));
+    let parsed: Vec<PlistValue> = xml.into_iter().chain(der).flatten().collect();
 
     // Ad-hoc vs. a real signing identity, not signed vs. unsigned: entitlements
     // only ever come from inside a code signature, so `has_code_signature` is
@@ -387,7 +394,11 @@ fn entitlements_finding(
     for ent in SUSPICIOUS_ENTITLEMENTS {
         // Any `true`: AMFI refuses a repeated key, so which one is effective
         // is unknown (§5.2, #183).
-        if !parsed.get_all(ent.key).any(|v| v.as_bool() == Some(true)) {
+        if !parsed
+            .iter()
+            .flat_map(|p| p.get_all(ent.key))
+            .any(|v| v.as_bool() == Some(true))
+        {
             continue;
         }
         match ent.policy {
@@ -408,10 +419,12 @@ fn entitlements_finding(
         }
     }
 
-    if contributing.is_empty() {
-        Ok(None)
-    } else {
+    if !contributing.is_empty() {
         Ok(Some(contributing))
+    } else if malformed {
+        Err(RuleOutcome::NotApplicable) // a blob that didn't parse could hide one
+    } else {
+        Ok(None)
     }
 }
 
@@ -511,9 +524,9 @@ mod tests {
     use super::*;
     use crate::context::{ScanContext, MAX_CONTENT_BYTES};
     use crate::macho::tests_support::{
-        synth_fat, synth_fat_with_bogus_arches, synth_macho_64_full,
+        synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env,
+        synth_macho_dyld_env, DYLD_INJECTION_DER,
     };
     use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
     use crate::test_support::write_temp_file;
@@ -1142,6 +1155,97 @@ mod tests {
         }
     }
 
+    /// A dangerous DER blob with no XML blob fires, as macOS enforces it.
+    #[test]
+    fn der_only_fires() {
+        let image =
+            synth_macho_64_der(b"code", &[], None, Some(DYLD_INJECTION_DER), Some(CS_ADHOC));
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("allow-dyld-environment-variables"));
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// A harmless XML decoy doesn't hide a dangerous DER blob (#371).
+    #[test]
+    fn der_behind_xml_decoy() {
+        let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+            <key>com.apple.security.cs.allow-jit</key><true/>
+        </dict></plist>"#;
+        let image = synth_macho_64_der(
+            b"code",
+            &[],
+            Some(xml),
+            Some(DYLD_INJECTION_DER),
+            Some(CS_ADHOC),
+        );
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// An XML blob requesting disable-library-validation.
+    const DLV_XML: &[u8] = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+        <key>com.apple.security.cs.disable-library-validation</key><true/>
+    </dict></plist>"#;
+
+    /// Evaluate an ad-hoc image carrying `xml` and `der`; expect a
+    /// disable-library-validation finding.
+    fn fires_dlv(xml: &[u8], der: &[u8]) {
+        let image = synth_macho_64_der(b"code", &[], Some(xml), Some(der), Some(CS_ADHOC));
+        let sig = MachOStructureRule
+            .evaluate(&ctx_for(image))
+            .unwrap()
+            .expect("should fire");
+        assert!(sig.description.contains("disable-library-validation"));
+    }
+
+    /// Dangerous XML beside a harmless (allow-jit) DER blob still fires: the
+    /// union never under-reports.
+    #[test]
+    fn xml_beside_harmless_der() {
+        let allow_jit_der =
+            b"p+\x02\x01\x01\xb0&0$\x0c\x1fcom.apple.security.cs.allow-jit\x01\x01\xff";
+        assert!(der_entitlements::decode(allow_jit_der).is_some());
+        fires_dlv(DLV_XML, allow_jit_der);
+    }
+
+    /// Dangerous XML beside a DER blob that won't decode fires: a real
+    /// finding stands on its own.
+    #[test]
+    fn xml_beside_malformed_der() {
+        let mut der = DYLD_INJECTION_DER.to_vec();
+        der.push(0);
+        fires_dlv(DLV_XML, &der);
+    }
+
+    /// Dangerous DER beside an XML blob that won't parse fires.
+    #[test]
+    fn der_beside_corrupt_xml() {
+        fires_dlv(b"<plist><dict><key>", DYLD_INJECTION_DER);
+    }
+
+    /// A DER blob that won't decode is a gap beside a clean XML blob.
+    #[test]
+    fn malformed_der_is_gap() {
+        let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
+            <key>com.apple.security.app-sandbox</key><true/>
+        </dict></plist>"#;
+        let mut der = DYLD_INJECTION_DER.to_vec();
+        der.push(0); // trailing byte after the outer element
+        for xml in [None, Some(&xml[..])] {
+            let image = synth_macho_64_der(b"code", &[], xml, Some(&der), Some(CS_ADHOC));
+            assert!(matches!(
+                MachOStructureRule.evaluate(&ctx_for(image)),
+                Err(RuleOutcome::NotApplicable)
+            ));
+        }
+    }
+
     #[test]
     fn unsigned_binary_has_no_entitlements_to_examine() {
         // No LC_CODE_SIGNATURE at all — entitlements live inside one, so
@@ -1670,10 +1774,10 @@ mod tests {
 #[cfg(test)]
 mod fixture_gen {
     use crate::macho::tests_support::{
-        synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64,
+        synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env,
+        synth_macho_dyld_env, DYLD_INJECTION_DER,
     };
     use crate::macho::{CS_ADHOC, MAX_RPATHS};
     use std::path::Path;
@@ -1930,6 +2034,37 @@ mod fixture_gen {
             jvm,
         )
         .unwrap();
+
+        // Suspicious: ad-hoc signed with only a DER entitlements blob, holding
+        // the two dyld-injection entitlements (#371).
+        let der_only = synth_macho_64_der(
+            b"\x55\x48\x89\xe5\x90der-only machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            None,
+            Some(DYLD_INJECTION_DER),
+            Some(CS_ADHOC),
+        );
+        std::fs::write(
+            root.join("suspicious/macho_der_entitlements_only"),
+            der_only,
+        )
+        .unwrap();
+
+        // Suspicious: a harmless XML blob (allow-jit) as a decoy in front of
+        // the dangerous DER blob macOS actually enforces (#371).
+        let decoy_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>com.apple.security.cs.allow-jit</key><true/>
+</dict></plist>"#;
+        let decoy = synth_macho_64_der(
+            b"\x55\x48\x89\xe5\x90xml decoy machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            Some(decoy_xml),
+            Some(DYLD_INJECTION_DER),
+            Some(CS_ADHOC),
+        );
+        std::fs::write(root.join("suspicious/macho_der_behind_xml_decoy"), decoy).unwrap();
 
         // Benign: unsigned, with LC_RPATHs into a leaked build directory under
         // another user's home (Steam's libavif shape). Corroboration-only (§5.2).

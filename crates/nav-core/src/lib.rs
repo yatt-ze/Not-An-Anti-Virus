@@ -26,6 +26,7 @@ pub mod bzip2;
 pub mod context;
 pub mod cpio;
 pub mod decode;
+pub mod der_entitlements;
 pub mod inflate;
 pub mod macho;
 pub mod model;

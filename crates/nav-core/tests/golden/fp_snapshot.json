@@ -1074,6 +1074,24 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/macho_der_behind_xml_decoy": {
+    "score": 34,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho_der_entitlements_only": {
+    "score": 34,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_duplicate_code_signature": {
     "score": 4,
     "recommendation": "no-action",

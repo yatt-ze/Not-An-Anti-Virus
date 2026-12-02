@@ -234,6 +234,7 @@ jobs:
           while IFS= read -r -d '' f; do plists+=("$f"); done \
             < <(find fixtures -name '*.plist' -print0)
           seed parse_plist "${plists[@]}"
+          seed parse_der_entitlements testdata/der_entitlements/*.der
           # Mach-O by magic (thin 32/64-bit either endian, fat 32/64), not by
           # name. Java .class shares cafebabe; its bytes 4-7 are a version
           # (>= 45) where a fat header has a small arch count.
@@ -267,16 +268,17 @@ jobs:
           set -uo pipefail
           # Same-lane targets run in turn; lanes run in parallel.
           # dict: a file in fuzz/dicts/, or - for none.
-          # target    lane secs max_len dict        why that max_len
+          # target               lane secs max_len dict                  why that max_len
           settings='
-          inflate      1   450  70016   -           a full window; the whole stored-block seed
-          bzip2        2   450  32768   bzip2.dict  >18002 selectors and a few small blocks
-          parse_xar    3   450  131072  xar.dict    TOC + heap; the whole over-budget pkg seed
-          parse_plist  4   110  16384   plist.dict  nesting past MAX_DEPTH 32, long entity runs
-          parse_cpio   4   110  16384   cpio.dict   >64 small entries, past the harness entry cap
-          parse_macho  4   110  65536   -           load commands, a 2-slice fat file, a signature
-          parse_zip    4   110  66560   zip.dict    a 65535-byte comment + EOCD/ZIP64 records
-          parse_png    4   110  8192    png.dict    many small chunks; the whole fixture PNG
+          inflate                1    450  70016   -                     a full window; the whole stored-block seed
+          parse_der_entitlements 1    60   16384   der_entitlements.dict past MAX_NODES 4096 three-byte booleans
+          bzip2                  2    450  32768   bzip2.dict            >18002 selectors and a few small blocks
+          parse_xar              3    450  131072  xar.dict              TOC + heap; the whole over-budget pkg seed
+          parse_plist            4    110  16384   plist.dict            nesting past MAX_DEPTH 32, long entity runs
+          parse_cpio             4    110  16384   cpio.dict             >64 small entries, past the harness entry cap
+          parse_macho            4    110  65536   -                     load commands, a 2-slice fat file, a signature
+          parse_zip              4    110  66560   zip.dict              a 65535-byte comment + EOCD/ZIP64 records
+          parse_png              4    110  8192    png.dict              many small chunks; the whole fixture PNG
           '
           logs=$(mktemp -d)
           echo "fuzzing on $(nproc) cores"
