@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.65 (2026-12-02):** §6.2, §11.8: a cpio archive ends only at `TRAILER!!!` with its NUL (namesize 11), in `cpio::parse` and `CpioStream` (#379). A NUL-less `TRAILER!!!` ended NAV's walk, while libarchive (`cpio -it`, `bsdtar`) lists it as a member and extracts a `postinstall` after it, so a package read `Complete`, no action, with that script unseen. It is now an ordinary member and the walk reads on. `ditto -x` and `pkgutil --expand-full` reject the archive, so there is no reader whose view goes past NAV's and no gap is recorded. No new rule, id or weight.
+
+---
+
 **Changelog from v1.64 (2026-12-02):** §6.2, §11.8: ZIP detection and the reader follow libarchive's (bsdtar's) search for the central directory. libarchive starts where the size puts the directory (classic) or at the Zip64 record's stated start, searches forward to the first directory or end record signature, ignoring the count, and shifts offsets by the distance from the stated start. A prefixed zip whose count is 0 and whose size is one byte too big, or whose classic record is zeroed and whose Zip64 record says no entries and no size, was "not a zip" while bsdtar extracts it; and an end record whose size points into junk after its stated directory let bsdtar extract a member from a second directory that unzip, ditto and NAV never read. The reader now reads the directory that search reaches too, and detection accepts it when it names a local header (a search that runs 8 MiB without a signature counts as a zip). A directory before its stated start is now read there, shifted back, as unzip and Python read it, instead of being a no-directory gap (#368).
 
 ---
