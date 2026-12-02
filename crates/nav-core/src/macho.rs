@@ -101,7 +101,7 @@ pub const MH_EXECUTE: u32 = 0x2;
 pub const VM_PROT_WRITE: u32 = 0x2;
 pub const VM_PROT_EXECUTE: u32 = 0x4;
 const MAX_DYLIBS: usize = 4096;
-const MAX_RPATHS: usize = 256;
+pub(crate) const MAX_RPATHS: usize = 256;
 const MAX_DYLD_ENVIRONMENT: usize = 256;
 const MAX_LC_STR_BYTES: usize = 4096;
 const MAX_CS_BLOBS: u32 = 256;
@@ -211,6 +211,11 @@ pub struct MachOImage {
     pub dylibs: Vec<String>,
     /// Paths from `LC_RPATH`, in load-command order. Capped at `MAX_RPATHS`.
     pub rpaths: Vec<String>,
+    /// False if a dylib was dropped: past its cap, its string offset out of
+    /// range, or the string longer than `MAX_LC_STR_BYTES`.
+    pub dylibs_complete: bool,
+    /// As `dylibs_complete`, for rpaths.
+    pub rpaths_complete: bool,
     /// `NAME=value` strings from `LC_DYLD_ENVIRONMENT`, in load-command order.
     /// Capped at `MAX_DYLD_ENVIRONMENT`; read whole, since a value is a `:`
     /// list with no length limit.
@@ -768,6 +773,8 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let mut sections_seen = 0usize;
     let mut dylibs = Vec::new();
     let mut rpaths = Vec::new();
+    let mut dylibs_complete = true;
+    let mut rpaths_complete = true;
     let mut dyld_environment = Vec::new();
     let mut dyld_environment_complete = true;
     let mut has_code_signature = false;
@@ -809,17 +816,15 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         }
         if is_segment && text_range.is_none() {
             text_range = text_segment_range(&r, off, is_64, base);
-        } else if is_dylib_load_command(cmd) {
-            if dylibs.len() < MAX_DYLIBS {
-                if let Some(path) = read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
-                    dylibs.push(path);
-                }
-            }
-        } else if cmd == LC_RPATH {
-            if rpaths.len() < MAX_RPATHS {
-                if let Some(path) = read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
-                    rpaths.push(path);
-                }
+        } else if is_dylib_load_command(cmd) || cmd == LC_RPATH {
+            let (list, cap, complete) = if cmd == LC_RPATH {
+                (&mut rpaths, MAX_RPATHS, &mut rpaths_complete)
+            } else {
+                (&mut dylibs, MAX_DYLIBS, &mut dylibs_complete)
+            };
+            match read_lc_str(&r, off, cmd_end, MAX_LC_STR_BYTES) {
+                Some(path) if list.len() < cap && !lc_str_cut(&r, off, cmd_end) => list.push(path),
+                _ => *complete = false,
             }
         } else if cmd == LC_DYLD_ENVIRONMENT {
             if dyld_environment.len() >= MAX_DYLD_ENVIRONMENT {
@@ -874,6 +879,8 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         segments_complete,
         dylibs,
         rpaths,
+        dylibs_complete,
+        rpaths_complete,
         dyld_environment,
         dyld_environment_complete,
         has_code_signature,
@@ -1017,6 +1024,20 @@ fn read_lc_str(r: &Reader, cmd_off: usize, cmd_end: usize, max_len: usize) -> Op
     let bytes = r.data.get(start..cap_end)?;
     let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     Some(String::from_utf8_lossy(&bytes[..len]).into_owned())
+}
+
+/// True if the command's `lc_str` runs past `MAX_LC_STR_BYTES` with no NUL,
+/// so [`read_lc_str`] returned only a prefix of it.
+fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
+    let Some(start) = cmd_off
+        .checked_add(8)
+        .and_then(|o| r.u32(o))
+        .and_then(|rel| cmd_off.checked_add(rel as usize))
+    else {
+        return false;
+    };
+    let cap_end = start.saturating_add(MAX_LC_STR_BYTES);
+    cap_end < cmd_end && r.data.get(start..cap_end).is_some_and(|b| !b.contains(&0))
 }
 
 /// Facts recovered from a Mach-O's embedded code-signature SuperBlob in one
@@ -2548,13 +2569,19 @@ mod tests {
 
     #[test]
     fn dylib_and_rpath_counts_are_capped() {
-        // MAX_RPATHS is 256 — build one more and confirm the parser doesn't
-        // choke or unbounded-allocate; it just stops collecting.
-        let many: Vec<String> = (0..300).map(|i| format!("/tmp/{i}")).collect();
+        let many: Vec<String> = (0..=MAX_RPATHS).map(|i| format!("/tmp/{i}")).collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
         let (image, _, _) = synth_macho_64_full(b"code", &[], &refs, false, None);
         let parsed = first_image(&image).unwrap();
-        assert!(parsed.rpaths.len() <= MAX_RPATHS);
+        assert_eq!(parsed.rpaths.len(), MAX_RPATHS);
+        assert!(!parsed.rpaths_complete && parsed.dylibs_complete);
+
+        let (image, _, _) = synth_macho_64_full(b"code", &[], &refs[..MAX_RPATHS], false, None);
+        assert!(first_image(&image).unwrap().rpaths_complete);
+
+        let long = format!("@executable_path/{}/x", "a".repeat(MAX_LC_STR_BYTES));
+        let (image, _, _) = synth_macho_64_full(b"code", &[&long], &[], false, None);
+        assert!(!first_image(&image).unwrap().dylibs_complete);
     }
 
     #[test]

@@ -72,6 +72,10 @@ pub(crate) struct MemberFacts {
     pub(crate) dylibs: Vec<String>,
     /// `LC_RPATH` entries of every slice, in load-command order.
     pub(crate) rpaths: Vec<String>,
+    /// Some slice's dylib list was cut short by the parser.
+    pub(crate) dylibs_dropped: bool,
+    /// Some slice's rpath list was cut short by the parser.
+    pub(crate) rpaths_dropped: bool,
 }
 
 /// A scanned member: its path under the bundle root and its facts.
@@ -251,7 +255,9 @@ fn load_signal(target: &MemberFacts) -> MatchedSignal {
 /// Index of the plain-Resources member that one of `member`'s loads reaches.
 /// Each load resolves to the first bundle file dyld's search order finds.
 /// `Err` when nothing fired and the `@rpath/` expansions passed
-/// [`MAX_RPATH_LOOKUPS`]; non-`@rpath` loads are still checked past the cap.
+/// [`MAX_RPATH_LOOKUPS`], the member lost dylibs to the parser, or an
+/// unresolved `@rpath/` load's owners lost rpaths; non-`@rpath` loads are
+/// still checked past the lookup cap.
 fn load_target(
     members: &[Member],
     i: usize,
@@ -267,6 +273,7 @@ fn load_target(
     rpath_owners.extend(main.filter(|m| !std::ptr::eq(*m, member)));
     let mut lookups = 0;
     let mut capped = false;
+    let mut rpath_miss = false;
     for load in &member.facts.dylibs {
         let found = match load.strip_prefix("@rpath/") {
             None => resolve_load(load, &member.rel, main_rel)
@@ -290,6 +297,7 @@ fn load_target(
                         }
                     }
                 }
+                rpath_miss |= found.is_none();
                 found
             }
         };
@@ -297,7 +305,9 @@ fn load_target(
             return Ok(Some(t));
         }
     }
-    if capped {
+    // A dropped rpath matters only to an `@rpath/` load the kept ones missed.
+    let rpaths_dropped = rpath_miss && rpath_owners.iter().any(|m| m.facts.rpaths_dropped);
+    if capped || member.facts.dylibs_dropped || rpaths_dropped {
         Err(())
     } else {
         Ok(None)
@@ -382,6 +392,8 @@ mod tests {
                 signing,
                 dylibs: dylibs.iter().map(|s| s.to_string()).collect(),
                 rpaths: Vec::new(),
+                dylibs_dropped: false,
+                rpaths_dropped: false,
             },
         }
     }
@@ -824,6 +836,26 @@ mod tests {
         assert!(all.iter().any(|(i, f)| *i == 1
             && matches!(f, Finding::NotApplicable(id) if *id == LOAD_FROM_RESOURCES_ID)));
         assert!(load_findings(&b).is_empty());
+    }
+
+    /// Dropped rpaths are a gap for an unresolved `@rpath/` load only (#370).
+    #[test]
+    fn dropped_rpath_is_gap() {
+        let gap = |b: &[Member]| {
+            findings(b, Some(0)).iter().any(|(i, f)| {
+                *i == 1 && matches!(f, Finding::NotApplicable(id) if *id == LOAD_FROM_RESOURCES_ID)
+            })
+        };
+        let mut b = loading("Contents/Frameworks/V.dylib", "@rpath/lib.dylib", &[]);
+        b[0].facts.rpaths_dropped = true;
+        assert!(gap(&b));
+
+        let mut b = loading("Contents/Frameworks/V.dylib", "/usr/lib/libz.dylib", &[]);
+        b[0].facts.rpaths_dropped = true;
+        b[0].facts.dylibs_dropped = true;
+        assert!(!gap(&b));
+        b[1].facts.dylibs_dropped = true;
+        assert!(gap(&b));
     }
 
     /// Hitting the cap still checks the member's direct loads.

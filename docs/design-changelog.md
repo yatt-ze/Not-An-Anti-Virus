@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.57 (2026-12-02):** §5.2: a dylib or rpath the Mach-O parser drops is now a gap. The parser stopped collecting at 256 rpaths (4096 dylibs), skipped a load path whose string offset fell outside its command and cut one over 4096 bytes to a prefix, yet the scan stayed `Complete`: 256 harmless `@executable_path/rN` rpaths followed by `/tmp/navaudit` scored no findings, while dyld and `otool -l` saw all 257. `macho-loader-anomaly` now reports `NotApplicable` (the scan `Partial`) for such an image when nothing else fires. `bundle-load-from-resources` does the same for a member that lost dylibs, or whose `@rpath/` load the kept rpaths miss while the member or main lost rpaths, so a main executable over a cap doesn't make every member `Partial` (#370).
+
+---
+
 **Changelog from v1.56 (2026-12-02):** §5.2, §6.2: `launchd-persistence-plist` now runs on ZIP members and package `Scripts` members. Before, members went through the entropy, strings and phishing rules only, so a zip holding a LaunchAgent with `RunAtLoad`+`KeepAlive` and a program in `/Users/Shared/.updater` scanned clean and `Complete`. Its content findings join `zip-member-suspicious` (still capped at 20); the location finding stays file-only. A member named like a plist (`.plist`, or under `LaunchAgents`/`LaunchDaemons`) that will not parse is a gap, so the archive is `Partial`, matching a file on disk. Widening the gap to every XML-looking member was rejected: an ordinary non-UTF-8 XML resource would go `Partial`, and a content sniff cannot see a UTF-7 or UTF-16 `<plist>` anyway (#400).
 
 ---

@@ -180,8 +180,10 @@ impl MachOStructureRule {
         let mut entitlements_gap = false;
         let mut seen: HashSet<String> = HashSet::new();
         let mut env_gap = false;
+        let mut load_path_gap = false;
 
         for image in images {
+            load_path_gap |= !image.dylibs_complete || !image.rpaths_complete;
             let mut env: Vec<_> = dyld_env_paths(image).take(MAX_DYLD_ENV_PATHS + 1).collect();
             if env.len() > MAX_DYLD_ENV_PATHS
                 || (image.filetype == MH_EXECUTE && !image.dyld_environment_complete)
@@ -275,7 +277,7 @@ impl MachOStructureRule {
         }
 
         if findings.is_empty() {
-            return if entitlements_gap || env_gap || skipped_slices > 0 {
+            return if entitlements_gap || env_gap || load_path_gap || skipped_slices > 0 {
                 Err(RuleOutcome::NotApplicable)
             } else {
                 Ok(None)
@@ -512,7 +514,7 @@ mod tests {
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
         synth_macho_dyld_env,
     };
-    use crate::macho::MAX_SIGNATURE_BYTES;
+    use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
     use crate::test_support::write_temp_file;
     use std::path::PathBuf;
 
@@ -680,6 +682,21 @@ mod tests {
         let ctx = ctx_for(synth_macho_dyld_env(&filler));
         assert!(matches!(
             MachOStructureRule.evaluate(&ctx),
+            Err(RuleOutcome::NotApplicable)
+        ));
+    }
+
+    /// An rpath past the parser's cap is a gap, not clean (#370).
+    #[test]
+    fn rpath_over_cap() {
+        let mut paths: Vec<String> = (0..MAX_RPATHS)
+            .map(|i| format!("@executable_path/r{i}"))
+            .collect();
+        paths.push("/tmp/navaudit".into());
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let (image, _, _) = synth_macho_64_full(b"code", &[], &refs, false, None);
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx_for(image)),
             Err(RuleOutcome::NotApplicable)
         ));
     }
@@ -1626,7 +1643,7 @@ mod fixture_gen {
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
         synth_macho_dyld_env,
     };
-    use crate::macho::CS_ADHOC;
+    use crate::macho::{CS_ADHOC, MAX_RPATHS};
     use std::path::Path;
 
     #[test]
@@ -1729,6 +1746,15 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Suspicious: a /tmp rpath past the parser's rpath cap, so a gap (#370).
+        let mut capped: Vec<String> = (0..MAX_RPATHS)
+            .map(|i| format!("@executable_path/r{i}"))
+            .collect();
+        capped.push("/tmp/navaudit".into());
+        let capped: Vec<&str> = capped.iter().map(String::as_str).collect();
+        let (capped, _, _) = synth_macho_64_full(b"rpath cap", &[], &capped, false, None);
+        std::fs::write(root.join("suspicious/macho_rpath_past_cap"), capped).unwrap();
 
         // Suspicious: an LC_DYLD_ENVIRONMENT inserting a /tmp dylib (#387).
         let env_image =
