@@ -330,16 +330,10 @@ fn truthy(v: Option<&PlistValue>) -> bool {
     matches!(v, Some(PlistValue::Bool(true)) | Some(PlistValue::Dict(_)))
 }
 
-/// The path the name tests read: a member's label without the leading
-/// `archive!`, so where the archive itself sits doesn't count (#400).
+/// The path the name tests read: a member's own name, so where its
+/// container sits doesn't count (#400, #420).
 fn name_path(ctx: &ScanContext) -> &Path {
-    if ctx.is_file_backed() {
-        return &ctx.path;
-    }
-    ctx.path
-        .to_str()
-        .and_then(|label| label.split_once('!'))
-        .map_or(&ctx.path, |(_, member)| Path::new(member))
+    ctx.member_name.as_deref().unwrap_or(&ctx.path)
 }
 
 /// Is `path` something we'd expect to *be* a plist — so a parse failure is a
@@ -386,6 +380,7 @@ fn staged_location(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::MemberLabel;
     use crate::test_support::utf16;
     use std::path::PathBuf;
 
@@ -542,31 +537,48 @@ mod tests {
         assert!(matches!(eval(path, body), Err(RuleOutcome::NotApplicable)));
     }
 
-    /// A member's label ends in its name, so the name test applies (#400).
+    /// The name test reads a member's own name (#400), never its container's
+    /// path, even one holding a `!` (#420).
     #[test]
     fn member_name_decides_gap() {
         let body = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict></dict></plist>";
-        let member = |label: &str| ScanContext::from_embedded_bytes(label, body.to_vec(), false);
-        for label in [
-            "a.zip!com.x.plist",
-            "a.zip!Library/LaunchDaemons/com.x",
-            "a.zip!LaunchAgents/com.x",
+        let member = |archive: &str, name: &str, body: &[u8]| {
+            ScanContext::from_member(
+                MemberLabel::new(Path::new(archive), name),
+                body.to_vec(),
+                false,
+            )
+        };
+        for name in [
+            "com.x.plist",
+            "Library/LaunchDaemons/com.x",
+            "LaunchAgents/com.x",
+            "odd!name.plist",
         ] {
             assert!(
                 matches!(
-                    LaunchdPersistenceRule.evaluate(&member(label)),
+                    LaunchdPersistenceRule.evaluate(&member("Wow!/a.zip", name, body)),
                     Err(RuleOutcome::NotApplicable)
                 ),
-                "{label}"
+                "{name}"
             );
         }
         let broken = b"<plist><dict><key>Label</key></plist>";
-        let xml = ScanContext::from_embedded_bytes("a.zip!notes.xml", broken.to_vec(), false);
+        let xml = member("a.zip", "notes.xml", broken);
         assert!(matches!(LaunchdPersistenceRule.evaluate(&xml), Ok(None)));
         // Where the archive sits is not the member's name.
-        let outer = "/Users/u/Library/LaunchAgents/a.zip!notes.txt";
-        let text = ScanContext::from_embedded_bytes(outer, b"hello".to_vec(), false);
-        assert!(matches!(LaunchdPersistenceRule.evaluate(&text), Ok(None)));
+        for outer in [
+            "/Users/u/Library/LaunchAgents/a.zip",
+            "/Users/u/Wow!/LaunchAgents/a.zip",
+        ] {
+            let text = member(outer, "notes.txt", b"hello");
+            assert!(matches!(LaunchdPersistenceRule.evaluate(&text), Ok(None)));
+            let xml = member(outer, "notes.xml", broken);
+            assert!(
+                matches!(LaunchdPersistenceRule.evaluate(&xml), Ok(None)),
+                "{outer}"
+            );
+        }
     }
 
     #[test]

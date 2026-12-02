@@ -6,7 +6,7 @@
 use super::codesign::member_signature;
 use super::container::{is_zip, unread_container_reasons};
 use super::{embedded_content_ruleset, shown_text, Rule, RuleOutcome};
-use crate::context::ScanContext;
+use crate::context::{MemberLabel, ScanContext};
 use crate::model::{MatchedSignal, ScanCompleteness, SignalCategory};
 use crate::scan::scan_context;
 use crate::textclass::has_script_extension;
@@ -151,7 +151,8 @@ fn inspect_with_rules(
                     }
                     b => b.unwrap_or_default(),
                 };
-                let member = ScanContext::from_embedded_bytes(label(name), bytes, m.cut);
+                let member =
+                    ScanContext::from_member(MemberLabel::new(&ctx.path, name), bytes, m.cut);
                 let macho = member.macho();
                 let signature = macho.is_macho.then(|| member_signature(macho));
                 (
