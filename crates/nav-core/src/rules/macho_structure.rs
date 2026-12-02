@@ -1628,6 +1628,17 @@ mod tests {
         assert!(flagged("@executable_path/../.hidden/x.dylib"));
         assert!(flagged("@executable_path/../../TMP/x"));
     }
+
+    /// Overlapping fat slices are walked once, so the rule still scores the
+    /// shared `/tmp` paths but doesn't pay for them per slice (#369).
+    #[test]
+    fn overlapping_slices_cheap() {
+        let bytes = crate::macho::tests_support::overlapping_slices(64, 512, 4000, false);
+        let ctx = ctx_for(bytes);
+        assert_eq!(ctx.macho().images.len(), 1);
+        let out = MachOStructureRule.evaluate_with(&ctx, || false);
+        assert!(matches!(out, Ok(Some(_))), "{out:?}");
+    }
 }
 
 /// Regenerates the fp-harness fixtures this rule's coverage depends on.

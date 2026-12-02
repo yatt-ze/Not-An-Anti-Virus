@@ -421,7 +421,7 @@ pub fn scan_ranged(src: &(impl ByteSource + ?Sized)) -> MachOScan {
         }
         Some(magic) => match thin_kind(magic) {
             Some(_) => match scan_ranged_slice(src, 0, &head, false, source_len, &mut budget) {
-                Some(image) => MachOScan {
+                Some((image, _)) => MachOScan {
                     is_macho: true,
                     images: vec![image],
                     skipped_slices: 0,
@@ -590,17 +590,30 @@ fn scan_ranged_fat(
     // Dedupe by offset: a hostile table can point every entry at one slice.
     // A duplicate of a walkable slice is one slice, not re-walked or counted
     // as skipped; a duplicate of an offset that failed to walk counts again.
+    // A slice whose declared load commands overlap bytes a walked slice
+    // actually parsed (or, if its walk failed, declared) is skipped, not
+    // walked; a walk stays within its declared span, so each byte is parsed
+    // at most once (#369, §11.12).
     let mut images = Vec::new();
     let mut skipped = 0usize;
     let mut seen: HashMap<u64, bool> = HashMap::new();
+    let mut walked: Vec<Range<u64>> = Vec::new();
     for off_opt in &offsets {
         let Some(off) = *off_opt else {
             skipped += 1; // this entry's own bytes lie outside what we hold
             continue;
         };
+        let span = probes.get(&off).and_then(|p| cmds_span(p, off, source_len));
         match seen.get(&off) {
             Some(true) => {}
             Some(false) => skipped += 1,
+            None if span
+                .as_ref()
+                .is_some_and(|s| walked.iter().any(|w| w.start < s.end && s.start < w.end)) =>
+            {
+                seen.insert(off, false);
+                skipped += 1;
+            }
             None => match scan_ranged_slice(
                 src,
                 off,
@@ -609,11 +622,14 @@ fn scan_ranged_fat(
                 source_len,
                 budget,
             ) {
-                Some(img) => {
+                Some((img, parsed)) => {
                     seen.insert(off, true);
+                    walked.push(parsed);
                     images.push(img);
                 }
                 None => {
+                    // `parse_thin` may fail after walking every command.
+                    walked.extend(span);
                     seen.insert(off, false);
                     skipped += 1;
                 }
@@ -628,6 +644,16 @@ fn scan_ranged_fat(
     }
 }
 
+/// The bytes `off..` a slice's header and declared load commands cover,
+/// capped at `source_len`; `None` if `probe` doesn't start with a thin header.
+fn cmds_span(probe: &[u8], off: u64, source_len: u64) -> Option<Range<u64>> {
+    let (is_64, be) = be_u32(probe, 0).and_then(thin_kind)?;
+    let header: u64 = if is_64 { 32 } else { 28 };
+    let sizeofcmds = Reader { data: probe, be }.u32(20)? as u64;
+    let end = off.saturating_add(header).saturating_add(sizeofcmds);
+    Some(off..end.min(source_len))
+}
+
 /// Parse the slice at absolute offset `off`: read its header and load
 /// commands by offset, capped to `source_len` (a declared `sizeofcmds` can
 /// overrun the object itself) and, beyond what's already held, to
@@ -637,7 +663,8 @@ fn scan_ranged_fat(
 /// out, the declared load commands run past a non-authoritative
 /// `source_len` (a truncated capture), or `sizeofcmds` is unwalkable — the
 /// caller counts that as skipped. `known` holds bytes already read from
-/// `off` (possibly none); they aren't read again.
+/// `off` (possibly none); they aren't read again. Also returns the absolute
+/// range of header and load-command bytes the walk parsed.
 fn scan_ranged_slice(
     src: &(impl ByteSource + ?Sized),
     off: u64,
@@ -645,7 +672,7 @@ fn scan_ranged_slice(
     is_fat: bool,
     source_len: u64,
     budget: &mut RangeBudget,
-) -> Option<MachOImage> {
+) -> Option<(MachOImage, Range<u64>)> {
     if off >= source_len {
         return None;
     }
@@ -686,6 +713,7 @@ fn scan_ranged_slice(
     };
     let buf = read_known(src, budget, off, want, have)?;
     let mut image = parse_thin(&buf, 0, is_64, be, is_fat)?;
+    let parsed = off..off + parsed_cmds_end(&buf, header_size, be) as u64;
 
     let rebase = |range: Option<Range<u64>>| {
         let range = range?;
@@ -703,7 +731,33 @@ fn scan_ranged_slice(
         read_signature_ranged(src, off, dataoff, datasize, source_len, budget, &mut image);
     }
 
-    Some(image)
+    Some((image, parsed))
+}
+
+/// End offset in `buf` (a thin header at 0) of the load commands
+/// `parse_thin` walks: the `cmdsize` chain over `ncmds`, stopping where the
+/// next command would pass `sizeofcmds` or the end of `buf`. Keep in step
+/// with `parse_thin`'s loop: a shorter result re-opens #369.
+fn parsed_cmds_end(buf: &[u8], header_size: usize, be: bool) -> usize {
+    let r = Reader { data: buf, be };
+    let (Some(ncmds), Some(sizeofcmds)) = (r.u32(16), r.u32(20)) else {
+        return header_size;
+    };
+    let limit = header_size
+        .saturating_add(sizeofcmds as usize)
+        .min(buf.len());
+    let mut end = header_size;
+    for _ in 0..ncmds.min(MAX_NCMDS) {
+        let next = match r.u32(end.saturating_add(4)) {
+            Some(size) if size >= 8 && end + 8 <= limit => end.saturating_add(size as usize),
+            _ => break,
+        };
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    end
 }
 
 /// Read a slice's `LC_CODE_SIGNATURE` region by its real, absolute offset and
@@ -2022,6 +2076,51 @@ pub(crate) mod tests_support {
         }
         v
     }
+
+    /// A fat file of `n` slices at distinct offsets whose single unknown
+    /// command jumps every slice into one shared block of `k` `/tmp/…`
+    /// `LC_LOAD_DYLIB`s (paths `path_len`+8 long). `reverse` lists the slices
+    /// in descending offset order in the fat table.
+    pub(crate) fn overlapping_slices(
+        n: usize,
+        k: usize,
+        path_len: usize,
+        reverse: bool,
+    ) -> Vec<u8> {
+        let stride = 64;
+        let first = (8 + 20 * n + 15) & !15;
+        let shared = first + n * stride;
+        let mut cmds = Vec::new();
+        for j in 0..k {
+            let path = format!("/tmp/{}{j:08x}", "A".repeat(path_len));
+            cmds.extend_from_slice(&lc_str_command(LC_LOAD_DYLIB, &path));
+        }
+        let end = shared + cmds.len();
+        let mut v = Vec::new();
+        v.extend_from_slice(&FAT_MAGIC.to_be_bytes());
+        v.extend_from_slice(&(n as u32).to_be_bytes());
+        for i in 0..n {
+            let off = first + if reverse { n - 1 - i } else { i } * stride;
+            for w in [0x0100_000c, i as u32, off as u32, (end - off) as u32, 0] {
+                v.extend_from_slice(&w.to_be_bytes());
+            }
+        }
+        for slot in 0..n {
+            let off = first + slot * stride;
+            v.resize(off, 0);
+            let jump = shared - (off + 32);
+            v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
+            let sizeofcmds = (jump + cmds.len()) as u32;
+            for w in [0x0100_000c, 0, 2, 1 + k as u32, sizeofcmds, 0, 0] {
+                v.extend_from_slice(&w.to_le_bytes());
+            }
+            v.extend_from_slice(&0x7fff_0000u32.to_le_bytes());
+            v.extend_from_slice(&(jump as u32).to_le_bytes());
+        }
+        v.resize(shared, 0);
+        v.extend_from_slice(&cmds);
+        v
+    }
 }
 
 #[cfg(test)]
@@ -3269,6 +3368,19 @@ mod tests {
             assert!(sect.file_range.is_some());
             assert_eq!(sect.file_range, img.text_range);
             assert!(img.segments.iter().any(|s| s.is_named(b"__LINKEDIT")));
+        }
+    }
+
+    /// Slices whose load commands overlap one already walked are skipped,
+    /// whatever the table order, so held bytes aren't re-parsed (#369).
+    #[test]
+    fn overlapping_slices_walked_once() {
+        for reverse in [false, true] {
+            let bytes = super::tests_support::overlapping_slices(64, 64, 1000, reverse);
+            let scan = scan_ranged(bytes.as_slice());
+            assert_eq!(scan.images.len(), 1, "reverse={reverse}");
+            assert_eq!(scan.skipped_slices, 63, "reverse={reverse}");
+            assert_eq!(scan.images[0].dylibs.len(), 64);
         }
     }
 }
