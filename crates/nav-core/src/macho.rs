@@ -2,7 +2,7 @@
 //! or fat/universal image and extracts the structural facts the
 //! `macho-loader-anomaly` rule and the entropy rule need — the file range of
 //! `__TEXT,__text`, dylib/rpath load paths, whether a code signature is
-//! present, and any embedded entitlements plist.
+//! present, and any embedded entitlements (XML plist and DER).
 //!
 //! Parses attacker-controlled input under the §3/§11.9 discipline — no panics,
 //! no unbounded reads, every offset bounds-checked, no external crate. Not a
@@ -47,6 +47,7 @@ const LC_CODE_SIGNATURE: u32 = 0x1d;
 // always big-endian, independent of the Mach-O's own endianness.
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
 const CSMAGIC_EMBEDDED_ENTITLEMENTS: u32 = 0xfade_7171;
+const CSMAGIC_EMBEDDED_DER_ENTITLEMENTS: u32 = 0xfade_7172;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
 /// `CSMAGIC_BLOBWRAPPER`: wraps the CMS (identity) signature blob.
 const CSMAGIC_BLOBWRAPPER: u32 = 0xfade_0b01;
@@ -55,6 +56,7 @@ const CSMAGIC_BLOBWRAPPER: u32 = 0xfade_0b01;
 // SuperBlob.
 const CSSLOT_CODEDIRECTORY: u32 = 0;
 const CSSLOT_ENTITLEMENTS: u32 = 5;
+const CSSLOT_DER_ENTITLEMENTS: u32 = 7;
 // XNU also accepts a CodeDirectory in any of 5 "alternate" slots (cs_blobs.h:
 // CSSLOT_ALTERNATE_CODEDIRECTORIES..+MAX_CODE_DIRECTORIES), used for a
 // signature carrying more than one digest algorithm's CodeDirectory. A
@@ -231,6 +233,9 @@ pub struct MachOImage {
     /// no signature, no entitlements blob in the SuperBlob, and a signature
     /// region lying past the bytes this parser holds (a truncated capture).
     pub entitlements: Option<Vec<u8>>,
+    /// DER entitlements bytes (slot 7), which macOS enforces over the XML
+    /// when present (§5.2, #371). `None` as for `entitlements`.
+    pub der_entitlements: Option<Vec<u8>>,
     /// `flags` (`CS_ADHOC` etc., `<Security/CSCommon.h>`) of the CodeDirectory
     /// xnu enforces: the strongest hash type among slot 0 and the 5 alternate
     /// slots, the first on a tie; a CodeDirectory too short or of a hash type
@@ -815,6 +820,7 @@ fn read_signature_ranged(
     {
         // `parse_thin` may already have read it from the load-command bytes.
         image.entitlements = None;
+        image.der_entitlements = None;
         image.code_directory_flags = None;
         image.has_cms_signature = false;
         image.signature_region = SignatureRegion::Unread;
@@ -827,6 +833,7 @@ fn read_signature_ranged(
     match extract_signature_facts_checked(&sig_bytes, 0, 0, datasize) {
         Some(facts) => {
             image.entitlements = facts.entitlements;
+            image.der_entitlements = facts.der_entitlements;
             image.code_directory_flags = facts.code_directory_flags;
             image.has_cms_signature = facts.has_cms_signature;
             image.signature_region = SignatureRegion::Read;
@@ -865,6 +872,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let mut dyld_environment_complete = true;
     let mut has_code_signature = false;
     let mut entitlements = None;
+    let mut der_entitlements = None;
     let mut code_directory_flags = None;
     let mut has_cms_signature = false;
     let mut code_signature = None;
@@ -944,6 +952,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
                     extract_signature_facts_checked(data, base, dataoff, datasize)
                 {
                     entitlements = facts.entitlements;
+                    der_entitlements = facts.der_entitlements;
                     code_directory_flags = facts.code_directory_flags;
                     has_cms_signature = facts.has_cms_signature;
                     SignatureRegion::Read
@@ -971,6 +980,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
         dyld_environment_complete,
         has_code_signature,
         entitlements,
+        der_entitlements,
         code_directory_flags,
         has_cms_signature,
         signature_region,
@@ -1131,6 +1141,7 @@ fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
 #[derive(Default)]
 struct SignatureFacts {
     entitlements: Option<Vec<u8>>,
+    der_entitlements: Option<Vec<u8>>,
     code_directory_flags: Option<u32>,
     has_cms_signature: bool,
 }
@@ -1145,7 +1156,7 @@ fn is_codedirectory_slot(slot_type: u32) -> bool {
             .contains(&slot_type)
 }
 
-/// Recover the entitlements, the enforced CodeDirectory's `flags`, and
+/// Recover the XML and DER entitlements, the enforced CodeDirectory's `flags`, and
 /// whether a non-empty CMS blob wrapper is present, in one bounded walk of the
 /// SuperBlob's blob index. `dataoff`/`datasize` are the `LC_CODE_SIGNATURE`
 /// fields; `base` is where the image begins in `data`. `None` if the region
@@ -1193,6 +1204,11 @@ fn extract_signature_facts_checked(
             && facts.entitlements.is_none()
         {
             facts.entitlements = extract_blob_payload(data, blob_off, sig_end);
+        } else if slot_type == CSSLOT_DER_ENTITLEMENTS
+            && magic == CSMAGIC_EMBEDDED_DER_ENTITLEMENTS
+            && facts.der_entitlements.is_none()
+        {
+            facts.der_entitlements = extract_blob_payload(data, blob_off, sig_end);
         } else if is_codedirectory_slot(slot_type) && magic == CSMAGIC_CODEDIRECTORY {
             // CodeDirectory: flags(4)@12, hashType(1)@37. xnu enforces only the
             // strongest one's flags, so a weaker decoy can't add bits (#386).
@@ -1373,12 +1389,19 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::{
-        CSMAGIC_BLOBWRAPPER, CSMAGIC_CODEDIRECTORY, CSMAGIC_EMBEDDED_ENTITLEMENTS,
-        CSMAGIC_EMBEDDED_SIGNATURE, CSSLOT_CODEDIRECTORY, CSSLOT_ENTITLEMENTS,
-        CSSLOT_SIGNATURESLOT, FAT_MAGIC, LC_CODE_SIGNATURE, LC_DYLD_ENVIRONMENT, LC_LOAD_DYLIB,
-        LC_RPATH, LC_SEGMENT, LC_SEGMENT_64, MH_CIGAM, MH_CIGAM_64,
+        CSMAGIC_BLOBWRAPPER, CSMAGIC_CODEDIRECTORY, CSMAGIC_EMBEDDED_DER_ENTITLEMENTS,
+        CSMAGIC_EMBEDDED_ENTITLEMENTS, CSMAGIC_EMBEDDED_SIGNATURE, CSSLOT_CODEDIRECTORY,
+        CSSLOT_DER_ENTITLEMENTS, CSSLOT_ENTITLEMENTS, CSSLOT_SIGNATURESLOT, FAT_MAGIC,
+        LC_CODE_SIGNATURE, LC_DYLD_ENVIRONMENT, LC_LOAD_DYLIB, LC_RPATH, LC_SEGMENT, LC_SEGMENT_64,
+        MH_CIGAM, MH_CIGAM_64,
     };
     use std::ops::Range;
+
+    /// `codesign`'s DER entitlements for `allow-dyld-environment-variables`
+    /// and `disable-library-validation`, both true (#371).
+    pub(crate) const DYLD_INJECTION_DER: &[u8] = b"py\x02\x01\x01\xb0t\
+        0;\x0c6com.apple.security.cs.allow-dyld-environment-variables\x01\x01\xff\
+        05\x0c0com.apple.security.cs.disable-library-validation\x01\x01\xff";
 
     /// Ways a complete signed Mach-O's SuperBlob can be made unwalkable.
     #[derive(Clone, Copy, Debug)]
@@ -1674,6 +1697,17 @@ pub(crate) mod tests_support {
         cds: &[(u32, u32)],
         cms_payload_len: Option<usize>,
     ) -> Vec<u8> {
+        build_signature_blob_der(entitlements_xml, None, cds, cms_payload_len)
+    }
+
+    /// As [`build_signature_blob`], plus a slot-7 DER entitlements blob after
+    /// the XML one when `der` is given. `der: None` gives identical bytes.
+    fn build_signature_blob_der(
+        entitlements_xml: Option<&[u8]>,
+        der: Option<&[u8]>,
+        cds: &[(u32, u32)],
+        cms_payload_len: Option<usize>,
+    ) -> Vec<u8> {
         let mut entries: Vec<(u32, Vec<u8>)> = Vec::new();
         for &(slot_type, flags) in cds {
             entries.push((slot_type, code_directory_blob(flags, CS_HASHTYPE_SHA256)));
@@ -1684,6 +1718,13 @@ pub(crate) mod tests_support {
             blob.extend_from_slice(&((8 + xml.len()) as u32).to_be_bytes());
             blob.extend_from_slice(xml);
             entries.push((CSSLOT_ENTITLEMENTS, blob));
+        }
+        if let Some(der) = der {
+            let mut blob = Vec::new();
+            blob.extend_from_slice(&CSMAGIC_EMBEDDED_DER_ENTITLEMENTS.to_be_bytes());
+            blob.extend_from_slice(&((8 + der.len()) as u32).to_be_bytes());
+            blob.extend_from_slice(der);
+            entries.push((CSSLOT_DER_ENTITLEMENTS, blob));
         }
         if let Some(payload_len) = cms_payload_len {
             let mut blob = Vec::new();
@@ -1896,6 +1937,35 @@ pub(crate) mod tests_support {
 
         let range = text_off as u64..(text_off + text_payload.len()) as u64;
         (v, range, sig_off)
+    }
+
+    /// As [`synth_macho_64_full_with_cd_flags`] (always signed), with a
+    /// slot-7 DER entitlements blob `der` added after the XML one, if given.
+    pub(crate) fn synth_macho_64_der(
+        text_payload: &[u8],
+        dylibs: &[&str],
+        entitlements_xml: Option<&[u8]>,
+        der: Option<&[u8]>,
+        cd_flags: Option<u32>,
+    ) -> Vec<u8> {
+        let cds: Vec<(u32, u32)> = cd_flags
+            .map(|flags| vec![(CSSLOT_CODEDIRECTORY, flags)])
+            .unwrap_or_default();
+        let (mut v, _, sig_off) =
+            synth_macho_64_full_with_cds(text_payload, dylibs, &[], true, None, &cds);
+        // Swap the trailing SuperBlob and patch LC_CODE_SIGNATURE's datasize.
+        let blob = build_signature_blob_der(entitlements_xml, der, &cds, None);
+        let mut cmd = LC_CODE_SIGNATURE.to_le_bytes().to_vec();
+        cmd.extend_from_slice(&16u32.to_le_bytes());
+        cmd.extend_from_slice(&(sig_off as u32).to_le_bytes());
+        let at = v[..sig_off]
+            .windows(cmd.len())
+            .position(|w| w == cmd)
+            .unwrap();
+        v.truncate(sig_off);
+        v[at + 12..at + 16].copy_from_slice(&(blob.len() as u32).to_le_bytes());
+        v.extend_from_slice(&blob);
+        v
     }
 
     /// A thin 64-bit Mach-O with **two** `LC_CODE_SIGNATURE` load commands:
@@ -2207,8 +2277,9 @@ pub(crate) mod tests_support {
 mod tests {
     use super::tests_support::{
         build_segments, seg, synth_fat, synth_fat_with_bogus_arches,
-        synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_duplicate_code_signature,
-        synth_macho_64_full, synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
+        synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_der,
+        synth_macho_64_duplicate_code_signature, synth_macho_64_full,
+        synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
         synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, SegSpec,
     };
     use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
@@ -2491,6 +2562,43 @@ mod tests {
         let parsed = first_image(&image).unwrap();
         assert!(parsed.has_code_signature);
         assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
+    }
+
+    /// The slot-7 DER blob is recovered alongside the XML one, thin and fat.
+    #[test]
+    fn extracts_der_entitlements() {
+        let xml = b"<plist><dict/></plist>";
+        let der = [0x70, 0x08, 0x02, 0x01, 0x01, 0xb0, 0x03, 0x01, 0x01, 0xff];
+        let thin = synth_macho_64_der(b"code", &[], Some(xml), Some(&der), Some(CS_ADHOC));
+        let parsed = first_image(&thin).unwrap();
+        assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
+        assert_eq!(parsed.code_directory_flags, Some(CS_ADHOC));
+
+        let der_only = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let parsed = first_image(&der_only).unwrap();
+        assert_eq!(parsed.entitlements, None);
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
+
+        for img in images(&synth_fat(&[&der_only, &thin])) {
+            assert_eq!(img.der_entitlements.as_deref(), Some(&der[..]));
+        }
+    }
+
+    /// A slot-7 blob with the wrong magic, or the XML magic, isn't DER.
+    #[test]
+    fn der_needs_its_magic() {
+        let der = [0x70, 0x00];
+        let mut image = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let at = image
+            .windows(4)
+            .rposition(|w| w == CSMAGIC_EMBEDDED_DER_ENTITLEMENTS.to_be_bytes())
+            .unwrap();
+        image[at..at + 4].copy_from_slice(&CSMAGIC_EMBEDDED_ENTITLEMENTS.to_be_bytes());
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.der_entitlements, None);
+        assert_eq!(parsed.entitlements, None);
+        assert_eq!(parsed.signature_region, SignatureRegion::Read);
     }
 
     #[test]
