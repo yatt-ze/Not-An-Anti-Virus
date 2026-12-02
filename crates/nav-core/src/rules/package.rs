@@ -94,10 +94,9 @@ impl InstallerScriptRule {
         let Some(archive) = parse_within(ctx, content, limits) else {
             return Ok(None); // not a package
         };
-        // Couldn't read in full => "couldn't check", never "clean" (§10, §11.8).
-        if !archive.is_complete() {
-            return Err(RuleOutcome::NotApplicable);
-        }
+        // A halted walk's entries are scanned; the halt itself is a gap, so
+        // the result is never "clean" (§10, §11.8, #362).
+        let halted = !archive.is_complete();
 
         // Read-back first, member zips from what the allowance has left past it.
         let left = usize::try_from(ctx.allowance_left()).unwrap_or(usize::MAX);
@@ -276,16 +275,17 @@ impl InstallerScriptRule {
             findings.absorb(found);
         }
 
+        let gap = unreadable || halted;
         // Nothing scored: clean only if every entry was actually read.
         if findings.descriptions.is_empty() || findings.total <= 0 {
-            return if unreadable {
+            return if gap {
                 Err(RuleOutcome::NotApplicable)
             } else {
                 Ok(None)
             };
         }
         // A finding outranks the gap, but the gap is still reported (§11.8).
-        if unreadable {
+        if gap {
             ctx.mark_incomplete(self.id());
         }
 
@@ -2054,6 +2054,36 @@ mod tests {
             .expect("evaluates")
             .is_some());
         assert!(!c.marked_incomplete("installer-script-suspicious"));
+    }
+
+    /// A TOC walk forced to halt after or inside `Scripts` still scans it,
+    /// marked incomplete (#362).
+    #[test]
+    fn halted_walk_scans_scripts() {
+        let pkgs: [&[u8]; 3] = [
+            include_bytes!(
+                "../../fixtures/suspicious/installer_curl_pipe_preinstall_depth_limit.pkg"
+            ),
+            include_bytes!(
+                "../../fixtures/suspicious/installer_curl_pipe_preinstall_entry_limit.pkg"
+            ),
+            include_bytes!(
+                "../../fixtures/suspicious/installer_curl_pipe_preinstall_open_at_halt.pkg"
+            ),
+        ];
+        for pkg in pkgs {
+            let c = ctx("s.pkg", pkg);
+            let signal = InstallerScriptRule
+                .evaluate(&c)
+                .expect("evaluates")
+                .expect("the preinstall scores");
+            assert!(
+                signal.description.contains("preinstall"),
+                "{}",
+                signal.description
+            );
+            assert!(c.marked_incomplete("installer-script-suspicious"));
+        }
     }
 
     /// A wrong block CRC does not hide the decoded bytes: libxar yields them
