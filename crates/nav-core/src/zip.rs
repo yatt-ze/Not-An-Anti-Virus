@@ -393,18 +393,40 @@ fn zip64_end(record: &[u8], at: u64) -> Option<End> {
     })
 }
 
-/// Where the reader looks for the central directory, as (start, shift): where
-/// its size puts it before the end record, if that is past the stated start
-/// (the shift a prefix adds, as Info-ZIP adjusts), then the stated start
-/// unless that is the same place.
-fn directory_starts(end: &End) -> Vec<(u64, u64)> {
+/// A place a reader starts reading a central directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Start {
+    at: u64,
+    /// Added to each record's local-header offset.
+    shift: i64,
+}
+
+impl Start {
+    /// A start at `at` for a directory said to start at `stated`.
+    fn shifted(at: u64, stated: u64) -> Option<Start> {
+        let shift = i64::try_from(i128::from(at) - i128::from(stated)).ok()?;
+        Some(Start { at, shift })
+    }
+}
+
+/// Where the reader looks for the central directory: where its size puts
+/// it before the end record, if that is past the stated start (the shift a
+/// prefix adds, as Info-ZIP adjusts), then the stated start unless that is
+/// the same place.
+fn directory_starts(end: &End) -> Vec<Start> {
     let mut starts = Vec::new();
     let actual = end.ends_at.checked_sub(end.size);
-    if let Some(delta) = actual.and_then(|a| a.checked_sub(end.stated_start)) {
-        starts.push((end.stated_start + delta, delta));
+    if let Some(start) = actual
+        .filter(|&a| a >= end.stated_start)
+        .and_then(|a| Start::shifted(a, end.stated_start))
+    {
+        starts.push(start);
     }
-    if !matches!(starts.first(), Some(&(_, 0))) {
-        starts.push((end.stated_start, 0));
+    if !matches!(starts.first(), Some(s) if s.shift == 0) {
+        starts.push(Start {
+            at: end.stated_start,
+            shift: 0,
+        });
     }
     starts
 }
@@ -836,8 +858,8 @@ impl Reader<'_> {
         }
         let ends_at = index(end.ends_at);
         let mut found = false;
-        for (start, delta) in directory_starts(&end) {
-            let (start, delta) = (index(start), index(delta));
+        for Start { at: start, shift } in directory_starts(&end) {
+            let start = index(start);
             if !sig_at(data, start, CENTRAL_SIG) {
                 continue;
             }
@@ -863,7 +885,7 @@ impl Reader<'_> {
                 }
                 at += entry.len;
                 n += 1;
-                self.central_entry(data, &entry, delta, archive, queue, by_header);
+                self.central_entry(data, &entry, shift, archive, queue, by_header);
             }
         }
         if !found {
@@ -877,15 +899,16 @@ impl Reader<'_> {
         &mut self,
         data: &[u8],
         entry: &Central,
-        delta: usize,
+        shift: i64,
         archive: &str,
         queue: &mut Vec<Item>,
         by_header: &mut HashMap<usize, Sizes>,
     ) {
         let label = member_label(archive, &entry.name);
-        let local = usize::try_from(entry.header)
-            .ok()
-            .and_then(|h| h.checked_add(delta))
+        let local = entry
+            .header
+            .checked_add_signed(shift)
+            .and_then(|h| usize::try_from(h).ok())
             .and_then(|h| Some((h, local_at(data, h)?)));
         let Some((header, local)) = local else {
             self.gap(&label, GapKind::Damaged(Damage::LocalHeaderMissing));
