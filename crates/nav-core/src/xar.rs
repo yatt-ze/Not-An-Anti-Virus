@@ -4046,6 +4046,25 @@ mod tests {
             .is_complete());
     }
 
+    /// A halt keeps every entry read before it, one still open included;
+    /// the halt alone makes the archive incomplete (#362).
+    #[test]
+    fn halt_keeps_entries() {
+        let deep = "<file><name>d</name>".repeat(4);
+        let open = format!("<file><name>done</name></file><file><name>open</name>{deep}");
+        let a = parse(&toc_xar_bytes(&open), &XarLimits::default()).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::DepthLimit));
+        let paths: Vec<&str> = a.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["done", "open", "open/d", "open/d/d", "open/d/d/d"]);
+
+        // A TOC cut off mid-entry keeps what came before the cut.
+        let cut = "<file><name>done</name></file><file><name>open</name></toc></xar>";
+        let a = parse(&toc_xar_bytes(cut), &XarLimits::default()).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::TocMalformed));
+        let paths: Vec<&str> = a.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["done", "open"]);
+    }
+
     fn declaring(n: usize) -> String {
         (0..n).map(|i| format!(r#" xmlns:p{i}="u""#)).collect()
     }

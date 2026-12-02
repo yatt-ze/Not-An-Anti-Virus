@@ -720,6 +720,22 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/installer_curl_pipe_preinstall_depth_limit.pkg": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/installer_curl_pipe_preinstall_entry_limit.pkg": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious"
+    ],
+    "completeness": "partial"
+  },
   "suspicious/installer_curl_pipe_preinstall_gzip_cut_midstream.pkg": {
     "score": 25,
     "recommendation": "notify",
@@ -773,6 +789,14 @@
       "unsigned-installer-package"
     ],
     "completeness": "complete"
+  },
+  "suspicious/installer_curl_pipe_preinstall_open_at_halt.pkg": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "installer-script-suspicious"
+    ],
+    "completeness": "partial"
   },
   "suspicious/installer_curl_pipe_preinstall_repeated_enctype.pkg": {
     "score": 25,

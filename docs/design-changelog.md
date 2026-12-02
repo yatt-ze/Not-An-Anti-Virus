@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.58 (2026-12-02):** §6.2, §11.8: a package whose xar TOC walk stops early no longer loses the `Scripts` and `Distribution` entries read before the stop. `installer-script-suspicious` used to report `NotApplicable` for any incomplete TOC, so a `curl | sh` preinstall followed by five nested junk `<file>` elements (the depth limit) or 10,001 empty ones (the entry limit) went from Notify to `Partial` with a score of 0, though libxar and Installer ignore NAV's limits. Those entries are now scanned, including one whose `<file>` element was still open at the stop (junk nested inside the `Scripts` element), and the halt is reported as a gap, so the result is the finding plus `Partial`. A later `<data>` could still have moved an open entry, so reading it is a superset that can add a finding but never make the result clean. `unsigned-installer-package` still reports `NotApplicable` for a halted TOC: a `<signature>` past the stop is unknown (#362).
+
+---
+
 **Changelog from v1.57 (2026-12-02):** §5.2: a dylib or rpath the Mach-O parser drops is now a gap. The parser stopped collecting at 256 rpaths (4096 dylibs), skipped a load path whose string offset fell outside its command and cut one over 4096 bytes to a prefix, yet the scan stayed `Complete`: 256 harmless `@executable_path/rN` rpaths followed by `/tmp/navaudit` scored no findings, while dyld and `otool -l` saw all 257. `macho-loader-anomaly` now reports `NotApplicable` (the scan `Partial`) for such an image when nothing else fires. `bundle-load-from-resources` does the same for a member that lost dylibs, or whose `@rpath/` load the kept rpaths miss while the member or main lost rpaths, so a main executable over a cap doesn't make every member `Partial` (#370).
 
 ---
