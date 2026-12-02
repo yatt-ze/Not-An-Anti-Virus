@@ -72,6 +72,28 @@ pub enum ContentSource {
     Embedded,
 }
 
+/// Names a container member: shown as `container!member`, while rules that
+/// test the name read `member` alone (#420).
+#[derive(Debug, Clone)]
+pub struct MemberLabel {
+    container: PathBuf,
+    member: String,
+}
+
+impl MemberLabel {
+    pub fn new(container: &Path, member: impl Into<String>) -> Self {
+        MemberLabel {
+            container: container.to_path_buf(),
+            member: member.into(),
+        }
+    }
+
+    /// The member `name` beneath this one: `container!member/name`.
+    pub fn join(&self, name: &str) -> Self {
+        MemberLabel::new(&self.container, format!("{}/{name}", self.member))
+    }
+}
+
 /// Where a loaded file sits: `rel`, symlink-free, beneath a held root.
 #[derive(Debug, Clone)]
 pub(crate) struct Origin {
@@ -105,6 +127,9 @@ pub struct ScanContext {
     /// (§11.7). `None` for embedded content or when the stat failed at load.
     pub identity: Option<ObjectIdentity>,
     pub source: ContentSource,
+    /// A member's name inside its container, set by
+    /// [`ScanContext::from_member`]; `None` otherwise.
+    pub(crate) member_name: Option<PathBuf>,
     /// The handle `content` was read through, for a real file — kept so
     /// [`ScanContext::read_at`] and [`ScanContext::for_each_window`] read the
     /// same object `identity` describes, never a fresh open by path (§11.7).
@@ -256,6 +281,16 @@ impl ScanContext {
         }
     }
 
+    /// [`Self::from_embedded_bytes`] for a container member, labelled
+    /// `container!member` and keeping the member's own name for rules.
+    pub fn from_member(label: MemberLabel, content: Vec<u8>, truncated: bool) -> Self {
+        let shown = format!("{}!{}", label.container.display(), label.member);
+        ScanContext {
+            member_name: Some(PathBuf::from(label.member)),
+            ..Self::from_embedded_bytes(shown, content, truncated)
+        }
+    }
+
     /// No content, no file, empty caches: the base every constructor fills
     /// in, so the field list lives in one place.
     fn empty(path: PathBuf, source: ContentSource) -> Self {
@@ -266,6 +301,7 @@ impl ScanContext {
             file_len: None,
             identity: None,
             source,
+            member_name: None,
             file: None,
             origin: None,
             codesign_dv_cache: OnceLock::new(),

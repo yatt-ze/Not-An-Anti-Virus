@@ -18,7 +18,7 @@ use super::{
     embedded_content_ruleset, shown_text, LaunchdPersistenceRule, Rule, RuleOutcome,
     UninspectedContainerRule, ZipMemberRule,
 };
-use crate::context::ScanContext;
+use crate::context::{MemberLabel, ScanContext};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
@@ -343,7 +343,7 @@ struct ScriptFindings {
 impl ScriptFindings {
     /// Scans `bytes` with the embedded-content rules; each signal is recorded
     /// as `"{prefix}: {description}"`. `truncated` if `bytes` is a prefix.
-    fn scan(&mut self, label: String, bytes: Vec<u8>, prefix: &str, truncated: bool) {
+    fn scan(&mut self, label: MemberLabel, bytes: Vec<u8>, prefix: &str, truncated: bool) {
         let result = scan_embedded_bytes(label, bytes, truncated, &embedded_content_ruleset());
         self.record(prefix, &result.signals);
     }
@@ -388,7 +388,7 @@ fn scan_scripts_entry(
 ) -> (Result<(), RuleOutcome>, bool) {
     let total = max_member_bytes.saturating_mul(SCANNED_ENTRY_MULTIPLE);
     let mut sink = ScriptsSink {
-        label: format!("{}!{}", ctx.path.display(), entry.path),
+        label: MemberLabel::new(&ctx.path, entry.path.as_str()),
         scan_left: total,
         later_scan_left: total,
         zips,
@@ -505,7 +505,7 @@ const LATER_MEMBER_NOTE: &str = " (later gzip member, not run by Installer)";
 /// later members as cpio, scanning members as they complete.
 struct ScriptsSink<'z> {
     /// `{file}!{entry path}`.
-    label: String,
+    label: MemberLabel,
     /// Bytes still to scan of the first member's members other than install
     /// scripts.
     scan_left: usize,
@@ -582,7 +582,13 @@ impl ScriptsPart {
         }
     }
 
-    fn push(&mut self, label: &str, bytes: &[u8], scan_left: &mut usize, zips: &mut ZipAllowance) {
+    fn push(
+        &mut self,
+        label: &MemberLabel,
+        bytes: &[u8],
+        scan_left: &mut usize,
+        zips: &mut ZipAllowance,
+    ) {
         let members = self.walk.push(bytes);
         self.scanned.scan_members(label, members, scan_left, zips);
     }
@@ -592,7 +598,7 @@ impl ScriptsPart {
     /// `gap` if the bytes walked stop short of the stream's end.
     fn finish(
         self,
-        label: &str,
+        label: &MemberLabel,
         unparsed: &str,
         gap: bool,
         scan_left: &mut usize,
@@ -605,7 +611,7 @@ impl ScriptsPart {
             cpio::StreamEnd::NotCpio { raw, more } => {
                 if !raw.is_empty() {
                     let cut = more || gap;
-                    scanned.scan_member(label.to_string(), raw, unparsed, cut, zips);
+                    scanned.scan_member(label.clone(), raw, unparsed, cut, zips);
                 }
             }
             cpio::StreamEnd::Archive { halted, cut_short } => {
@@ -629,7 +635,7 @@ impl ScriptsScanned {
     /// install scripts are scanned only while `scan_left` lasts.
     fn scan_members(
         &mut self,
-        label: &str,
+        label: &MemberLabel,
         members: Vec<cpio::StreamedMember>,
         scan_left: &mut usize,
         zips: &mut ZipAllowance,
@@ -665,7 +671,7 @@ impl ScriptsScanned {
                 cpio::MemberEnd::OverCap | cpio::MemberEnd::CutShort => " (cut short)",
             };
             self.scan_member(
-                format!("{label}/{}", member.name),
+                label.join(&member.name),
                 member.data,
                 &format!(
                     "install script {}{}{cut_note}",
@@ -683,13 +689,13 @@ impl ScriptsScanned {
     /// zip's are. Sets `nested_gap` for what could not be read (§6.2).
     fn scan_member(
         &mut self,
-        label: String,
+        label: MemberLabel,
         bytes: Vec<u8>,
         prefix: &str,
         truncated: bool,
         zips: &mut ZipAllowance,
     ) {
-        let ctx = ScanContext::from_embedded_bytes(label, bytes, truncated);
+        let ctx = ScanContext::from_member(label, bytes, truncated);
         self.nested_gap |= !unread_container_reasons(&ctx).is_empty();
         let read = zips.inspect(&ctx).is_some();
         if read {
@@ -1042,7 +1048,7 @@ fn scan_distribution_entry(
         .read_entry_partial(ctx, archive, entry)
         .map_err(|_| RuleOutcome::NotApplicable)?;
     // The `.js` suffix makes `classify_text` treat even a short buffer as script.
-    let label = format!("{}!{}.js", ctx.path.display(), entry.path);
+    let label = MemberLabel::new(&ctx.path, format!("{}.js", entry.path));
     let decoded = utf16_to_utf8(&raw);
     let text = decoded.as_deref().unwrap_or(&raw);
     let mut pieces = Vec::new();
@@ -1421,7 +1427,7 @@ fn percent_decode(s: &str) -> Option<String> {
 }
 
 /// Records the interpreter launch and content-rule findings in `js`.
-fn scan_distribution_text(label: String, js: Vec<u8>, findings: &mut ScriptFindings) {
+fn scan_distribution_text(label: MemberLabel, js: Vec<u8>, findings: &mut ScriptFindings) {
     if js.is_empty() {
         return;
     }

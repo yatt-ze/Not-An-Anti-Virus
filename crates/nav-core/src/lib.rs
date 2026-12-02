@@ -46,7 +46,7 @@ pub mod xml;
 pub mod zip;
 
 pub use bundle::BundleLayout;
-pub use context::{ContentSource, ScanContext};
+pub use context::{ContentSource, MemberLabel, ScanContext};
 pub use cpio::{CpioArchive, CpioEntry, CpioHalt, CpioLimits};
 pub use inflate::{
     gzip_decompress, gzip_decompress_consumed, gzip_decompress_partial, inflate, zlib_decompress,
