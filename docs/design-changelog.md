@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.66 (2026-12-02):** §5.8, §11.8: a bundle whose `Contents/Info.plist` exists but can't be read (a symlink, a failed read), is over 1 MiB, or doesn't parse keeps the naming-convention guess for its main executable and now records a `bundle-signer-mismatch` gap on the Info.plist's result (else the guessed main's), so the bundle reads `Partial`, not `Complete` on a decoy (#399). CoreFoundation reads such a plist, so the real `CFBundleExecutable` was unseen. A plist that parses but names no file in `Contents/MacOS` is no gap: CoreFoundation sees the same. No new rule, id or weight.
+
+---
+
 **Changelog from v1.65 (2026-12-02):** §6.2, §11.8: a cpio archive ends only at `TRAILER!!!` with its NUL (namesize 11), in `cpio::parse` and `CpioStream` (#379). A NUL-less `TRAILER!!!` ended NAV's walk, while libarchive (`cpio -it`, `bsdtar`) lists it as a member and extracts a `postinstall` after it, so a package read `Complete`, no action, with that script unseen. It is now an ordinary member and the walk reads on. `ditto -x` and `pkgutil --expand-full` reject the archive, so there is no reader whose view goes past NAV's and no gap is recorded. No new rule, id or weight.
 
 ---

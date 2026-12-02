@@ -281,6 +281,9 @@ pub fn scan_target_with_budget(
             });
         let (mut results, byte_limit, _, facts) = scan_members(&anchor, path, &to_scan, budget);
         apply_bundle_signals(&mut results, facts, path, layout.main_executable.as_deref());
+        if layout.info_plist_unread {
+            flag_guessed_main(&mut results, path, layout.main_executable.as_deref());
+        }
         return Ok(TargetScan {
             root: path.to_path_buf(),
             kind: TargetKind::Bundle,
@@ -434,16 +437,34 @@ fn apply_bundle_signals(
                 result.signals.push(signal);
                 (result.score, result.recommendation) = score_signals(&result.signals);
             }
-            Finding::NotApplicable(rule) => {
-                result
-                    .coverage_gaps
-                    .push(CoverageGap::RuleNotApplicable { rule: rule.into() });
-                if result.completeness == ScanCompleteness::Complete {
-                    result.completeness = ScanCompleteness::Partial;
-                    result.confidence = EvidenceConfidence::Medium;
-                }
-            }
+            Finding::NotApplicable(rule) => add_rule_gap(result, rule),
         }
+    }
+}
+
+/// Record `rule` as not applicable on `result` (once) and lower it from `Complete`.
+fn add_rule_gap(result: &mut ScanResult, rule: &str) {
+    let gap = CoverageGap::RuleNotApplicable { rule: rule.into() };
+    if !result.coverage_gaps.contains(&gap) {
+        result.coverage_gaps.push(gap);
+    }
+    if result.completeness == ScanCompleteness::Complete {
+        result.completeness = ScanCompleteness::Partial;
+        result.confidence = EvidenceConfidence::Medium;
+    }
+}
+
+/// An unread Info.plist leaves the main executable a guess, so the signer
+/// rule couldn't judge it (§11.8). The gap goes on the Info.plist's result,
+/// else the guessed main's; a budget-skipped plist already reads as such.
+fn flag_guessed_main(results: &mut [ScanResult], root: &Path, main: Option<&Path>) {
+    let plist = root.join("Contents/Info.plist");
+    let hit = results
+        .iter()
+        .position(|r| r.path == plist)
+        .or_else(|| main.and_then(|m| results.iter().position(|r| r.path == m)));
+    if let Some(i) = hit {
+        add_rule_gap(&mut results[i], bundle_signals::MISMATCH_ID);
     }
 }
 
@@ -662,6 +683,35 @@ mod tests {
         let deep = scan_target(dir.path(), true).unwrap();
         assert_eq!(deep.results.len(), 3);
         assert!(deep.results.iter().any(|r| r.path.ends_with("sub/c.txt")));
+    }
+
+    /// A >1 MiB Info.plist naming `real` is unread, so the guessed `Decoy`
+    /// main isn't judged: the plist's result is `Partial` with the signer gap.
+    #[test]
+    fn oversized_plist_gap() {
+        let dir = TempDir::new("bundle-bigplist");
+        let app = dir.path().join("Decoy.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS/Decoy"), b"#!/bin/sh\n").unwrap();
+        fs::write(app.join("Contents/MacOS/real"), b"#!/bin/sh\n").unwrap();
+        let plist = format!(
+            "<?xml version=\"1.0\"?><plist><!--{}--><dict><key>CFBundleExecutable</key>\
+             <string>real</string></dict></plist>",
+            "x".repeat(1 << 20)
+        );
+        fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+
+        let scan = scan_target(&app, false).unwrap();
+        assert_eq!(scan.primary, Some(app.join("Contents/MacOS/Decoy")));
+        let r = scan
+            .results
+            .iter()
+            .find(|r| r.path.ends_with("Contents/Info.plist"))
+            .unwrap();
+        assert_ne!(r.completeness, ScanCompleteness::Complete);
+        assert!(r.coverage_gaps.contains(&CoverageGap::RuleNotApplicable {
+            rule: "bundle-signer-mismatch".into()
+        }));
     }
 
     #[test]
