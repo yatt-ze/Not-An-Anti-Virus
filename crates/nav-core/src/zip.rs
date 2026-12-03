@@ -11,6 +11,7 @@
 //! Hand-written per §3: every offset is bounds-checked and nothing panics.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -214,6 +215,7 @@ pub struct ZipRead {
 /// reading of which a directory a reader finds names a local header
 /// ([`finds_member`]). `None` if a read in range fails.
 pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
+    let budget = Cell::new(MAX_PROBE_BYTES);
     let len = src.source_len();
     let head = src.read_range(0, len.min(4) as usize)?;
     if head.starts_with(LOCAL_SIG) {
@@ -228,7 +230,8 @@ pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
     let tail = src.read_range(tail_at, tail_len as usize)?;
     let reaching = end_candidates(&tail).find(|&p| comment_end(&tail, p) == Some(tail.len()));
     if let Some(pos) = reaching {
-        let found = &mut |end: &End| Some(finds_directory(src, end)? || finds_member(src, end)?);
+        let found =
+            &mut |end: &End| Some(finds_directory(src, end)? || finds_member(src, end, &budget)?);
         if any_reading(src, &tail[pos..], tail_at + pos as u64, found)? {
             return Some(true);
         }
@@ -237,7 +240,7 @@ pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
         .next()
         .filter(|&p| Some(p) != reaching);
     if let Some(pos) = last {
-        let found = &mut |end: &End| finds_member(src, end);
+        let found = &mut |end: &End| finds_member(src, end, &budget);
         if any_reading(src, &tail[pos..], tail_at + pos as u64, found)? {
             return Some(true);
         }
@@ -283,11 +286,11 @@ fn any_reading<S: ByteSource + ?Sized>(
 }
 
 /// Whether a directory at one of `end`'s [`directory_starts`] names a local
-/// header ([`names_local_header`]); yes when libarchive's search runs past
-/// [`MAX_RECORD_SEARCH`]. `None` if a read in range fails.
-fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End) -> Option<bool> {
+/// header ([`names_local_header`]); yes when `budget` runs out first
+/// ([`MAX_PROBE_BYTES`]). `None` if a read in range fails.
+fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End, budget: &Cell<u64>) -> Option<bool> {
     let searched = match end.search_from() {
-        Some(from) => match next_record(src, from)? {
+        Some(from) => match next_record(src, from, budget)? {
             Search::Found(at) => Some(at),
             Search::NotFound => None,
             Search::TooFar => return Some(true),
@@ -295,7 +298,7 @@ fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End) -> Option<bool> {
         None => None,
     };
     for start in directory_starts(end, searched) {
-        if names_local_header(src, start)? {
+        if names_local_header(src, start, budget)? {
             return Some(true);
         }
     }
@@ -318,8 +321,13 @@ fn header_offsets(header: u64, shift: i64) -> [Option<u64>; 2] {
 
 /// Whether a directory record at `start`, or one of those after it while
 /// they parse, has a local header where [`header_offsets`] look. Yes past
-/// [`MAX_PROBED_RECORDS`]. `None` if a read in range fails.
-fn names_local_header<S: ByteSource + ?Sized>(src: &S, start: Start) -> Option<bool> {
+/// [`MAX_PROBED_RECORDS`], or when `budget` can't cover a record. `None` if
+/// a read in range fails.
+fn names_local_header<S: ByteSource + ?Sized>(
+    src: &S,
+    start: Start,
+    budget: &Cell<u64>,
+) -> Option<bool> {
     let mut at = start.at;
     for _ in 0..MAX_PROBED_RECORDS {
         let Some(fixed) = read_within(src, at, CENTRAL_LEN)? else {
@@ -332,6 +340,10 @@ fn names_local_header<S: ByteSource + ?Sized>(src: &S, start: Start) -> Option<b
             .iter()
             .filter_map(|&field| le_u16(&fixed, field))
             .fold(CENTRAL_LEN, |len, n| len + usize::from(n));
+        let Some(left) = budget.get().checked_sub(len as u64) else {
+            return Some(true);
+        };
+        budget.set(left);
         let Some(record) = read_within(src, at, len)? else {
             return Some(false);
         };
@@ -637,30 +649,34 @@ fn first_records(data: &[u8], bases: &[u64]) -> HashMap<u64, Option<u64>> {
     found
 }
 
-/// Bytes [`next_record`] searches from one place before giving up (§11.12).
-const MAX_RECORD_SEARCH: u64 = 8 << 20;
+/// Bytes one [`is_zip_format`] call reads across all its [`next_record`]
+/// searches and [`names_local_header`] records (§11.12).
+const MAX_PROBE_BYTES: u64 = 8 << 20;
 
 /// What [`next_record`] reached.
 enum Search {
     Found(u64),
     NotFound,
-    /// [`MAX_RECORD_SEARCH`] bytes, with no signature.
+    /// The budget ran out before a signature.
     TooFar,
 }
 
 /// The first directory or end record signature at or after `from` in
-/// `src`, as [`first_records`] finds it in memory. `None` if a read fails.
-fn next_record<S: ByteSource + ?Sized>(src: &S, from: u64) -> Option<Search> {
+/// `src`, as [`first_records`] finds it in memory, each chunk charged to
+/// `budget`. `None` if a read fails.
+fn next_record<S: ByteSource + ?Sized>(src: &S, from: u64, budget: &Cell<u64>) -> Option<Search> {
     const CHUNK: u64 = 64 * 1024;
     let mut at = from;
     loop {
-        if at - from >= MAX_RECORD_SEARCH {
-            return Some(Search::TooFar);
-        }
         let len = src.source_len().saturating_sub(at).min(CHUNK);
         if len < END_SIG.len() as u64 {
             return Some(Search::NotFound);
         }
+        let len = len.min(budget.get());
+        if len < END_SIG.len() as u64 {
+            return Some(Search::TooFar);
+        }
+        budget.set(budget.get() - len);
         let chunk = src.read_range(at, len as usize)?;
         if let Some(p) = (0..chunk.len()).find(|&p| ends_stream(&chunk, p)) {
             return Some(Search::Found(at + p as u64));
@@ -3921,6 +3937,49 @@ mod tests {
                 assert_ne!(is_zip_format(&src), Some(false), "zip {i}, read {fail}");
             }
         }
+    }
+
+    /// `data`, summing the bytes asked of it.
+    struct CountingRead<'d> {
+        data: &'d [u8],
+        read: Cell<u64>,
+    }
+
+    impl ByteSource for CountingRead<'_> {
+        fn source_len(&self) -> u64 {
+            self.data.source_len()
+        }
+
+        fn read_range(&self, off: u64, len: usize) -> Option<Cow<'_, [u8]>> {
+            self.read.set(self.read.get() + len as u64);
+            self.data.read_range(off, len)
+        }
+    }
+
+    /// Detection's searches share one budget: three ~7 MiB searches (the
+    /// classic, named Zip64 and before-locator readings) exhaust it, and
+    /// running out counts as a zip (§11.12).
+    #[test]
+    fn probe_budget_shared() {
+        let mut data = vec![0; 7 << 20];
+        data.extend(CENTRAL_SIG);
+        data.extend([0; CENTRAL_LEN - 4]);
+        let zip64_at = data.len() as u64;
+        data.extend(zip64_record(0, 0, 1));
+        data.extend(locator(zip64_at));
+        let end_at = data.len() as u32;
+        data.extend(END_SIG);
+        data.extend([0; 8]);
+        data.extend(end_at.to_le_bytes());
+        data.extend(0u32.to_le_bytes());
+        data.extend(0u16.to_le_bytes());
+        let src = CountingRead {
+            data: &data,
+            read: Cell::new(0),
+        };
+        assert_eq!(is_zip_format(&src), Some(true));
+        let most = MAX_PROBE_BYTES + 2 * END_SEARCH_LEN as u64;
+        assert!(src.read.get() <= most, "{} read", src.read.get());
     }
 
     /// `a.txt`, then a directory record past the count of 1 named `ghost`,

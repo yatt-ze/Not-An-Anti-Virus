@@ -74,6 +74,7 @@ Each item has one class, by what changing it puts at risk.
 | ZipLimits.max_read_back_bytes | 256 MiB | nav-core/src/zip.rs:82 | Read-back budget | Resource |
 | ZipLimits.max_ratio | 300:1 | nav-core/src/zip.rs:83 | Per-member ratio | Resource |
 | ZIP ENTRY_COST | 1024 B | nav-core/src/zip.rs:52 | Fixed charge per member | Resource |
+| ZIP MAX_PROBE_BYTES | 8 MiB | nav-core/src/zip.rs:654 | Bytes read per file by zip detection's searches and record probes | Resource |
 | ZIP MAX_GAPS | 64 | nav-core/src/zip.rs:55 | Gap records kept | Operational |
 | CpioLimits.max_entries | 1024 | nav-core/src/cpio.rs:37 | Cpio members | Resource |
 | CpioLimits.max_total_bytes | 4 MiB | nav-core/src/cpio.rs:38 | Bytes per cpio archive | Resource |

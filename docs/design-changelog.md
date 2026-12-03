@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.74 (2026-12-03):** §6.2, §11.12: zip detection's reads share one 8 MiB budget per file (`MAX_PROBE_BYTES`). Before, each of libarchive's forward searches for the directory was capped at 8 MiB, but one file could run about six of them (two end records, each with its classic, locator-named Zip64 and before-locator readings), plus up to 64 directory records of up to ~196 KiB read from each start, all on every scanned file. Now every search chunk and every probed directory record is charged to the one budget; running out still counts as a zip (fail closed, as a search past its cap did), and the 64-record limit stays (#413).
+
+---
+
 **Changelog from v1.73 (2026-12-03):** §6.2: the zip reader reads an end record's own values beside a signed Zip64 record unless Info-ZIP would take that record, instead of dropping them whenever the named record is signed. Measured with macOS 27.2 `/usr/bin/unzip`: it takes the Zip64 record (the named one, or the one just before the locator when the named offset has no signature) only when every classic count, size and start field holds the all-ones marker or equals the Zip64 value, and then ends the directory at the Zip64 record; when one disagrees it ignores the record and reads the classic values from the end record's position. A Zip64 record naming a one-entry decoy directory beside a classic record saying two let unzip extract a `run.sh` NAV never read, with no gap. NAV now reads it. The classic values are dropped only when a classic field holds a marker and both Info-ZIP and libarchive take the signed named record. Read raw, a marker value would make a real Zip64 directory look short, but bsdtar reads the classic values itself when its locator or record checks fail (#363).
 
 ---
