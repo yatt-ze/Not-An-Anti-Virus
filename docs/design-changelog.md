@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.75 (2026-12-03):** §5.2: recorded why a repeated entitlements blob needs no special scoring. NAV keeps the first usable slot-5 and slot-7 blob. Measured on macOS 27.2 with an ad-hoc, hardened-runtime test binary: a SuperBlob with two slot-7 (or two slot-5) entries, in either order and with the special-slot hash on either one, is rejected by the kernel (`multiple der entitlements blobs`, EBADEXEC) and AMFI kills the exec as unsigned; `codesign -v` still accepts it when the hash matches the first entry. Neither copy is ever enforced, so a harmless first blob can't hide a dangerous second one. No behaviour change (#417).
+
+---
+
 **Changelog from v1.74 (2026-12-03):** §6.2, §11.12: zip detection's reads share one 8 MiB budget per file (`MAX_PROBE_BYTES`). Before, each of libarchive's forward searches for the directory was capped at 8 MiB, but one file could run about six of them (two end records, each with its classic, locator-named Zip64 and before-locator readings), plus up to 64 directory records of up to ~196 KiB read from each start, all on every scanned file. Now every search chunk and every probed directory record is charged to the one budget; running out still counts as a zip (fail closed, as a search past its cap did), and the 64-record limit stays (#413).
 
 ---
