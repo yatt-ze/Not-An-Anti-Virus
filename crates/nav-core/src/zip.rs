@@ -51,6 +51,7 @@ const AES: u16 = 99;
 const ZIP64_EXTRA: u16 = 0x0001;
 /// Info-ZIP Unicode Path: version, CRC-32 of the raw name, UTF-8 name.
 const UNICODE_PATH_EXTRA: u16 = 0x7075;
+/// The Zip64 marker in a classic 16-bit entry count.
 const U16_MAX: u64 = 0xFFFF;
 const U32_MAX: u64 = 0xFFFF_FFFF;
 
@@ -483,16 +484,15 @@ fn libarchive_zip64(locator: &[u8], record: &[u8], room: u64) -> bool {
 /// The readings of the end record at `pos` in `data`: the Zip64 record a
 /// locator before it names (with its signature, or as libarchive takes it
 /// without one), the one just before the locator, and the record's own
-/// values unless Info-ZIP takes the first signed one ([`info_zip_takes`])
-/// and they hold a marker. At most three; empty if the end record is cut
-/// short.
+/// values unless they hold a marker and both Info-ZIP ([`info_zip_takes`])
+/// and libarchive take the signed named record. At most three; empty if the
+/// end record is cut short.
 fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
     let Some(end) = data.get(pos..).and_then(|r| classic_end(r, pos as u64)) else {
         return Vec::new();
     };
     let mut readings: Vec<End> = Vec::new();
     let mut classic = true;
-    let mut signed = false;
     let locator = pos
         .checked_sub(LOCATOR_LEN)
         .and_then(|at| data.get(at..pos))
@@ -511,11 +511,12 @@ fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
             let Some(zip64) = zip64_end(record, at as u64).filter(|_| taken) else {
                 continue;
             };
-            if has_sig && !signed {
-                signed = true;
-                // Unmarked agreeing values still give libarchive and Python
-                // a classic start at the end record's own position.
-                classic = !(info_zip_takes(&end, &zip64) && has_marker(&end));
+            if has_sig && unsigned_ok {
+                // Kept for libarchive (and Python) unless it reads this
+                // record too, and for unmarked values' own start position.
+                classic = !(info_zip_takes(&end, &zip64)
+                    && has_marker(&end)
+                    && libarchive_zip64(locator, record, record.len() as u64));
             }
             if !readings.contains(&zip64) {
                 readings.push(zip64);
