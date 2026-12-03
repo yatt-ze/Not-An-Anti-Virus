@@ -51,6 +51,7 @@ const AES: u16 = 99;
 const ZIP64_EXTRA: u16 = 0x0001;
 /// Info-ZIP Unicode Path: version, CRC-32 of the raw name, UTF-8 name.
 const UNICODE_PATH_EXTRA: u16 = 0x7075;
+const U16_MAX: u64 = 0xFFFF;
 const U32_MAX: u64 = 0xFFFF_FFFF;
 
 /// Budget charged for each member started, decoded or not.
@@ -442,6 +443,7 @@ fn end_records(data: &[u8]) -> Vec<usize> {
 }
 
 /// What the end records say about the central directory.
+#[derive(Debug, PartialEq, Eq)]
 struct End {
     /// Where the central directory says it starts, before any prefix shift.
     stated_start: u64,
@@ -481,13 +483,14 @@ fn libarchive_zip64(locator: &[u8], record: &[u8], room: u64) -> bool {
 /// The readings of the end record at `pos` in `data`: the Zip64 record a
 /// locator before it names (with its signature, or as libarchive takes it
 /// without one), the one just before the locator, and the record's own
-/// values unless the named record is signed. At most three; empty if the
-/// end record is cut short.
+/// values unless Info-ZIP takes the first signed one ([`info_zip_takes`]).
+/// At most three; empty if the end record is cut short.
 fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
     let Some(end) = data.get(pos..).and_then(|r| classic_end(r, pos as u64)) else {
         return Vec::new();
     };
-    let mut readings = Vec::new();
+    let mut readings: Vec<End> = Vec::new();
+    let mut classic = true;
     let mut signed = false;
     let locator = pos
         .checked_sub(LOCATOR_LEN)
@@ -507,16 +510,29 @@ fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
             let Some(zip64) = zip64_end(record, at as u64).filter(|_| taken) else {
                 continue;
             };
-            signed |= has_sig && unsigned_ok;
-            if !readings.iter().any(|r: &End| r.ends_at == zip64.ends_at) {
+            if has_sig && !signed {
+                signed = true;
+                classic = !info_zip_takes(&end, &zip64);
+            }
+            if !readings.contains(&zip64) {
                 readings.push(zip64);
             }
         }
     }
-    if !signed {
+    if classic {
         readings.push(end);
     }
     readings
+}
+
+/// Whether Info-ZIP reads signed Zip64 record `zip64` in place of classic
+/// `end`: only when each classic field holds the all-ones marker or agrees
+/// with it. Otherwise it reads `end` alone, at its own position (#363).
+fn info_zip_takes(end: &End, zip64: &End) -> bool {
+    let agrees = |classic: u64, marker: u64, wide: u64| classic == marker || classic == wide;
+    agrees(end.entries, U16_MAX, zip64.entries)
+        && agrees(end.size, U32_MAX, zip64.size)
+        && agrees(end.stated_start, U32_MAX, zip64.stated_start)
 }
 
 /// The values of the classic end record `record`, which is at `pos`.
@@ -2950,6 +2966,7 @@ mod tests {
         cases.push(("decoy end record after the real one", trailing_decoy_end()));
         cases.extend(forward_search_cases());
         cases.push(("unsigned zip64 record libarchive takes", unsigned_zip64()));
+        cases.push(("zip64 end decoy before the directory", zip64_decoy_end()));
         cases.push(("unshifted local header offset", unshifted_header(b"")));
         cases.push((
             "unshifted local header offset, trailing newline",
@@ -3087,7 +3104,7 @@ mod tests {
     /// name: fuzz seeds, kept out of the extractor check.
     fn gap_cases() -> Vec<(&'static str, Vec<u8>)> {
         vec![
-            ("zip64 end decoy before the directory", zip64_decoy_end()),
+            ("zip64 end decoy, classic markers", marked_decoy_end()),
             ("record over the end record", straddling_record()),
             ("record past the count cut short", cut_record(32)),
         ]
@@ -3572,6 +3589,15 @@ mod tests {
         zip
     }
 
+    /// [`zip64_decoy_end`] with every classic field set to the all-ones
+    /// marker, so each reading takes the decoy's count of 1.
+    fn marked_decoy_end() -> Vec<u8> {
+        let mut zip = zip64_decoy_end();
+        let end = zip.len() - END_LEN;
+        zip[end + 8..end + 20].copy_from_slice(&[0xFF; 12]);
+        zip
+    }
+
     /// `run.sh` ([`DECOYED`]) after a prefix holding an empty Zip64 record
     /// the locator names; the real one (1 entry) sits before the locator,
     /// and the commented classic record says `count`.
@@ -3912,7 +3938,7 @@ mod tests {
     /// directory short rather than being dropped without a word.
     #[test]
     fn past_end_record_gap() {
-        let (_, r) = read_all(&zip64_decoy_end());
+        let (_, r) = read_all(&marked_decoy_end());
         let short = GapKind::Damaged(Damage::CentralDirectoryShort);
         assert!(kinds(&r).contains(&short), "{r:?}");
     }
@@ -3962,5 +3988,80 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         let missing = GapKind::Damaged(Damage::LocalHeaderMissing);
         assert!(!kinds(&r).contains(&missing), "{r:?}");
+    }
+
+    /// Whether `r` has a gap for a damaged or disagreeing directory.
+    fn damaged(r: &ZipRead) -> bool {
+        r.gaps
+            .iter()
+            .any(|g| matches!(g.kind, GapKind::Damaged(_) | GapKind::Disagree(_)))
+    }
+
+    /// Beside a signed Zip64 record whose count disagrees with the classic
+    /// record's, Info-ZIP reads the classic record, so both are read (#363).
+    #[test]
+    fn disagreeing_reads_both() {
+        let zip = zip64_decoy_end();
+        let end = zip.len() - END_LEN;
+        let readings = end_readings(&zip, end);
+        assert!(
+            readings.iter().any(|e| e.zip64 && e.entries == 1),
+            "{readings:?}"
+        );
+        assert!(readings
+            .iter()
+            .any(|e| !e.zip64 && e.entries == 2 && e.ends_at == end as u64));
+        let (seen, r) = read_all(&zip);
+        let names: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+        assert!(
+            names.contains(&"a.txt") && names.contains(&"run.sh"),
+            "{r:?}"
+        );
+        assert!(has_bytes(&seen, DECOYED), "{r:?}");
+    }
+
+    /// A Zip64 archive whose classic fields all hold markers reads as the
+    /// Zip64 record alone, in full.
+    #[test]
+    fn zip64_markers_only() {
+        let specs = [Spec::stored("a", b"one"), Spec::deflated("b", b"two")];
+        let layout = Layout {
+            zip64: true,
+            ..Layout::default()
+        };
+        let zip = build(&specs, &layout);
+        let readings = end_readings(&zip, zip.len() - END_LEN);
+        assert_eq!(readings.len(), 1, "{readings:?}");
+        assert!(readings[0].zip64);
+        let (seen, r) = read_all(&zip);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(!damaged(&r), "{r:?}");
+    }
+
+    /// [`plain`] `a` with a Zip64 end record saying `entries` and the
+    /// classic start set to the all-ones marker.
+    fn start_marked(entries: u64) -> Vec<u8> {
+        let mut zip = with_zip64_end(plain(&[Spec::stored("a", b"alpha")]), entries, None);
+        let end = zip.len() - END_LEN;
+        zip[end + 16..end + 20].copy_from_slice(&[0xFF; 4]);
+        zip
+    }
+
+    /// With only the start marked, Info-ZIP takes the Zip64 record when the
+    /// count and size agree with it, and the classic record when they do not.
+    #[test]
+    fn partial_marker_agreement() {
+        let agree = start_marked(1);
+        let readings = end_readings(&agree, agree.len() - END_LEN);
+        assert!(readings.iter().all(|e| e.zip64), "{readings:?}");
+        let (seen, r) = read_all(&agree);
+        assert!(has_bytes(&seen, b"alpha"), "{r:?}");
+        assert!(!damaged(&r), "{r:?}");
+        let disagree = start_marked(2);
+        let readings = end_readings(&disagree, disagree.len() - END_LEN);
+        assert!(
+            readings.iter().any(|e| e.stated_start == U32_MAX),
+            "{readings:?}"
+        );
     }
 }
