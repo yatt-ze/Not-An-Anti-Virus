@@ -49,6 +49,8 @@ const BZIP2: u16 = 12;
 const AES: u16 = 99;
 
 const ZIP64_EXTRA: u16 = 0x0001;
+/// Info-ZIP Unicode Path: version, CRC-32 of the raw name, UTF-8 name.
+const UNICODE_PATH_EXTRA: u16 = 0x7075;
 const U32_MAX: u64 = 0xFFFF_FFFF;
 
 /// Budget charged for each member started, decoded or not.
@@ -655,6 +657,8 @@ struct Local<'d> {
     start: usize,
     /// It carries a Zip64 extra field, so a data descriptor has 8-byte sizes.
     zip64: bool,
+    /// See [`unicode_name`].
+    unicode: Option<&'d [u8]>,
 }
 
 fn local_at(data: &[u8], at: usize) -> Option<Local<'_>> {
@@ -684,6 +688,7 @@ fn local_at(data: &[u8], at: usize) -> Option<Local<'_>> {
         usize,
         start: extra_at + extra_len,
         zip64: zip64.is_some(),
+        unicode: unicode_name(extra, name),
     })
 }
 
@@ -698,6 +703,8 @@ struct Central {
     header: u64,
     /// Bytes the record takes.
     len: usize,
+    /// See [`unicode_name`].
+    unicode: Option<Vec<u8>>,
 }
 
 fn central_at(data: &[u8], at: usize) -> Option<Central> {
@@ -731,7 +738,18 @@ fn central_at(data: &[u8], at: usize) -> Option<Central> {
         usize,
         header,
         len,
+        unicode: unicode_name(extra, name).map(<[u8]>::to_vec),
     })
+}
+
+/// The name in the first Unicode Path extra field, if its CRC matches the
+/// header's `raw` name and it is non-empty UTF-8, as bsdtar requires; bsdtar
+/// ignores the version byte, so it is not checked (#356).
+fn unicode_name<'d>(extra: &'d [u8], raw: &[u8]) -> Option<&'d [u8]> {
+    let field = extra_field(extra, UNICODE_PATH_EXTRA)?;
+    let name = field.get(5..).filter(|n| !n.is_empty())?;
+    let crc = le_u32(field, 1)?;
+    (crc == inflate::crc32_extend(0, raw) && std::str::from_utf8(name).is_ok()).then_some(name)
 }
 
 /// The data of the first extra field with `id`.
@@ -813,8 +831,19 @@ impl Item {
         .saturating_mul(2)
     }
 
+    /// Adds `name` unless it displays as one the item already has.
+    fn add_alias(&mut self, name: &[u8]) {
+        let shown = display_name(name);
+        let known = std::iter::once(&self.name)
+            .chain(&self.aliases)
+            .any(|n| display_name(n) == shown);
+        if !known {
+            self.aliases.push(name.to_vec());
+        }
+    }
+
     fn from_local(header: usize, local: &Local) -> Self {
-        Item {
+        let mut item = Item {
             name: local.name.to_vec(),
             aliases: Vec::new(),
             header,
@@ -825,7 +854,11 @@ impl Item {
             crc: Some(local.crc),
             zip64: local.zip64,
             verify_end: false,
+        };
+        if let Some(name) = local.unicode {
+            item.add_alias(name);
         }
+        item
     }
 }
 
@@ -1148,14 +1181,22 @@ impl Reader<'_> {
             crc: entry.crc,
         };
         by_header.entry(header).or_insert(sizes);
-        let item = Item {
+        let mut item = Item {
             name: entry.name.clone(),
             method: entry.method,
             flags: entry.flags,
             extent: Extent::Known(entry.csize),
             crc: Some(entry.crc),
+            aliases: Vec::new(),
             ..Item::from_local(header, &local)
         };
+        // Names from both headers' Unicode Path fields, which may disagree.
+        for name in [entry.unicode.as_deref(), local.unicode]
+            .into_iter()
+            .flatten()
+        {
+            item.add_alias(name);
+        }
         enqueue(queue, item, entry.usize);
         let streamed = local.flags & FLAG_DESCRIPTOR != 0;
         let differs = local.name != entry.name.as_slice()
@@ -1526,13 +1567,16 @@ fn dedup(items: Vec<Item>, done: &HashSet<Key>) -> Vec<Item> {
             Some(&i) => {
                 let kept = &mut out[i];
                 kept.verify_end |= item.verify_end;
-                if shown[i].insert(display_name(&item.name)) {
-                    kept.aliases.push(item.name);
+                for name in std::iter::once(item.name).chain(item.aliases) {
+                    if shown[i].insert(display_name(&name)) {
+                        kept.aliases.push(name);
+                    }
                 }
             }
             None => {
                 index.insert(key, out.len());
-                shown.push(HashSet::from([display_name(&item.name)]));
+                let names = std::iter::once(&item.name).chain(&item.aliases);
+                shown.push(names.map(|n| display_name(n)).collect());
                 out.push(item);
             }
         }
@@ -1796,6 +1840,10 @@ pub(crate) mod tests_support {
         pub hidden: bool,
         /// Bytes written before its local header.
         pub gap_before: Vec<u8>,
+        /// Extra fields after any Zip64 one, in the local header and the
+        /// directory entry.
+        pub local_extra: Vec<u8>,
+        pub extra: Vec<u8>,
     }
 
     impl Spec {
@@ -1819,6 +1867,8 @@ pub(crate) mod tests_support {
                 descriptor: false,
                 hidden: false,
                 gap_before: Vec::new(),
+                local_extra: Vec::new(),
+                extra: Vec::new(),
             }
         }
 
@@ -1846,6 +1896,17 @@ pub(crate) mod tests_support {
             self.descriptor = true;
             self
         }
+    }
+
+    /// An Info-ZIP Unicode Path extra field naming `name`, for raw name
+    /// `raw`.
+    pub(crate) fn unicode_path(version: u8, raw: &[u8], name: &[u8]) -> Vec<u8> {
+        let mut out = super::UNICODE_PATH_EXTRA.to_le_bytes().to_vec();
+        out.extend(u16le(5 + name.len() as u64));
+        out.push(version);
+        out.extend(crc(raw).to_le_bytes());
+        out.extend_from_slice(name);
+        out
     }
 
     /// How the archive around the members is written.
@@ -1883,6 +1944,7 @@ pub(crate) mod tests_support {
                 extra.extend(s.local_usize.to_le_bytes());
                 extra.extend(s.local_csize.to_le_bytes());
             }
+            extra.extend_from_slice(&s.local_extra);
             body.extend_from_slice(LOCAL_SIG);
             body.extend(u16le(45));
             body.extend(u16le(u64::from(s.local_flags)));
@@ -1927,6 +1989,7 @@ pub(crate) mod tests_support {
                 extra.extend(s.csize.to_le_bytes());
                 extra.extend(offset.to_le_bytes());
             }
+            extra.extend_from_slice(&s.extra);
             body.extend_from_slice(CENTRAL_SIG);
             body.extend(u16le(0x031E));
             body.extend(u16le(45));
@@ -2892,7 +2955,22 @@ mod tests {
             "unshifted local header offset, trailing newline",
             unshifted_header(b"\n"),
         ));
+        cases.push(("unicode path", unicode_named(1, b"run.sh", b"run.sh")));
+        cases.push((
+            "unicode path, version 2",
+            unicode_named(2, b"run.sh", b"run.sh"),
+        ));
+        cases.push(("unicode paths disagree", unicode_named(1, b"l.sh", b"c.sh")));
         cases
+    }
+
+    /// `note.txt` with Unicode Path fields naming it `local` in its local
+    /// header and `central` in its directory entry.
+    fn unicode_named(version: u8, local: &[u8], central: &[u8]) -> Vec<u8> {
+        let mut spec = Spec::stored("note.txt", b"named twice");
+        spec.local_extra = unicode_path(version, b"note.txt", local);
+        spec.extra = unicode_path(version, b"note.txt", central);
+        plain(&[spec])
     }
 
     /// Regular files under `dir`, recursively, as (relative path, bytes).
@@ -2969,10 +3047,40 @@ mod tests {
                         "{case}: {tool} extracted {path} ({bytes:?}), not scanned; gaps {:?}",
                         r.gaps
                     );
+                    let named = seen.iter().any(|(n, _, _)| n == path);
+                    assert!(
+                        named || placeholder,
+                        "{case}: {tool} named it {path}, we did not"
+                    );
                 }
             }
             println!("{case:<34} {:<15} gaps {:?}", "ours", kinds(&r));
         }
+    }
+
+    /// A Unicode Path name counts only with a CRC matching the raw name and
+    /// non-empty UTF-8 (bsdtar's checks); the first field wins (#356).
+    #[test]
+    fn unicode_path_checks() {
+        let names = |local_extra: Vec<u8>| {
+            let mut spec = Spec::stored("note.txt", b"x");
+            spec.local_extra = local_extra;
+            let (seen, _) = read_all(&plain(&[spec]));
+            seen.into_iter().map(|s| s.0).collect::<Vec<_>>()
+        };
+        let field = |raw: &[u8], name: &[u8]| unicode_path(1, raw, name);
+        assert_eq!(names(field(b"note.txt", b"run.sh")), ["note.txt", "run.sh"]);
+        assert_eq!(names(field(b"note.txt", b"note.txt")), ["note.txt"]);
+        for rejected in [
+            field(b"other", b"run.sh"),
+            field(b"note.txt", b"run\xff.sh"),
+            field(b"note.txt", b""),
+            [0x75, 0x70, 4, 0, 1, 0, 0, 0].to_vec(),
+        ] {
+            assert_eq!(names(rejected), ["note.txt"]);
+        }
+        let two = [field(b"note.txt", b"a.sh"), field(b"note.txt", b"b.sh")].concat();
+        assert_eq!(names(two), ["note.txt", "a.sh"]);
     }
 
     /// Crafted zips NAV reports a gap for instead of reading in full, by

@@ -144,6 +144,10 @@ const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
         "a plist-named member NAV cannot parse (UTF-7) is a gap only (§5.2, #400); must scan Partial, never clean",
     ),
     (
+        "suspicious/unicode_path_script_in_zip.zip",
+        "a raw `note.txt` that bsdtar extracts as `run.sh` (§6.2, #356); name markers alone, must still score",
+    ),
+    (
         "suspicious/dropper_in_encrypted_zip.zip",
         "an encrypted member cannot be inspected (§6.2); must scan Partial, never clean",
     ),

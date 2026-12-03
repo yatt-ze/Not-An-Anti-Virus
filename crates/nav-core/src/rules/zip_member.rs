@@ -5,13 +5,15 @@
 
 use super::codesign::member_signature;
 use super::container::{is_zip, unread_container_reasons};
+use super::persistence::looks_like_plist_target;
+use super::strings::has_doc_extension;
 use super::{embedded_content_ruleset, shown_text, Rule, RuleOutcome};
 use crate::context::{MemberLabel, ScanContext};
 use crate::model::{MatchedSignal, ScanCompleteness, SignalCategory};
 use crate::scan::scan_context;
 use crate::textclass::has_script_extension;
 use crate::zip::{self, Member, ZipLimits};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Ceiling on what the member rule contributes; Phase 0a scoring is a plain
@@ -103,6 +105,19 @@ pub(super) fn scored_through_members(ctx: &ScanContext) -> bool {
         && inspection(ctx).is_some_and(|read| read.gaps.is_empty())
 }
 
+/// Distinct values [`name_class`] returns.
+const NAME_CLASSES: usize = 8;
+
+/// Which name-dependent content-rule decisions member `name` of `archive`
+/// gets: script extension, doc extension, plist target (as bits).
+fn name_class(archive: &Path, name: &str) -> usize {
+    let label = format!("{}!{name}", archive.display());
+    let label = Path::new(&label);
+    usize::from(has_script_extension(label))
+        | usize::from(has_doc_extension(label)) << 1
+        | usize::from(looks_like_plist_target(Path::new(name))) << 2
+}
+
 fn inspect(ctx: &ScanContext, limits: &ZipLimits) -> Option<ZipInspection> {
     inspect_with_rules(ctx, limits, &embedded_content_ruleset())
 }
@@ -128,28 +143,23 @@ fn inspect_with_rules(
         ..*limits
     };
     let read = zip::read(content, limits, &mut |m: Member| {
-        let label = |name: &str| format!("{}!{name}", ctx.path.display());
-        // A name changes the content rules' result only by its extension, so
-        // the bytes are scanned once per class and reported under each name.
-        let names: Vec<(&str, bool)> = std::iter::once(m.path)
+        // The bytes are scanned once per name class and reported under each
+        // name; a class's first name is the one scanned.
+        let names: Vec<(&str, usize)> = std::iter::once(m.path)
             .chain(m.aliases.iter().map(String::as_str))
-            .map(|name| (name, has_script_extension(Path::new(&label(name)))))
+            .map(|name| (name, name_class(&ctx.path, name)))
             .collect();
-        let both = names.iter().any(|n| n.1) && names.iter().any(|n| !n.1);
-        let mut bytes = Some(m.bytes);
-        let mut keep_copy = both;
-        // Indexed by script-extension class; filled by its first name.
-        let mut scanned: [Option<_>; 2] = [None, None];
+        let mut unscanned = names.iter().map(|n| n.1).collect::<HashSet<_>>().len();
+        let mut bytes = m.bytes;
+        let mut scanned: [Option<_>; NAME_CLASSES] = std::array::from_fn(|_| None);
         // Directory order, so the bounded lists show the same names as before.
-        for &(name, script) in &names {
-            let slot = &mut scanned[usize::from(script)];
-            let (reasons, signature, result) = &*slot.get_or_insert_with(|| {
-                let bytes = match bytes.take() {
-                    Some(b) if std::mem::take(&mut keep_copy) => {
-                        bytes = Some(b.clone());
-                        b
-                    }
-                    b => b.unwrap_or_default(),
+        for &(name, class) in &names {
+            let (reasons, signature, result) = &*scanned[class].get_or_insert_with(|| {
+                unscanned -= 1;
+                let bytes = if unscanned == 0 {
+                    std::mem::take(&mut bytes)
+                } else {
+                    bytes.clone()
                 };
                 let member =
                     ScanContext::from_member(MemberLabel::new(&ctx.path, name), bytes, m.cut);
@@ -503,6 +513,36 @@ mod tests {
         let named = |n: &str| sig.description.contains(&format!("{n}: "));
         assert!(named("run.command") && named("b.sh"), "{}", sig.description);
         assert!(!named("notes.txt") && !named("c"), "{}", sig.description);
+    }
+
+    /// A plist name is scanned as one even when an earlier name of the same
+    /// script class is not (§5.2).
+    #[test]
+    fn plist_name_gap() {
+        let broken = b"<plist><dict><key>Label</key></plist>";
+        let ctx = aliased(Spec::stored("a", broken), &["notes.txt", "com.x.plist"]);
+        let read = inspect(&ctx, &ZipLimits::default()).unwrap();
+        let gaps = read.gaps.join(MAX_LISTED);
+        assert!(
+            gaps.contains("com.x.plist: member not fully scanned"),
+            "{gaps}"
+        );
+        assert!(
+            !gaps.contains("notes.txt: member not fully scanned"),
+            "{gaps}"
+        );
+    }
+
+    /// A script name given only by a Unicode Path field scores as one, as
+    /// bsdtar extracts it (#356).
+    #[test]
+    fn unicode_path_name_scores() {
+        let body = b"NSAppleScript osascript dlopen";
+        let mut spec = Spec::stored("note.txt", body);
+        spec.local_extra = zip::tests_support::unicode_path(1, b"note.txt", b"run.sh");
+        let sig = member_signal(&ctx(plain(&[spec]))).expect("finding");
+        assert!(sig.description.contains("run.sh: "), "{}", sig.description);
+        assert!(member_signal(&ctx(plain(&[Spec::stored("note.txt", body)]))).is_none());
     }
 
     /// Counts the members it is run on.

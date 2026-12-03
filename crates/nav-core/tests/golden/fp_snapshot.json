@@ -1303,6 +1303,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/unicode_path_script_in_zip.zip": {
+    "score": 5,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/unparsed_plist_in_zip.zip": {
     "score": 0,
     "recommendation": "no-action",
