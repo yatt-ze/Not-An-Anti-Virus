@@ -483,8 +483,9 @@ fn libarchive_zip64(locator: &[u8], record: &[u8], room: u64) -> bool {
 /// The readings of the end record at `pos` in `data`: the Zip64 record a
 /// locator before it names (with its signature, or as libarchive takes it
 /// without one), the one just before the locator, and the record's own
-/// values unless Info-ZIP takes the first signed one ([`info_zip_takes`]).
-/// At most three; empty if the end record is cut short.
+/// values unless Info-ZIP takes the first signed one ([`info_zip_takes`])
+/// and they hold a marker. At most three; empty if the end record is cut
+/// short.
 fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
     let Some(end) = data.get(pos..).and_then(|r| classic_end(r, pos as u64)) else {
         return Vec::new();
@@ -512,7 +513,9 @@ fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
             };
             if has_sig && !signed {
                 signed = true;
-                classic = !info_zip_takes(&end, &zip64);
+                // Unmarked agreeing values still give libarchive and Python
+                // a classic start at the end record's own position.
+                classic = !(info_zip_takes(&end, &zip64) && has_marker(&end));
             }
             if !readings.contains(&zip64) {
                 readings.push(zip64);
@@ -533,6 +536,11 @@ fn info_zip_takes(end: &End, zip64: &End) -> bool {
     agrees(end.entries, U16_MAX, zip64.entries)
         && agrees(end.size, U32_MAX, zip64.size)
         && agrees(end.stated_start, U32_MAX, zip64.stated_start)
+}
+
+/// Whether a classic field of `end` holds the all-ones Zip64 marker.
+fn has_marker(end: &End) -> bool {
+    end.entries == U16_MAX || end.size == U32_MAX || end.stated_start == U32_MAX
 }
 
 /// The values of the classic end record `record`, which is at `pos`.
