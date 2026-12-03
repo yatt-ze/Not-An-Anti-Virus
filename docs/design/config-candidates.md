@@ -29,13 +29,15 @@ Each item has one class, by what changing it puts at risk.
 | MAX_CAPTURE | 1 MiB/stream | nav-core/src/process.rs:14 | Child-process output kept | Resource |
 | MAX_INFO_PLIST_BYTES | 1 MiB | nav-core/src/bundle.rs:16 | Info.plist read cap | Resource |
 | plist MAX_DEPTH / MAX_NODES / MAX_DATA_BYTES / MAX_TOTAL_BYTES | 32 / 100,000 / 4 MiB / 16 MiB | nav-core/src/plist.rs:11-21 | Plist parse bounds | Resource |
+| DER entitlements MAX_DEPTH / MAX_NODES | 16 / 4096 | nav-core/src/der_entitlements.rs:12-14 | DER entitlements parse bounds | Resource |
 | MAX_ENTITLEMENTS_BYTES | 256 KiB | nav-core/src/macho.rs:100 | Entitlements plist parsed | Resource |
 | MAX_SIZEOFCMDS | 2 MiB | nav-core/src/macho.rs:111 | Load-command bytes | Resource |
 | MAX_SIGNATURE_BYTES | 16 MiB | nav-core/src/macho.rs:113 | Code signature region | Resource |
 | MAX_RANGED_BYTES | 64 MiB | nav-core/src/macho.rs:116 | Total ranged reads per file | Resource |
 | MAX_FAT_ARCHES | 1024 | nav-core/src/macho.rs:105 | Fat slices; source comment: don't lower | Resource |
 | MAX_NCMDS / MAX_NSECTS / MAX_SECTIONS_PER_IMAGE / MAX_SEGMENTS | 4096 / 4096 / 4096 / 1024 | nav-core/src/macho.rs:78-83 | Mach-O structure counts | Resource |
-| MAX_DYLIBS / MAX_RPATHS / MAX_LC_STR_BYTES / MAX_CS_BLOBS | 4096 / 256 / 4096 B / 256 | nav-core/src/macho.rs:96-99 | Mach-O list bounds | Resource |
+| MAX_DYLIBS / MAX_RPATHS / MAX_DYLD_ENVIRONMENT / MAX_LC_STR_BYTES / MAX_CS_BLOBS | 4096 / 256 / 256 / 4096 B / 256 | nav-core/src/macho.rs:105-109 | Mach-O list bounds | Resource |
+| MAX_DYLD_ENV_PATHS | 1024 | nav-core/src/rules/macho_structure.rs:310 | `LC_DYLD_ENVIRONMENT` path elements judged per image | Resource |
 | MAX_ALTERNATE_CODEDIRECTORIES | 5 | nav-core/src/macho.rs:62 | Alternate CDs examined | Resource |
 | MAX_PAYLOAD_REGIONS | 4096 | nav-core/src/rules/entropy.rs:47 | Payload regions measured | Resource |
 
@@ -60,28 +62,29 @@ Each item has one class, by what changing it puts at risk.
 | Option | Value | Location | Controls | Class |
 |---|---|---|---|---|
 | XarLimits.max_toc_bytes | 8 MiB | nav-core/src/xar.rs:58 | Inflated TOC size | Resource |
-| PATH_BYTES_PER_TOC_BYTE | 2 | nav-core/src/xar.rs:161 | Resolved entry paths per byte of the TOC cap | Resource |
-| MAX_NS_DECLARATIONS | 256 | nav-core/src/xar.rs:1527 | TOC namespace declarations in scope at once | Resource |
+| PATH_BYTES_PER_TOC_BYTE | 2 | nav-core/src/xar.rs:162 | Resolved entry paths per byte of the TOC cap | Resource |
+| MAX_NS_DECLARATIONS | 256 | nav-core/src/xar.rs:1639 | TOC namespace declarations in scope at once | Resource |
 | XarLimits.max_entries | 10,000 | nav-core/src/xar.rs:59 | TOC `<file>` nodes | Resource |
 | XarLimits.max_depth | 4 | nav-core/src/xar.rs:60 | TOC nesting | Resource |
 | XarLimits.max_entry_bytes | 4 MiB | nav-core/src/xar.rs:61 | One heap entry decoded; per-script scan cap | Resource |
 | XarLimits.max_read_back_bytes | 256 MiB | nav-core/src/xar.rs:62 | Read-back budget per archive | Resource |
-| HELD_ENTRY_MULTIPLE | 4 | nav-core/src/xar.rs:731 | Nested gzip hold = 4 × entry cap | Resource |
-| SCANNED_ENTRY_MULTIPLE | 4 | nav-core/src/rules/package.rs:458 | Scripts text scanned per entry | Resource |
-| ZipLimits.max_entries | 10,000 | nav-core/src/zip.rs:79 | Headers across views and nesting | Resource |
-| ZipLimits.max_depth | 4 | nav-core/src/zip.rs:80 | Zip nesting | Resource |
-| ZipLimits.max_member_bytes | 8 MiB | nav-core/src/zip.rs:81 | Decoded bytes per member | Resource |
-| ZipLimits.max_read_back_bytes | 256 MiB | nav-core/src/zip.rs:82 | Read-back budget | Resource |
-| ZipLimits.max_ratio | 300:1 | nav-core/src/zip.rs:83 | Per-member ratio | Resource |
-| ZIP ENTRY_COST | 1024 B | nav-core/src/zip.rs:52 | Fixed charge per member | Resource |
+| HELD_ENTRY_MULTIPLE | 4 | nav-core/src/xar.rs:732 | Nested gzip hold = 4 × entry cap | Resource |
+| SCANNED_ENTRY_MULTIPLE | 4 | nav-core/src/rules/package.rs:498 | Scripts text scanned per entry | Resource |
+| ZipLimits.max_entries | 10,000 | nav-core/src/zip.rs:87 | Headers across views and nesting | Resource |
+| ZipLimits.max_depth | 4 | nav-core/src/zip.rs:88 | Zip nesting | Resource |
+| ZipLimits.max_member_bytes | 8 MiB | nav-core/src/zip.rs:89 | Decoded bytes per member | Resource |
+| ZipLimits.max_read_back_bytes | 256 MiB | nav-core/src/zip.rs:90 | Read-back budget | Resource |
+| ZipLimits.max_ratio | 300:1 | nav-core/src/zip.rs:91 | Per-member ratio | Resource |
+| ZIP ENTRY_COST | 1024 B | nav-core/src/zip.rs:60 | Fixed charge per member | Resource |
 | ZIP MAX_PROBE_BYTES | 8 MiB | nav-core/src/zip.rs:654 | Bytes read per file by zip detection's searches and record probes | Resource |
-| ZIP MAX_GAPS | 64 | nav-core/src/zip.rs:55 | Gap records kept | Operational |
+| ZIP MAX_PROBED_RECORDS | 64 | nav-core/src/zip.rs:310 | Directory records zip detection checks from one start | Resource |
+| ZIP MAX_GAPS | 64 | nav-core/src/zip.rs:63 | Gap records kept | Operational |
 | CpioLimits.max_entries | 1024 | nav-core/src/cpio.rs:37 | Cpio members | Resource |
 | CpioLimits.max_total_bytes | 4 MiB | nav-core/src/cpio.rs:38 | Bytes per cpio archive | Resource |
 | inflate BLOCK_WORK / DYNAMIC_BLOCK_WORK | 64 / 1024 | nav-core/src/inflate.rs:25, 28 | Work charged per block | Resource |
 | inflate WORK_PER_BUDGET_BYTE / WORK_SLACK | 4 / 1 MiB | nav-core/src/inflate.rs:30-31 | Decode-work cap | Resource |
 | bzip2 MAX_RUN_WEIGHT | 2 MiB | nav-core/src/bzip2.rs:65 | RUNA/RUNB run refused | Resource |
-| Display caps (MAX_NAME_CHARS 256, MAX_LISTED 10, SHOWN_GAPS 3) | — | zip.rs:57, rules/zip_member.rs:20, rules/container.rs:164 | Report text length | Operational |
+| Display caps (MAX_NAME_CHARS 256, MAX_LISTED 10, SHOWN_GAPS 3, MAX_SHOWN_ITEMS 10, MAX_SHOWN_CHARS 200) | — | zip.rs:65, rules/zip_member.rs:24, rules/container.rs:148, rules/mod.rs:132-134 | Report text length | Operational |
 
 ## Disk images
 
