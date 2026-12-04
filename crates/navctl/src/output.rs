@@ -120,7 +120,8 @@ fn json_warnings(
     if let Some(note) = unreadable_note(scan) {
         nav_core::safe_eprintln!("{note}");
     }
-    print_not_walked(scan, all_links);
+    let on_images = walk.is_some_and(|w| !w.mounted.is_empty());
+    print_not_walked(scan, all_links, on_images);
 }
 
 pub fn run_scan(
@@ -370,8 +371,8 @@ fn render_image_rules_test(report: &ImageReport, json: bool) -> ExitCode {
 }
 
 /// [`not_walked_notes`] on stderr, one `navctl:` line each.
-fn print_not_walked(scan: &TargetScan, all_links: bool) {
-    for note in not_walked_notes(scan, all_links) {
+fn print_not_walked(scan: &TargetScan, all_links: bool, on_images: bool) {
+    for note in not_walked_notes(scan, all_links, on_images) {
         nav_core::safe_eprintln!("navctl: {note}");
     }
 }

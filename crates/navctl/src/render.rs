@@ -499,10 +499,14 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
             notes.push(format!("Partial coverage: {}", style.prose(gap)));
         }
     }
+    let mut on_images = false;
     if let Some(walk) = view.walk {
-        notes.extend(walk_notes(walk, |p| view.label(p)));
+        notes.extend(mounted_note(walk, |p| view.label(p)));
+        // Unmounted images are already listed, with why, in the per-file block.
+        notes.extend(mount_gap_notes(walk, |p| view.label(p)));
+        on_images = !walk.mounted.is_empty();
     }
-    notes.extend(nav_core::not_walked_notes(scan, all_links));
+    notes.extend(nav_core::not_walked_notes(scan, all_links, on_images));
     notes
         .into_iter()
         .map(|n| style.dim(&style.text(&n)))
@@ -512,11 +516,7 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
 /// A walk's mount gaps, then one line per reason images were not mounted,
 /// naming them with `label`.
 pub fn walk_notes(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Vec<String> {
-    let mut notes: Vec<String> = walk
-        .gaps
-        .iter()
-        .map(|(path, gap)| format!("Partial coverage: {}: {gap}", label(path)))
-        .collect();
+    let mut notes = mount_gap_notes(walk, &label);
     let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
     for (path, why) in &walk.unmounted {
         match reasons.iter_mut().find(|(r, _)| r == why) {
@@ -532,6 +532,26 @@ pub fn walk_notes(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Vec<Str
         ));
     }
     notes
+}
+
+/// One line per mount gap of a walk's images.
+fn mount_gap_notes(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Vec<String> {
+    walk.gaps
+        .iter()
+        .map(|(path, gap)| format!("Partial coverage: {}: {gap}", label(path)))
+        .collect()
+}
+
+/// The images a walk mounted and scanned, or nothing if it mounted none.
+fn mounted_note(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Option<String> {
+    (!walk.mounted.is_empty()).then(|| {
+        let names: Vec<String> = walk.mounted.iter().map(|p| label(p)).collect();
+        format!(
+            "{} mounted and scanned: {}",
+            plural(names.len(), "disk image", "disk images"),
+            names.join(", ")
+        )
+    })
 }
 
 fn dim_all(style: Style, lines: Vec<String>) -> Vec<String> {
@@ -1723,6 +1743,33 @@ Suspicious  /d/x.pkg (not fully checked)
                 "Partial coverage: a.dmg: volume 2 did not mount",
                 "2 disk images not mounted, cap: b.dmg, e.dmg",
                 "1 disk image not mounted, mount failed: x: c.dmg",
+            ]
+        );
+    }
+
+    /// A walk's human notes name the mounted images, leave unmounted ones to
+    /// the per-file block, and word the link note for image volumes (#436).
+    #[test]
+    fn walk_human_notes() {
+        let mut scan = target("/d", TargetKind::Directory, vec![]);
+        scan.not_walked.links_outside = 2;
+        scan.not_walked.links_and_special = 2;
+        let walk = WalkImages {
+            mounted: vec!["/d/a.dmg".into(), "/d/s/b.dmg".into()],
+            gaps: Vec::new(),
+            unmounted: vec![("/d/c.dmg".into(), "cap".into())],
+        };
+        let view = View {
+            scan: &scan,
+            image: None,
+            walk: Some(&walk),
+            style: Style::PLAIN,
+        };
+        assert_eq!(
+            target_notes(&view, true),
+            [
+                "2 disk images mounted and scanned: a.dmg, s/b.dmg",
+                "2 symlinks point outside /d or the disk image they are on, not followed.",
             ]
         );
     }
