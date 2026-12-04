@@ -447,18 +447,19 @@ fn load_path_weight(path: &str) -> Option<i32> {
         normalize_load_path(path)
     };
 
-    const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
-    if SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
-        return None;
-    }
-    // Where a climb lands is unknown, so a hidden name there adds nothing
-    // (delocate's `@loader_path/../.dylibs/` stays inside the package).
-    let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
+    // Before the system exemption: `/Library/Caches/` is world-writable.
     let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
         n.as_bytes()
             .get(..p.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
     });
+    const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
+    if !transient && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
+        return None;
+    }
+    // Where a climb lands is unknown, so a hidden name there adds nothing
+    // (delocate's `@loader_path/../.dylibs/` stays inside the package).
+    let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
     let home = n.strip_prefix("/users/");
     if !(transient || hidden || home.is_some()) {
         return None;
@@ -471,8 +472,12 @@ fn load_path_weight(path: &str) -> Option<i32> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     });
-    let demotable =
-        plain_other_user && !transient && !hidden && !path.split('/').any(|c| c == "..");
+    // A build path never spells `s` as `ſ`; folding must not earn the demotion.
+    let demotable = plain_other_user
+        && !transient
+        && !hidden
+        && !path.contains(['\u{17f}', '\u{212a}'])
+        && !path.split('/').any(|c| c == "..");
     Some(if demotable {
         USER_HOME_PATH_WEIGHT
     } else {
@@ -502,9 +507,9 @@ fn climbed_tail(path: &str) -> Option<String> {
 
 /// Lexical form of an absolute path for location checks: repeated `/`
 /// collapsed, `.` dropped, `..` resolved (clamped at the root), a leading
-/// `/System/Volumes/Data` (the firmlinked data volume) removed, and ASCII
-/// lowercased (APFS is case-insensitive by default). Scoped to this rule;
-/// the original string is kept for messages.
+/// `/Volumes/<name>` and then `/System/Volumes/Data` removed, and
+/// case-folded as APFS does by default. Scoped to this rule; the original
+/// string is kept for messages.
 fn normalize_load_path(path: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for c in path.split('/') {
@@ -513,13 +518,27 @@ fn normalize_load_path(path: &str) -> String {
             ".." => {
                 parts.pop();
             }
-            _ => parts.push(c.to_ascii_lowercase()),
+            _ => parts.push(c.chars().map(fold_case).collect()),
         }
+    }
+    // `/Volumes/Macintosh HD` links to `/`; any volume is judged on the rest.
+    if parts.len() > 2 && parts[0] == "volumes" {
+        parts.drain(..2);
     }
     if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
         parts.drain(..3);
     }
     format!("/{}", parts.join("/"))
+}
+
+/// ASCII lowercase, plus the two non-ASCII letters whose case folding is
+/// ASCII: `ſ` (U+017F) and the Kelvin sign (U+212A). APFS folds both.
+fn fold_case(c: char) -> char {
+    match c {
+        '\u{17f}' => 's',
+        '\u{212a}' => 'k',
+        _ => c.to_ascii_lowercase(),
+    }
 }
 
 #[cfg(test)]
@@ -766,9 +785,26 @@ mod tests {
             "/System/../private/tmp/e.dylib",
             "/Users/\u{17f}hared/x",
             "/Users/b\u{fc}ilder/x",
+            // Measured on macOS 27.2 APFS (#372).
+            "/User\u{17f}/Shared/x",
+            "/var/folder\u{17f}/zz/T/x",
+            "/Volumes/Macintosh HD/tmp/x",
+            "/Volumes/Macintosh HD/System/Volumes/Data/Users/Shared/x",
+            "/Library/Caches/x.dylib",
+            "/System/Volumes/Data/Library/Caches/x.dylib",
         ] {
             assert_eq!(w(bypass), Some(TRANSIENT_LOCATION_WEIGHT), "{bypass}");
         }
+        assert_eq!(
+            w("/Users/builder/\u{212a}it/lib"),
+            Some(TRANSIENT_LOCATION_WEIGHT)
+        );
+        assert_eq!(
+            w("/Volumes/Work/Users/builder/lib"),
+            Some(USER_HOME_PATH_WEIGHT)
+        );
+        assert_eq!(w("/Volumes/Work/build/lib"), None);
+        assert_eq!(w("/Library/Frameworks/x"), None);
         assert_eq!(w("/Users//builder/./proj"), Some(USER_HOME_PATH_WEIGHT));
         assert_eq!(
             w("@executable_path/../../../../Users/builder/lib"),
@@ -1887,6 +1923,16 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Suspicious: `/Userſ/Shared`, which APFS resolves to /Users/Shared (#372).
+        let (folded, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90folded rpath machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            &["/User\u{17f}/Shared/lib"],
+            false,
+            None,
+        );
+        std::fs::write(root.join("suspicious/macho_rpath_folded_shared"), folded).unwrap();
 
         // Suspicious: a /tmp dylib behind 5000 no-op load commands; the
         // loader has no command-count cap (#372).
