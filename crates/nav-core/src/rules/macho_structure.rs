@@ -244,7 +244,7 @@ impl MachOStructureRule {
             }
             if !home_paths.is_empty() {
                 parts.push(format!(
-                    "loads from another user's home directory (likely a leaked build path): {}",
+                    "loads from a likely leaked build path (another user's home or a build cache): {}",
                     shown_list(&home_paths)
                 ));
             }
@@ -437,8 +437,8 @@ fn entitlements_finding(
 /// transient `/Library/Caches/`. The path is judged after
 /// `normalize_load_path`; on a `/Volumes/<name>` there is no system
 /// exemption or demotion. Only a plain-ASCII, non-`Shared`
-/// `/Users/<name>/…` path with no hidden component and no `..` in its
-/// original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
+/// `/Users/<name>/…` or a `/Library/Caches/…` path with no hidden component
+/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
 /// scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The `..` check stays because
 /// dyld resolves `..` after symlinks, which lexical normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
@@ -473,10 +473,11 @@ fn load_path_weight(path: &str) -> Option<i32> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     });
+    // Apple's build system leaks `/Library/Caches/com.apple.xbs/…` rpaths.
+    let build_cache = n.starts_with("/library/caches/");
     // A build path never spells `s` as `ſ`; folding must not earn the demotion.
-    let demotable = plain_other_user
+    let demotable = ((plain_other_user && !transient) || build_cache)
         && !on_volume
-        && !transient
         && !hidden
         && !path.contains(['\u{17f}', '\u{212a}'])
         && !path.split('/').any(|c| c == "..");
@@ -798,8 +799,8 @@ mod tests {
             "/var/folder\u{17f}/zz/T/x",
             "/Volumes/Macintosh HD/tmp/x",
             "/Volumes/Macintosh HD/System/Volumes/Data/Users/Shared/x",
-            "/Library/Caches/x.dylib",
-            "/System/Volumes/Data/Library/Caches/x.dylib",
+            "/Library/Caches/.x/x.dylib",
+            "/Volumes/Macintosh HD/Library/Caches/x.dylib",
             "/Volumes/Macintosh HD/Volumes/Macintosh HD/tmp/x",
             "/System/Volumes/Data/Volumes/Macintosh HD/tmp/x",
             // Another volume is neither a system location nor a home.
@@ -812,6 +813,13 @@ mod tests {
             w("/Users/builder/\u{212a}it/lib"),
             Some(TRANSIENT_LOCATION_WEIGHT)
         );
+        // Apple's build system leaks these (CrossOver's D3DMetal).
+        for build_cache in [
+            "/Library/Caches/com.apple.xbs/Binaries/x/usr/metal/lib",
+            "/System/Volumes/Data/Library/Caches/x.dylib",
+        ] {
+            assert_eq!(w(build_cache), Some(USER_HOME_PATH_WEIGHT), "{build_cache}");
+        }
         assert_eq!(w("/Volumes/X/usr/lib/x"), None);
         assert_eq!(w("/Volumes/Work/build/lib"), None);
         assert_eq!(w("/Library/Frameworks/x"), None);
@@ -836,19 +844,19 @@ mod tests {
                 .description
         };
         let home = desc(&[], &["/Users/builder/work/lib"]);
-        assert!(home.contains("another user's home directory (likely a leaked build path)"));
+        assert!(home.contains("likely leaked build path (another user's home or a build cache)"));
         assert!(home.contains("/Users/builder/work/lib"));
         assert!(!home.contains("writable/transient"));
+        let cache = desc(&[], &["/Library/Caches/com.apple.xbs/lib"]);
+        assert!(cache.contains("leaked build path"), "{cache}");
 
         let tmp = desc(&[], &["/tmp/x"]);
         assert!(tmp.contains("writable/transient location: /tmp/x"));
-        assert!(!tmp.contains("another user's home"));
+        assert!(!tmp.contains("leaked build path"));
 
         let mixed = desc(&["/Users/builder/l.dylib"], &["/tmp/x"]);
         assert!(mixed.contains("writable/transient location: /tmp/x"));
-        assert!(mixed.contains(
-            "another user's home directory (likely a leaked build path): /Users/builder/l.dylib"
-        ));
+        assert!(mixed.contains("build cache): /Users/builder/l.dylib"));
     }
 
     #[test]
