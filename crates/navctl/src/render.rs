@@ -513,10 +513,11 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
         .collect()
 }
 
-/// A walk's mount gaps, then one line per reason images were not mounted,
-/// naming them with `label`.
+/// For `--json` stderr: the mounted images, mount gaps, then one line per
+/// reason images were not mounted, naming them with `label`.
 pub fn walk_notes(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Vec<String> {
-    let mut notes = mount_gap_notes(walk, &label);
+    let mut notes: Vec<String> = mounted_note(walk, &label).into_iter().collect();
+    notes.extend(mount_gap_notes(walk, &label));
     let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
     for (path, why) in &walk.unmounted {
         match reasons.iter_mut().find(|(r, _)| r == why) {
@@ -1723,7 +1724,7 @@ Suspicious  /d/x.pkg (not fully checked)
         assert_eq!(Style::PLAIN.clip("abc", 6), "abc");
     }
 
-    /// A walk's mount gaps come first, then its unmounted images grouped
+    /// Mounted images, then mount gaps, then unmounted images grouped
     /// by reason in walk order.
     #[test]
     fn walk_notes_grouped() {
@@ -1740,6 +1741,7 @@ Suspicious  /d/x.pkg (not fully checked)
         assert_eq!(
             notes,
             [
+                "1 disk image mounted and scanned: a.dmg",
                 "Partial coverage: a.dmg: volume 2 did not mount",
                 "2 disk images not mounted, cap: b.dmg, e.dmg",
                 "1 disk image not mounted, mount failed: x: c.dmg",

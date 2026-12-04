@@ -5,7 +5,7 @@ for the current document map. Newest first.
 
 ---
 
-**Changelog from v1.86 (2026-12-04):** §8: a walk that mounts disk images says so in its human notes, `N disk images mounted and scanned: <names>` (#436). Before, only the `--json` summary's `images_mounted` showed that the images had been mounted and their volumes scanned. The link note becomes `N symlinks point outside X or the disk image they are on, not followed.` once a walk has mounted images, since an app image's `Applications -> /Applications` link is on the image, not in X. The human footer no longer lists the images a walk did not mount: each is already in the `Not fully checked` group with its reason, so `--max-images` printed every one twice. The `--json` stderr notes keep that list, as there is no per-file block there. No JSON or scoring change.
+**Changelog from v1.86 (2026-12-04):** §8: a walk that mounts disk images says so in its notes, human and `--json` stderr alike: `N disk images mounted and scanned: <names>` (#436). Before, only the `--json` summary's `images_mounted` showed that the images had been mounted and their volumes scanned. The link note becomes `N symlinks point outside X or the disk image they are on, not followed.` once a walk has mounted images, since an app image's `Applications -> /Applications` link is on the image, not in X. The human footer no longer lists the images a walk did not mount: each is already in the `Not fully checked` group with its reason, so `--max-images` printed every one twice. The `--json` stderr notes keep that list, as there is no per-file block there. No JSON or scoring change.
 
 ---
 
