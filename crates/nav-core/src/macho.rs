@@ -106,7 +106,6 @@ pub(crate) const MAX_RPATHS: usize = 256;
 const MAX_DYLD_ENVIRONMENT: usize = 256;
 const MAX_LC_STR_BYTES: usize = 4096;
 const MAX_CS_BLOBS: u32 = 256;
-const MAX_ENTITLEMENTS_BYTES: usize = 256 * 1024;
 // Bounds work on hostile input; far above what the kernel accepts (a real fat
 // binary the kernel will run has been seen with dozens of bogus arch entries
 // alongside the real slice, #46) — don't lower it to exclude other formats,
@@ -1246,15 +1245,15 @@ fn code_directory_rank_flags(data: &[u8], blob_off: usize, sig_end: usize) -> Op
 }
 
 /// Read a `CS_GenericBlob`'s payload (magic(4), length(4, total incl.
-/// header), payload) at `blob_off`, capped at `MAX_ENTITLEMENTS_BYTES` and
-/// never past `sig_end`/the bytes held. `None` if the declared length is
-/// implausible or the payload is empty.
+/// header), payload) at `blob_off`, never past `sig_end`/the bytes held
+/// (§11.12). `None` if the declared length is implausible or the payload is
+/// empty.
 fn extract_blob_payload(data: &[u8], blob_off: usize, sig_end: usize) -> Option<Vec<u8>> {
     let blob_len = be_u32(data, blob_off.checked_add(4)?)? as usize;
     if blob_len < 8 {
         return None;
     }
-    let payload_len = (blob_len - 8).min(MAX_ENTITLEMENTS_BYTES);
+    let payload_len = blob_len - 8;
     let payload_start = blob_off.checked_add(8)?;
     let payload_end = payload_start
         .checked_add(payload_len)?
@@ -2596,6 +2595,32 @@ mod tests {
         let parsed = first_image(&image).unwrap();
         assert!(parsed.has_code_signature);
         assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
+    }
+
+    /// XML and DER entitlements blobs far past 256 KiB (XML padded with
+    /// whitespace and a comment) are read whole, as macOS honours them (#432).
+    #[test]
+    fn padded_entitlements_read_whole() {
+        let pad = " ".repeat(300 * 1024);
+        let comment = "x".repeat(300 * 1024);
+        let xml = format!(
+            "<?xml version=\"1.0\"?><plist><dict>{pad}<!--{comment}-->\
+             <key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>"
+        );
+        let (image, _, _) = synth_macho_64_full(b"code", &[], &[], true, Some(xml.as_bytes()));
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.entitlements.as_deref(), Some(xml.as_bytes()));
+        let plist = crate::plist::parse(xml.as_bytes()).expect("parses");
+        let key = "com.apple.security.cs.disable-library-validation";
+        assert_eq!(
+            plist.get_all(key).next().and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let der = vec![0x70; 300 * 1024];
+        let image = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
     }
 
     /// The slot-7 DER blob is recovered alongside the XML one, thin and fat.

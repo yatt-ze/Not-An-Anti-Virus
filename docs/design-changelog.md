@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.85 (2026-12-04):** §5.2, §11.12: a code signature's XML and DER entitlements blobs are read whole, without the 256 KiB `MAX_ENTITLEMENTS_BYTES` cap (#432, M6 of the 2026-12-01 Mach-O audit). macOS honours entitlements padded past 256 KiB with whitespace or a comment. NAV cut the payload there, the plist then failed to parse, and padding could force a `Partial` on demand. The payload is still bounded by its signature region: one read separately is within `MAX_SIGNATURE_BYTES` (16 MiB) and charged to the read budget, and one found inside the held load-command bytes is within those bytes. The plist and DER parsers bound their own work with node and depth caps; 16 MiB of hostile XML (whitespace, comments, entities, processing instructions, unterminated markup) parsed in under 60 ms in a release build.
+
+---
+
 **Changelog from v1.84 (2026-12-04):** §6.2: a xar TOC with a processing instruction targeting `xml` (any case) anywhere but a lowercase declaration at the start halts the walk (`Partial`) (#367). NAV only checked a declaration at byte 0, so a TOC starting with whitespace and then `<?xml version="1.0" encoding="UTF-7"?>` skipped the encoding check. Measured with `/usr/bin/xar` on macOS 27.2: libxml2 reports "XML declaration allowed only at the start of the document" (or "Invalid PI name" for `<?XML`) and the archive does not open. `<?xml-x?>` is only a warning and still reads.
 
 ---
