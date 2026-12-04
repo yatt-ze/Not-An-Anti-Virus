@@ -30,7 +30,6 @@ Each item has one class, by what changing it puts at risk.
 | MAX_INFO_PLIST_BYTES | 1 MiB | nav-core/src/bundle.rs:16 | Info.plist read cap | Resource |
 | plist MAX_DEPTH / MAX_NODES / MAX_DATA_BYTES / MAX_TOTAL_BYTES | 32 / 100,000 / 4 MiB / 16 MiB | nav-core/src/plist.rs:11-21 | Plist parse bounds | Resource |
 | DER entitlements MAX_DEPTH / MAX_NODES | 16 / 4096 | nav-core/src/der_entitlements.rs:12-14 | DER entitlements parse bounds | Resource |
-| MAX_ENTITLEMENTS_BYTES | 256 KiB | nav-core/src/macho.rs:100 | Entitlements plist parsed | Resource |
 | MAX_SIZEOFCMDS | 2 MiB | nav-core/src/macho.rs:111 | Load-command bytes | Resource |
 | MAX_SIGNATURE_BYTES | 16 MiB | nav-core/src/macho.rs:113 | Code signature region | Resource |
 | MAX_RANGED_BYTES | 64 MiB | nav-core/src/macho.rs:116 | Total ranged reads per file | Resource |
