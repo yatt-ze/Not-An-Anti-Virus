@@ -117,7 +117,7 @@ impl Rule for LaunchdPersistenceRule {
                 format!("StartInterval {secs}s (< 5 min) — possible beaconing"),
             ));
         }
-        if let Some(key) = differing_repeat(&parsed) {
+        if let Some(key) = differing_repeat(&parsed, launchd_key) {
             let key = shown_text(&key.chars().take(MAX_KEY_CHARS).collect::<String>());
             findings.push((
                 DIFFERING_REPEAT_WEIGHT,
@@ -183,14 +183,19 @@ impl<'a> LaunchdJob<'a> {
     fn from_plist(v: &'a PlistValue) -> Option<Self> {
         v.as_dict()?; // must be a dict
 
-        let program = v.get("Program").and_then(PlistValue::as_str);
-        let args: Vec<&str> = v
-            .get("ProgramArguments")
+        let text = |key| job_get(v, key).and_then(PlistValue::as_str).map(before_nul);
+        let program = text("Program");
+        let args: Vec<&str> = job_get(v, "ProgramArguments")
             .and_then(PlistValue::as_array)
-            .map(|a| a.iter().filter_map(PlistValue::as_str).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(PlistValue::as_str)
+                    .map(before_nul)
+                    .collect()
+            })
             .unwrap_or_default();
 
-        let label = v.get("Label").and_then(PlistValue::as_str);
+        let label = text("Label");
         if label.is_none() || (program.is_none() && args.is_empty()) {
             return None;
         }
@@ -201,9 +206,9 @@ impl<'a> LaunchdJob<'a> {
 
         Some(LaunchdJob {
             label,
-            run_at_load: truthy(v.get("RunAtLoad")),
-            keep_alive: truthy(v.get("KeepAlive")),
-            start_interval: v.get("StartInterval").and_then(PlistValue::as_i64),
+            run_at_load: truthy(job_get(v, "RunAtLoad")),
+            keep_alive: truthy(job_get(v, "KeepAlive")),
+            start_interval: job_get(v, "StartInterval").and_then(PlistValue::as_i64),
             argv,
         })
     }
@@ -246,16 +251,45 @@ impl<'a> LaunchdJob<'a> {
     }
 }
 
+/// Job keys launchd also takes in any ASCII case when the exact spelling is
+/// absent; `Label`, `Program` and `ProgramArguments` are exact (§5.2, #375).
+const CASELESS_KEYS: [&str; 3] = ["RunAtLoad", "KeepAlive", "StartInterval"];
+
+/// `s` up to its first NUL: launchd reads keys and strings as C strings.
+fn before_nul(s: &str) -> &str {
+    s.split('\0').next().unwrap_or(s)
+}
+
+/// A key as launchd names it: cut at a NUL, case folded for [`CASELESS_KEYS`].
+fn launchd_key(k: &str) -> &str {
+    let k = before_nul(k);
+    CASELESS_KEYS
+        .into_iter()
+        .find(|c| c.eq_ignore_ascii_case(k))
+        .unwrap_or(k)
+}
+
+/// The value launchd uses for job key `name` in dict `v`: the last key equal
+/// to it up to a NUL, else the last equal as [`launchd_key`] names it.
+fn job_get<'a>(v: &'a PlistValue, name: &str) -> Option<&'a PlistValue> {
+    let entries = v.as_dict()?;
+    let last = |key: fn(&str) -> &str| entries.iter().rev().find(|(k, _)| key(k) == name);
+    last(before_nul)
+        .or_else(|| last(launchd_key))
+        .map(|(_, v)| v)
+}
+
 /// The first key, in any dict of `v`, that a dict repeats with differing
-/// values. Identical repeats return `None`: they carry no differential.
-fn differing_repeat(v: &PlistValue) -> Option<&str> {
+/// values, named by `key` in `v` and by [`before_nul`] below it (pass
+/// [`launchd_key`] for a job dict). Identical repeats carry no differential.
+fn differing_repeat(v: &PlistValue, key: fn(&str) -> &str) -> Option<&str> {
     match v {
         PlistValue::Dict(entries) => {
             let mut seen: HashMap<&str, &PlistValue> = HashMap::with_capacity(entries.len());
             for (k, val) in entries {
-                match seen.entry(k.as_str()) {
+                match seen.entry(key(k)) {
                     Entry::Occupied(first) if !same_value(first.get(), val) => {
-                        return Some(k.as_str());
+                        return Some(key(k));
                     }
                     Entry::Occupied(_) => {}
                     Entry::Vacant(slot) => {
@@ -263,9 +297,11 @@ fn differing_repeat(v: &PlistValue) -> Option<&str> {
                     }
                 }
             }
-            entries.iter().find_map(|(_, val)| differing_repeat(val))
+            entries
+                .iter()
+                .find_map(|(_, val)| differing_repeat(val, before_nul))
         }
-        PlistValue::Array(items) => items.iter().find_map(differing_repeat),
+        PlistValue::Array(items) => items.iter().find_map(|i| differing_repeat(i, before_nul)),
         _ => None,
     }
 }
@@ -675,6 +711,61 @@ mod tests {
         assert!(sig.description.contains("DYLD_INSERT_LIBRARIES"));
     }
 
+    /// Keys and strings end at a NUL; only the boolean and interval keys
+    /// ignore case, and only when the exact key is absent (measured, #375).
+    #[test]
+    fn keys_matched_like_launchd() {
+        let path = "/Users/x/Library/LaunchAgents/com.example.helper.plist";
+        let nul_and_case = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>Program&#0;x</key><string>/Users/x/Library/.cache/up&#0;/usr/bin/x</string>
+            <key>runatload</key><true/>
+            <key>KEEPALIVE</key><true/>
+        </dict></plist>"#;
+        let sig = eval(path, nul_and_case).unwrap().expect("should fire");
+        assert_eq!(sig.weight, 20, "{}", sig.description);
+        assert!(sig
+            .description
+            .contains("location: /Users/x/Library/.cache/up;"));
+
+        let lowercase_program = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>program</key><string>/Users/x/Library/.cache/up</string>
+            <key>ProgramArguments</key><array><string>/usr/local/bin/x</string></array>
+        </dict></plist>"#;
+        assert!(eval(path, lowercase_program).unwrap().is_none());
+
+        let exact_wins = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>Program</key><string>/usr/local/bin/x</string>
+            <key>RunAtLoad</key><false/>
+            <key>runatload</key><true/>
+            <key>KeepAlive</key><true/>
+        </dict></plist>"#;
+        let sig = eval(path, exact_wins)
+            .unwrap()
+            .expect("repeat corroborates");
+        assert_eq!(sig.weight, DIFFERING_REPEAT_WEIGHT, "{}", sig.description);
+
+        // Case folds only in the job dict; a NUL-cut repeat is shown cut.
+        let nested = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>Program</key><string>/usr/local/bin/x</string>
+            <key>EnvironmentVariables</key><dict>
+                <key>keepalive</key><string>1</string><key>KeepAlive</key><string>0</string>
+                <key>A</key><string>1</string><key>A&#0;x</key><string>2</string>
+            </dict>
+        </dict></plist>"#;
+        let sig = eval(path, nested)
+            .unwrap()
+            .expect("NUL repeat corroborates");
+        assert!(
+            sig.description.contains("key 'A' repeated"),
+            "{}",
+            sig.description
+        );
+    }
+
     /// Label, program and key text can't forge a reason clause (#408).
     #[test]
     fn job_text_escaped() {
@@ -696,7 +787,7 @@ mod tests {
     fn a_repeated_nan_is_identical() {
         let nan = PlistValue::Real(f64::NAN);
         let dict = PlistValue::Dict(vec![("X".into(), nan.clone()), ("X".into(), nan)]);
-        assert_eq!(differing_repeat(&dict), None);
+        assert_eq!(differing_repeat(&dict, launchd_key), None);
     }
 
     #[test]

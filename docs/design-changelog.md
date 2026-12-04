@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.76 (2026-12-04):** §5.2: `launchd-persistence-plist` matches job keys the way launchd does. Measured with `launchctl bootstrap` of harmless `touch` agents on macOS 27.2: keys and string values are cut at their first NUL (`Program&#0;x` set the program, `-c&#0;x` acted as `-c`), and two keys equal after the cut resolve to the later one; `Label`, `Program` and `ProgramArguments` are case-sensitive, but `RunAtLoad`, `KeepAlive` and `StartInterval` are honoured in any ASCII case, with the exact spelling winning when both are present. Before, a job whose `Program` key carried a NUL, or whose `RunAtLoad`/`KeepAlive` were lowercase, scanned clean or lost findings (#375).
+
+---
+
 **Changelog from v1.75 (2026-12-03):** §5.2: recorded why a repeated entitlements blob needs no special scoring. NAV keeps the first usable slot-5 and slot-7 blob. Measured on macOS 27.2 with an ad-hoc, hardened-runtime test binary: a SuperBlob with two slot-7 (or two slot-5) entries, in either order and with the special-slot hash on either one, is rejected by the kernel (`multiple der entitlements blobs`, EBADEXEC) and AMFI kills the exec as unsigned; `codesign -v` still accepts it when the hash matches the first entry. Neither copy is ever enforced, so a harmless first blob can't hide a dangerous second one. No behaviour change (#417).
 
 ---
