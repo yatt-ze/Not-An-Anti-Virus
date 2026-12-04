@@ -168,6 +168,9 @@ pub struct TargetScan {
     pub not_walked: NotWalked,
     /// Whether the scan fit inside its budget, or was cut short (and how).
     pub budget: BudgetOutcome,
+    /// Bytes charged against [`ScanBudget::max_total_bytes`]; 0 for a
+    /// single-file target, which the budget does not cover.
+    pub bytes_used: u64,
 }
 
 /// Counts of directory entries a target walk did not enter or follow (#159).
@@ -267,6 +270,7 @@ pub fn scan_target_with_budget(
             unreadable: Vec::new(),
             not_walked: NotWalked::default(),
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         });
     }
 
@@ -279,7 +283,8 @@ pub fn scan_target_with_budget(
                 let rel = p.strip_prefix(path).unwrap_or(p);
                 !bundle::is_signature_manifest(&anchor, rel)
             });
-        let (mut results, byte_limit, _, facts) = scan_members(&anchor, path, &to_scan, budget);
+        let (mut results, byte_limit, bytes_used, facts) =
+            scan_members(&anchor, path, &to_scan, budget);
         apply_bundle_signals(&mut results, facts, path, layout.main_executable.as_deref());
         if layout.info_plist_unread {
             flag_guessed_main(&mut results, path, layout.main_executable.as_deref());
@@ -293,6 +298,7 @@ pub fn scan_target_with_budget(
             unreadable: walk.unreadable,
             not_walked: walk.not_walked,
             budget: outcome(walk.limits, byte_limit),
+            bytes_used,
         });
     }
 
@@ -305,7 +311,7 @@ pub fn scan_target_with_budget(
 
     let anchor = Arc::new(ScanRoot::open(path)?);
     let walk = collect_files(&anchor, path, recursive, budget)?;
-    let (results, byte_limit, _) = scan_within_bytes(&anchor, path, &walk.files, budget);
+    let (results, byte_limit, bytes_used) = scan_within_bytes(&anchor, path, &walk.files, budget);
     Ok(TargetScan {
         root: path.to_path_buf(),
         kind: TargetKind::Directory,
@@ -315,6 +321,7 @@ pub fn scan_target_with_budget(
         unreadable: walk.unreadable,
         not_walked: walk.not_walked,
         budget: outcome(walk.limits, byte_limit),
+        bytes_used,
     })
 }
 
@@ -932,6 +939,11 @@ mod tests {
         assert_eq!(
             scan.budget,
             BudgetOutcome::Exhausted(BudgetLimit::TotalBytes.into())
+        );
+        assert!(
+            (len..=budget.max_total_bytes).contains(&scan.bytes_used),
+            "{}",
+            scan.bytes_used
         );
     }
 

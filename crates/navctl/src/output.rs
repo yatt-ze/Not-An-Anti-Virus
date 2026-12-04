@@ -506,6 +506,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result()],
             budget: nav_core::BudgetOutcome::Within,
+            bytes_used: 0,
         };
         let value = multi_json(&scan, None).unwrap();
         assert_eq!(value["schema_version"], SCAN_JSON_SCHEMA_VERSION);
@@ -537,6 +538,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result()], // complete + NoAction
             budget,
+            bytes_used: 0,
         };
         assert_eq!(
             exit::for_target(&mk(BudgetOutcome::Within)),
@@ -560,6 +562,7 @@ mod tests {
             not_walked: Default::default(),
             results: Vec::new(),
             budget: nav_core::BudgetOutcome::Within,
+            bytes_used: 0,
         }
     }
 
@@ -594,6 +597,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![result],
             budget: nav_core::BudgetOutcome::Within,
+            bytes_used: 0,
         };
         let text =
             serde_json::to_string_pretty(&multi_json(&scan, None).expect("serializes")).unwrap();

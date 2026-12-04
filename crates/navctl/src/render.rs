@@ -1025,6 +1025,7 @@ mod tests {
             not_walked: Default::default(),
             results,
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         }
     }
 
