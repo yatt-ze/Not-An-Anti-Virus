@@ -1855,6 +1855,18 @@ pub(crate) fn xar_from_zlib_toc(z: &[u8], toc_len_uncompressed: u64) -> Vec<u8> 
 }
 
 #[cfg(test)]
+/// A zlib stream holding `toc` (under 64 KiB) as one stored block.
+pub(crate) fn stored_zlib(toc: &[u8]) -> Vec<u8> {
+    let len = toc.len() as u16;
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend_from_slice(&len.to_le_bytes());
+    z.extend_from_slice(&(!len).to_le_bytes());
+    z.extend_from_slice(toc);
+    z.extend_from_slice(&inflate::adler32(toc).to_be_bytes());
+    z
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2438,17 +2450,6 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "{body}");
         }
-    }
-
-    /// A zlib stream holding `toc` as one stored block.
-    fn stored_zlib(toc: &[u8]) -> Vec<u8> {
-        let len = toc.len() as u16;
-        let mut z = vec![0x78, 0x01, 0x01];
-        z.extend_from_slice(&len.to_le_bytes());
-        z.extend_from_slice(&(!len).to_le_bytes());
-        z.extend_from_slice(toc);
-        z.extend_from_slice(&inflate::adler32(toc).to_be_bytes());
-        z
     }
 
     /// The header's declared uncompressed TOC size neither caps nor halts
@@ -4194,3 +4195,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "xar/oracle_tests.rs"]
+mod oracle_tests;
