@@ -5,7 +5,7 @@ for the current document map. Newest first.
 
 ---
 
-**Changelog from v1.85 (2026-12-04):** §5.2, §11.12: a code signature's XML and DER entitlements blobs are read whole, without the 256 KiB `MAX_ENTITLEMENTS_BYTES` cap (#432, M6 of the 2026-12-01 Mach-O audit). macOS honours entitlements padded past 256 KiB with whitespace or a comment. NAV cut the payload there, the plist then failed to parse, and padding could force a `Partial` on demand. The cap bought nothing: the signature region is already within `MAX_SIGNATURE_BYTES` (16 MiB) and charged to the read budget, and the plist and DER parsers bound their own work (node and depth caps).
+**Changelog from v1.85 (2026-12-04):** §5.2, §11.12: a code signature's XML and DER entitlements blobs are read whole, without the 256 KiB `MAX_ENTITLEMENTS_BYTES` cap (#432, M6 of the 2026-12-01 Mach-O audit). macOS honours entitlements padded past 256 KiB with whitespace or a comment. NAV cut the payload there, the plist then failed to parse, and padding could force a `Partial` on demand. The payload is still bounded by its signature region: one read separately is within `MAX_SIGNATURE_BYTES` (16 MiB) and charged to the read budget, and one found inside the held load-command bytes is within those bytes. The plist and DER parsers bound their own work with node and depth caps; 16 MiB of hostile XML (whitespace, comments, entities, processing instructions, unterminated markup) parsed in under 60 ms in a release build.
 
 ---
 

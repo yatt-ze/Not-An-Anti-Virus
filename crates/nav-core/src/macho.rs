@@ -1245,11 +1245,9 @@ fn code_directory_rank_flags(data: &[u8], blob_off: usize, sig_end: usize) -> Op
 }
 
 /// Read a `CS_GenericBlob`'s payload (magic(4), length(4, total incl.
-/// header), payload) at `blob_off`, never past `sig_end`/the bytes held.
-/// `None` if the declared length is implausible or the payload is empty.
-/// No size cap of its own: the region is already within
-/// `MAX_SIGNATURE_BYTES` and the read budget, and the parsers bound their
-/// work (§11.12, #432).
+/// header), payload) at `blob_off`, never past `sig_end`/the bytes held
+/// (§11.12). `None` if the declared length is implausible or the payload is
+/// empty.
 fn extract_blob_payload(data: &[u8], blob_off: usize, sig_end: usize) -> Option<Vec<u8>> {
     let blob_len = be_u32(data, blob_off.checked_add(4)?)? as usize;
     if blob_len < 8 {
@@ -2599,8 +2597,8 @@ mod tests {
         assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
     }
 
-    /// Entitlements padded far past 256 KiB with whitespace and a comment
-    /// are read whole, as macOS honours them (#432).
+    /// XML and DER entitlements blobs far past 256 KiB (XML padded with
+    /// whitespace and a comment) are read whole, as macOS honours them (#432).
     #[test]
     fn padded_entitlements_read_whole() {
         let pad = " ".repeat(300 * 1024);
@@ -2618,6 +2616,11 @@ mod tests {
             plist.get_all(key).next().and_then(|v| v.as_bool()),
             Some(true)
         );
+
+        let der = vec![0x70; 300 * 1024];
+        let image = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
     }
 
     /// The slot-7 DER blob is recovered alongside the XML one, thin and fat.

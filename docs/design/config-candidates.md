@@ -30,14 +30,14 @@ Each item has one class, by what changing it puts at risk.
 | MAX_INFO_PLIST_BYTES | 1 MiB | nav-core/src/bundle.rs:16 | Info.plist read cap | Resource |
 | plist MAX_DEPTH / MAX_NODES / MAX_DATA_BYTES / MAX_TOTAL_BYTES | 32 / 100,000 / 4 MiB / 16 MiB | nav-core/src/plist.rs:11-21 | Plist parse bounds | Resource |
 | DER entitlements MAX_DEPTH / MAX_NODES | 16 / 4096 | nav-core/src/der_entitlements.rs:12-14 | DER entitlements parse bounds | Resource |
-| MAX_SIZEOFCMDS | 2 MiB | nav-core/src/macho.rs:111 | Load-command bytes | Resource |
-| MAX_SIGNATURE_BYTES | 16 MiB | nav-core/src/macho.rs:113 | Code signature region | Resource |
-| MAX_RANGED_BYTES | 64 MiB | nav-core/src/macho.rs:116 | Total ranged reads per file | Resource |
-| MAX_FAT_ARCHES | 1024 | nav-core/src/macho.rs:105 | Fat slices; source comment: don't lower | Resource |
+| MAX_SIZEOFCMDS | 2 MiB | nav-core/src/macho.rs:119 | Load-command bytes | Resource |
+| MAX_SIGNATURE_BYTES | 16 MiB | nav-core/src/macho.rs:121 | Code signature region (bounds entitlements blobs read from it; one read inside held load-command bytes is bounded by those) | Resource |
+| MAX_RANGED_BYTES | 64 MiB | nav-core/src/macho.rs:124 | Total ranged reads per file | Resource |
+| MAX_FAT_ARCHES | 1024 | nav-core/src/macho.rs:113 | Fat slices; source comment: don't lower | Resource |
 | MAX_NSECTS / MAX_SECTIONS_PER_IMAGE / MAX_SEGMENTS | 4096 / 4096 / 1024 | nav-core/src/macho.rs:85-89 | Mach-O structure counts | Resource |
-| MAX_DYLIBS / MAX_RPATHS / MAX_DYLD_ENVIRONMENT / MAX_LC_STR_BYTES / MAX_CS_BLOBS | 4096 / 256 / 256 / 4096 B / 256 | nav-core/src/macho.rs:105-109 | Mach-O list bounds | Resource |
+| MAX_DYLIBS / MAX_RPATHS / MAX_DYLD_ENVIRONMENT / MAX_LC_STR_BYTES / MAX_CS_BLOBS | 4096 / 256 / 256 / 4096 B / 256 | nav-core/src/macho.rs:104-108 | Mach-O list bounds | Resource |
 | MAX_DYLD_ENV_PATHS | 1024 | nav-core/src/rules/macho_structure.rs:310 | `LC_DYLD_ENVIRONMENT` path elements judged per image | Resource |
-| MAX_ALTERNATE_CODEDIRECTORIES | 5 | nav-core/src/macho.rs:62 | Alternate CDs examined | Resource |
+| MAX_ALTERNATE_CODEDIRECTORIES | 5 | nav-core/src/macho.rs:65 | Alternate CDs examined | Resource |
 | MAX_PAYLOAD_REGIONS | 4096 | nav-core/src/rules/entropy.rs:47 | Payload regions measured | Resource |
 
 ## Detection heuristics' bounds
