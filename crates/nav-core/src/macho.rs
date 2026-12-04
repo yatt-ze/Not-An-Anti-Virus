@@ -1117,8 +1117,8 @@ fn read_lc_str(r: &Reader, cmd_off: usize, cmd_end: usize, max_len: usize) -> Op
     Some(String::from_utf8_lossy(&bytes[..len]).into_owned())
 }
 
-/// True if the command's `lc_str` runs past `MAX_LC_STR_BYTES` with no NUL,
-/// so [`read_lc_str`] returned only a prefix of it.
+/// True if the command's `lc_str` has no NUL within its first
+/// `MAX_LC_STR_BYTES + 1` bytes, so [`read_lc_str`] returned only a prefix.
 fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
     let Some(start) = cmd_off
         .checked_add(8)
@@ -1128,7 +1128,7 @@ fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
         return false;
     };
     let cap_end = start.saturating_add(MAX_LC_STR_BYTES);
-    cap_end < cmd_end && r.data.get(start..cap_end).is_some_and(|b| !b.contains(&0))
+    cap_end < cmd_end && r.data.get(start..=cap_end).is_some_and(|b| !b.contains(&0))
 }
 
 /// Facts recovered from a Mach-O's embedded code-signature SuperBlob in one
@@ -2902,6 +2902,21 @@ mod tests {
 
         let long = format!("@executable_path/{}/x", "a".repeat(MAX_LC_STR_BYTES));
         let (image, _, _) = synth_macho_64_full(b"code", &[&long], &[], false, None);
+        assert!(!first_image(&image).unwrap().dylibs_complete);
+    }
+
+    /// A string of exactly `MAX_LC_STR_BYTES`, NUL right after, is read whole.
+    #[test]
+    fn lc_str_at_cap_is_whole() {
+        let at_cap = format!("/usr/lib/{}", "a".repeat(MAX_LC_STR_BYTES - 9));
+        assert_eq!(at_cap.len(), MAX_LC_STR_BYTES);
+        let (image, _, _) = synth_macho_64_full(b"code", &[&at_cap], &[], false, None);
+        let img = first_image(&image).unwrap();
+        assert!(img.dylibs_complete);
+        assert_eq!(img.dylibs, [at_cap.as_str()]);
+
+        let over = format!("{at_cap}a");
+        let (image, _, _) = synth_macho_64_full(b"code", &[&over], &[], false, None);
         assert!(!first_image(&image).unwrap().dylibs_complete);
     }
 
