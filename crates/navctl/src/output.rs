@@ -39,15 +39,21 @@ fn prepare(path: &Path, budget: &ScanBudget, no_mount: bool) -> Prepared {
         ImageScan::Unmounted(reason) => Prepared::Plain(Some(reason)),
         ImageScan::Scanned(report) => Prepared::Image(report),
         ImageScan::Interrupted { signal, released } => {
-            let mounts = if released {
-                "scratch mounts detached"
-            } else {
-                "warning: scratch mounts may still be attached"
-            };
-            nav_core::safe_eprintln!("navctl: {}: scan interrupted; {mounts}", path.display());
-            Prepared::Done(exit::code(128u8.saturating_add(signal as u8)))
+            Prepared::Done(interrupted(path, signal, released))
         }
     }
+}
+
+/// Reports a scan cut short by `signal` while mounting under `path`, and
+/// returns 128 plus the signal. `released`: cleanup verified the detach.
+fn interrupted(path: &Path, signal: i32, released: bool) -> ExitCode {
+    let mounts = if released {
+        "scratch mounts detached"
+    } else {
+        "warning: scratch mounts may still be attached"
+    };
+    nav_core::safe_eprintln!("navctl: {}: scan interrupted; {mounts}", path.display());
+    exit::code(128u8.saturating_add(signal as u8))
 }
 
 /// Prints the human `scan` layout for `scan`.

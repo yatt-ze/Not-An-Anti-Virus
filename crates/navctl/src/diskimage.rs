@@ -74,11 +74,8 @@ pub fn scan_image(path: &Path, budget: &ScanBudget) -> ImageScan {
     let Some(file) = open_image(path) else {
         return ImageScan::NotImage;
     };
-    if !cfg!(target_os = "macos") {
-        return ImageScan::Unmounted("disk images are only mounted on macOS".into());
-    }
-    if !Path::new(HDIUTIL).is_file() {
-        return ImageScan::Unmounted(format!("{HDIUTIL} not found"));
+    if let Some(why) = mount_unavailable() {
+        return ImageScan::Unmounted(why);
     }
 
     let (outcome, released) = mount_on_worker(file, path, budget);
@@ -88,6 +85,17 @@ pub fn scan_image(path: &Path, budget: &ScanBudget) -> ImageScan {
         (0, Err(reason)) => ImageScan::Unmounted(reason),
         (signal, _) => ImageScan::Interrupted { signal, released },
     }
+}
+
+/// Why this system cannot mount a disk image, or `None` if it can.
+pub fn mount_unavailable() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return Some("disk images are only mounted on macOS".into());
+    }
+    if !Path::new(HDIUTIL).is_file() {
+        return Some(format!("{HDIUTIL} not found"));
+    }
+    None
 }
 
 /// `path` opened, if it is a regular file holding a disk image.
