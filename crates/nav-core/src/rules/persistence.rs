@@ -219,12 +219,22 @@ impl<'a> LaunchdJob<'a> {
 
     /// The executable path if it sits somewhere a legitimate launchd job's
     /// program almost never does — a temp/cache tree or a hidden directory.
+    /// Judged in [`super::normalize_path`] form, as the kernel resolves it
+    /// (#431); a relative path is read from `/`. Every location before a `..`
+    /// is judged too, since the kernel follows a symlink there before the `..`
+    /// and lexical resolution can't see it. Returns the original spelling.
     fn program_in_unusual_location(&self) -> Option<&str> {
         let exe = self.executable()?;
-        let in_transient = super::TRANSIENT_PREFIXES.iter().any(|p| exe.starts_with(p));
-        let hidden = hidden_component(exe)
-            .is_some_and(|(name, under_home)| !(under_home && TOOL_ROOTS.contains(&name)));
-        (in_transient || hidden).then_some(exe)
+        let parts: Vec<&str> = exe.split('/').collect();
+        let before_dotdot = parts
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| *c == ".." && parts[..i].iter().any(|p| !p.is_empty() && *p != "."))
+            .map(|(i, _)| parts[..i].join("/"));
+        std::iter::once(exe.to_string())
+            .chain(before_dotdot)
+            .any(|p| unusual_normalized(&p))
+            .then_some(exe)
     }
 
     /// True if the job invokes a shell / `osascript` with an inline script
@@ -354,10 +364,24 @@ fn hidden_component(path: &str) -> Option<(&str, bool)> {
     parts.iter().enumerate().find_map(|(i, c)| {
         let hidden = c.len() > 1 && c.starts_with('.') && *c != "..";
         hidden.then(|| {
-            let under_home = i == 3 && parts.first() == Some(&"") && parts.get(1) == Some(&"Users");
+            let under_home = i == 3
+                && parts.first() == Some(&"")
+                && parts
+                    .get(1)
+                    .is_some_and(|u| u.eq_ignore_ascii_case("Users"));
             (*c, under_home)
         })
     })
+}
+
+/// True if `path`, normalized, is under a transient prefix or has a hidden
+/// component that isn't a home-directory tool root.
+fn unusual_normalized(path: &str) -> bool {
+    let (n, _) = super::normalize_path(path);
+    // A trailing `/` lets a directory prefix such as `/tmp/link` match `/tmp/`.
+    super::in_transient(&format!("{n}/"))
+        || hidden_component(&n)
+            .is_some_and(|(name, under_home)| !(under_home && TOOL_ROOTS.contains(&name)))
 }
 
 /// `RunAtLoad`/`KeepAlive` are usually bools, but `KeepAlive` may also be a
@@ -906,6 +930,53 @@ mod tests {
         assert_eq!(hidden_component("/usr/local/bin/tool"), None);
         // A relative `..` is not a hidden component.
         assert_eq!(hidden_component("/usr/local/../bin/tool"), None);
+    }
+
+    #[test]
+    fn spelled_paths() {
+        // launchd runs all of these from /tmp or a hidden dir (§5.2, #431).
+        let flagged = [
+            "/TMP/x",
+            "/Tmp/x",
+            "//tmp/x",
+            "/./tmp/x",
+            "/usr/../tmp/x",
+            "/private/../tmp/x",
+            "/System/Volumes/Data/private/tmp/x",
+            "/Volumes/Macintosh HD/tmp/x",
+            "/Userſ/Shared/x",
+            "/Library/CACHES/x",
+            "/Users/me/.cargo/../.evil/x",
+            "/tmp/link/../../Users/me/.local/bin/x",
+            "/TMP/a/../../usr/local/bin/x",
+            "/Users/me/./Library/.cache/x",
+            "/Applications/X.app/.cargo/x",
+        ];
+        let clean = [
+            "/usr/local/bin/x",
+            "/Users/me/.cargo/bin/x",
+            "/Users/me/./.cargo/bin/x",
+            "/users/me/.CARGO/bin/x",
+            "/usr/../usr/local/bin/x",
+        ];
+        let flags = |exe: &str| {
+            let body = format!(
+                r#"<plist version="1.0"><dict>
+                <key>Label</key><string>com.example.x</string>
+                <key>Program</key><string>{exe}</string>
+                <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+                </dict></plist>"#
+            );
+            eval("/Library/LaunchAgents/com.example.x.plist", body.as_bytes())
+                .unwrap()
+                .is_some_and(|s| s.description.contains("unusual location"))
+        };
+        for p in flagged {
+            assert!(flags(p), "{p}");
+        }
+        for p in clean {
+            assert!(!flags(p), "{p}");
+        }
     }
 
     #[test]
