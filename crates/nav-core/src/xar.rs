@@ -1347,8 +1347,9 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
 
     loop {
         let next = sc.next_event();
-        // libxml2 applies a DTD's entities and attribute defaults; NAV skips it.
-        if sc.saw_declaration() {
+        // libxml2 applies a DTD's entities and attribute defaults; NAV skips
+        // it. A misplaced `<?xml` is fatal to libxml2 (#367).
+        if sc.saw_declaration() || sc.saw_misplaced_xml_decl() {
             archive.halted = Some(XarHalt::TocMalformed);
             break;
         }
@@ -2130,6 +2131,32 @@ mod tests {
             assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{junk}");
             let f = a.files.first().expect("file");
             assert_eq!(f.offset, Some(1), "{junk}");
+        }
+    }
+
+    /// A processing instruction targeting `xml`, other than the declaration
+    /// at the very start, halts the walk: libxml2 refuses it (#367).
+    #[test]
+    fn misplaced_xml_decl_halts() {
+        let real = format!("<xar><toc>{}</toc></xar>", scripts_at(200));
+        for pre in [
+            " <?xml version=\"1.0\" encoding=\"UTF-7\"?>",
+            "\n<?xml?>",
+            "<?XML x?>",
+        ] {
+            let a = parse(&doc_xar(format!("{pre}{real}")), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{pre:?}");
+        }
+        let mid = real.replace("<toc>", "<toc><?xml version=\"1.0\"?>");
+        let a = parse(&doc_xar(mid), &XarLimits::default()).expect("xar");
+        assert_eq!(a.halted, Some(XarHalt::TocMalformed));
+        for ok in [
+            "<?xml version=\"1.0\"?>",
+            "\u{feff}<?xml version=\"1.0\"?>",
+            "<?xml-x a?>",
+        ] {
+            let a = parse(&doc_xar(format!("{ok}{real}")), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "{ok:?}: {:?}", a.halted);
         }
     }
 

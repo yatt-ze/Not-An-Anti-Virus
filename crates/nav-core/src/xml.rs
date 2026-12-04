@@ -399,7 +399,10 @@ pub struct Scanner<'a> {
     b: &'a [u8],
     pos: usize,
     saw_declaration: bool,
+    saw_misplaced_xml_decl: bool,
 }
+
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 impl<'a> Scanner<'a> {
     pub fn new(b: &'a [u8]) -> Self {
@@ -407,7 +410,15 @@ impl<'a> Scanner<'a> {
             b,
             pos: 0,
             saw_declaration: false,
+            saw_misplaced_xml_decl: false,
         }
+    }
+
+    /// Whether a processing instruction targeted `xml` (any case) anywhere
+    /// but a lowercase `<?xml` at the document's start, after any UTF-8 BOM.
+    /// libxml2 treats that as a fatal error.
+    pub fn saw_misplaced_xml_decl(&self) -> bool {
+        self.saw_misplaced_xml_decl
     }
 
     /// Whether a `<!` declaration (`<!DOCTYPE`, `<!ENTITY`, …) outside
@@ -466,6 +477,19 @@ impl<'a> Scanner<'a> {
                     c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80
                 }) {
                     return Next::Bad;
+                }
+                let target = rest.get(2..).unwrap_or_default();
+                let target_len = target
+                    .iter()
+                    .position(|&c| c == b'?' || c.is_ascii_whitespace())
+                    .unwrap_or(target.len());
+                let at_start = self.pos == 0 || (self.pos == 3 && self.b.starts_with(UTF8_BOM));
+                if target
+                    .get(..target_len)
+                    .is_some_and(|t| t.eq_ignore_ascii_case(b"xml"))
+                    && !(at_start && rest.starts_with(b"<?xml"))
+                {
+                    self.saw_misplaced_xml_decl = true;
                 }
                 // A processing instruction ends at `?>`, not the first `>`.
                 match rest.get(2..).and_then(|r| find(r, b"?>")) {

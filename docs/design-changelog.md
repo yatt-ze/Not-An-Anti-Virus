@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.84 (2026-12-04):** §6.2: a xar TOC with a processing instruction targeting `xml` (any case) anywhere but a lowercase declaration at the start halts the walk (`Partial`) (#367). NAV only checked a declaration at byte 0, so a TOC starting with whitespace and then `<?xml version="1.0" encoding="UTF-7"?>` skipped the encoding check. Measured with `/usr/bin/xar` on macOS 27.2: libxml2 reports "XML declaration allowed only at the start of the document" (or "Invalid PI name" for `<?XML`) and the archive does not open. `<?xml-x?>` is only a warning and still reads.
+
+---
+
 **Changelog from v1.83 (2026-12-04):** §6.2: a xar TOC's declared encoding is judged by the names libxml2 accepts (#367). `UTF8` and `UTF_8` (any case) read as UTF-8 instead of halting the walk, so those TOCs are no longer `Partial`. `US-ASCII` and `ASCII` read only while the TOC holds no byte ≥ 0x80: libxml2's ASCII decoder fails at the first one and `xar` and `pkgutil` refuse the archive, while NAV read on as UTF-8. Measured with `/usr/bin/xar` and `pkgutil --expand` on macOS 27.2.
 
 ---
