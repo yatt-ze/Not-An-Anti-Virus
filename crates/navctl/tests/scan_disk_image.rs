@@ -925,6 +925,10 @@ fn walk_mounts_images() {
     assert!(text.contains("outer.dmg!install.sh"), "{text}");
     assert!(text.contains("outer.dmg!inner.dmg"), "{text}");
     assert!(
+        text.contains("1 disk image mounted and scanned: outer.dmg"),
+        "{text}"
+    );
+    assert!(
         !text.contains("navctl scan "),
         "nested image offered: {text}"
     );
@@ -972,10 +976,16 @@ fn walk_image_cap() {
     let text = stdout(&out);
     assert!(
         text.contains(
-            "1 disk image not mounted, limit of 1 disk image per scan reached (--max-images): b.dmg"
+            "disk image not mounted: limit of 1 disk image per scan reached (--max-images)"
         ),
         "{text}"
     );
+    assert!(
+        text.contains("1 disk image mounted and scanned: a.dmg"),
+        "{text}"
+    );
+    // The per-file block already names b.dmg; the footer doesn't repeat it (#436).
+    assert!(!text.contains("1 disk image not mounted,"), "{text}");
 
     let json = sb.navctl(&["scan", "--json", "--max-images", "1"], &dir);
     let summary = json_summary(&json);
