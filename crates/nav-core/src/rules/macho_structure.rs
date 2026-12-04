@@ -432,29 +432,30 @@ fn entitlements_finding(
 /// path into a transient/user-writable location, or one with a hidden
 /// directory component. An `@executable_path`/`@loader_path`/`@rpath` path
 /// is judged only if it climbs above its base, on where the climb ends
-/// (`climbed_tail`), without the hidden-component check; bare relative paths and Apple system locations are
-/// never flagged. The path is judged after `normalize_load_path`; only a
-/// plain-ASCII, non-`Shared` `/Users/<name>/…` path with no hidden component
-/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`,
-/// everything else flagged scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The
-/// `..` check stays because dyld resolves `..` after symlinks, which lexical
-/// normalization can't see.
+/// (`climbed_tail`), without the hidden-component check; bare relative paths
+/// are never flagged, nor are Apple system locations other than the
+/// transient `/Library/Caches/`. The path is judged after
+/// `normalize_load_path`; on a `/Volumes/<name>` there is no system
+/// exemption or demotion. Only a plain-ASCII, non-`Shared`
+/// `/Users/<name>/…` path with no hidden component and no `..` in its
+/// original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
+/// scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The `..` check stays because
+/// dyld resolves `..` after symlinks, which lexical normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
     let climbed = !path.starts_with('/');
-    let n = if climbed {
+    let (n, on_volume) = if climbed {
         climbed_tail(path)?
     } else {
         normalize_load_path(path)
     };
 
-    // Before the system exemption: `/Library/Caches/` is world-writable.
     let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
         n.as_bytes()
             .get(..p.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
     });
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
-    if !transient && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
+    if !transient && !on_volume && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return None;
     }
     // Where a climb lands is unknown, so a hidden name there adds nothing
@@ -474,6 +475,7 @@ fn load_path_weight(path: &str) -> Option<i32> {
     });
     // A build path never spells `s` as `ſ`; folding must not earn the demotion.
     let demotable = plain_other_user
+        && !on_volume
         && !transient
         && !hidden
         && !path.contains(['\u{17f}', '\u{212a}'])
@@ -489,7 +491,7 @@ fn load_path_weight(path: &str) -> Option<i32> {
 /// components climb above that base, what is left after the climb, as an
 /// absolute path in `normalize_load_path` form; `None` otherwise. The base's
 /// depth is unknown until install, so the climb is assumed to reach `/` (§5.2).
-fn climbed_tail(path: &str) -> Option<String> {
+fn climbed_tail(path: &str) -> Option<(String, bool)> {
     let rest = ["@executable_path/", "@loader_path/", "@rpath/"]
         .iter()
         .find_map(|base| path.strip_prefix(base))?;
@@ -506,11 +508,12 @@ fn climbed_tail(path: &str) -> Option<String> {
 }
 
 /// Lexical form of an absolute path for location checks: repeated `/`
-/// collapsed, `.` dropped, `..` resolved (clamped at the root), a leading
-/// `/Volumes/<name>` and then `/System/Volumes/Data` removed, and
-/// case-folded as APFS does by default. Scoped to this rule; the original
-/// string is kept for messages.
-fn normalize_load_path(path: &str) -> String {
+/// collapsed, `.` dropped, `..` resolved (clamped at the root), leading
+/// `/Volumes/<name>` and `/System/Volumes/Data` prefixes removed (repeatedly,
+/// in any order), and case-folded as APFS does by default. The flag is true
+/// if a `/Volumes/<name>` was removed: that volume may not be the boot one.
+/// Scoped to this rule; the original string is kept for messages.
+fn normalize_load_path(path: &str) -> (String, bool) {
     let mut parts: Vec<String> = Vec::new();
     for c in path.split('/') {
         match c {
@@ -521,14 +524,19 @@ fn normalize_load_path(path: &str) -> String {
             _ => parts.push(c.chars().map(fold_case).collect()),
         }
     }
-    // `/Volumes/Macintosh HD` links to `/`; any volume is judged on the rest.
-    if parts.len() > 2 && parts[0] == "volumes" {
-        parts.drain(..2);
+    // `/Volumes/Macintosh HD` links to `/`, so the prefixes can repeat.
+    let mut on_volume = false;
+    loop {
+        if parts.len() > 2 && parts[0] == "volumes" {
+            parts.drain(..2);
+            on_volume = true;
+        } else if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
+            parts.drain(..3);
+        } else {
+            break;
+        }
     }
-    if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
-        parts.drain(..3);
-    }
-    format!("/{}", parts.join("/"))
+    (format!("/{}", parts.join("/")), on_volume)
 }
 
 /// ASCII lowercase, plus the two non-ASCII letters whose case folding is
@@ -792,6 +800,11 @@ mod tests {
             "/Volumes/Macintosh HD/System/Volumes/Data/Users/Shared/x",
             "/Library/Caches/x.dylib",
             "/System/Volumes/Data/Library/Caches/x.dylib",
+            "/Volumes/Macintosh HD/Volumes/Macintosh HD/tmp/x",
+            "/System/Volumes/Data/Volumes/Macintosh HD/tmp/x",
+            // Another volume is neither a system location nor a home.
+            "/Volumes/X/Library/.pay/x.dylib",
+            "/Volumes/Work/Users/builder/lib",
         ] {
             assert_eq!(w(bypass), Some(TRANSIENT_LOCATION_WEIGHT), "{bypass}");
         }
@@ -799,10 +812,7 @@ mod tests {
             w("/Users/builder/\u{212a}it/lib"),
             Some(TRANSIENT_LOCATION_WEIGHT)
         );
-        assert_eq!(
-            w("/Volumes/Work/Users/builder/lib"),
-            Some(USER_HOME_PATH_WEIGHT)
-        );
+        assert_eq!(w("/Volumes/X/usr/lib/x"), None);
         assert_eq!(w("/Volumes/Work/build/lib"), None);
         assert_eq!(w("/Library/Frameworks/x"), None);
         assert_eq!(w("/Users//builder/./proj"), Some(USER_HOME_PATH_WEIGHT));
