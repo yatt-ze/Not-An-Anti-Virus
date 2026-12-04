@@ -2113,6 +2113,20 @@ mod fixture_gen {
         // Suspicious: pseudo-random `__text` (~8.0 bits/byte), packed tier.
         let packed = crate::test_support::xorshift_bytes(8192);
         let (packed_text, _) = synth_macho_64(&packed);
-        std::fs::write(root.join("suspicious/macho_packed_text"), packed_text).unwrap();
+        std::fs::write(root.join("suspicious/macho_packed_text"), &packed_text).unwrap();
+
+        // Suspicious: the same, with segname `__TEXT\0x`, which the loader
+        // reads as `__TEXT` (#372).
+        let mut nul_name = packed_text.clone();
+        let at = nul_name
+            .windows(16)
+            .position(|w| w == b"__TEXT\0\0\0\0\0\0\0\0\0\0")
+            .unwrap();
+        nul_name[at + 7] = b'x';
+        std::fs::write(
+            root.join("suspicious/macho_packed_text_nul_segname"),
+            nul_name,
+        )
+        .unwrap();
     }
 }

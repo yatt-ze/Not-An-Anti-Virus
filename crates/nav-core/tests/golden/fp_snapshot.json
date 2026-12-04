@@ -1176,6 +1176,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/macho_packed_text_nul_segname": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "high-entropy-content",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_rpath_climbs_to_tmp": {
     "score": 19,
     "recommendation": "notify",

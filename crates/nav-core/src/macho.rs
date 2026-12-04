@@ -1272,7 +1272,7 @@ fn extract_blob_payload(data: &[u8], blob_off: usize, sig_end: usize) -> Option<
 /// fat member offset otherwise); segment/section offsets are relative to it.
 fn text_segment_range(r: &Reader, off: usize, is_64: bool, base: usize) -> Option<Range<u64>> {
     // segname[16] sits at off+8 in both segment_command and segment_command_64.
-    if !name_matches(r.bytes(off.checked_add(8)?, 16)?, b"__TEXT") {
+    if !c_name_is(r.bytes(off.checked_add(8)?, 16)?, b"__TEXT") {
         return None;
     }
 
@@ -1301,7 +1301,7 @@ fn text_segment_range(r: &Reader, off: usize, is_64: bool, base: usize) -> Optio
         for i in 0..nsects as usize {
             let s = sects_off.checked_add(i.checked_mul(sect_stride)?)?;
             // section[_64]: sectname[16], segname[16], addr, size, offset, ...
-            if name_matches(r.bytes(s, 16)?, b"__text") {
+            if c_name_is(r.bytes(s, 16)?, b"__text") {
                 let (sec_off, sec_len) = if is_64 {
                     (
                         r.u32(s.checked_add(48)?)? as u64,
@@ -1339,6 +1339,12 @@ fn name_matches(field: &[u8], needle: &[u8]) -> bool {
     field.len() >= needle.len()
         && &field[..needle.len()] == needle
         && field[needle.len()..].iter().all(|&b| b == 0)
+}
+
+/// Match a fixed-width name field as the loader does (`strncmp`): only the
+/// bytes before the first NUL count, so `__TEXT\0x` is `__TEXT` (#372).
+fn c_name_is(field: &[u8], needle: &[u8]) -> bool {
+    field.split(|&b| b == 0).next() == Some(needle)
 }
 
 fn be_u32(data: &[u8], off: usize) -> Option<u32> {
@@ -3405,6 +3411,22 @@ mod tests {
         let scan = scan_ranged(&image[..]);
         assert_eq!(scan.images[0].signature_region, SignatureRegion::Read);
         assert!(scan.fully_examined());
+    }
+
+    #[test]
+    fn text_found_past_a_nul() {
+        let mut text = seg(
+            b"__TEXT\0x",
+            0x1000,
+            0x2000,
+            vec![(b"__text\0y", 0x400, 0x1800, 0)],
+        );
+        text.initprot = 5;
+        let bytes = build_segments(true, &[text], &[], 0x3000);
+        let img = first_image(&bytes).unwrap();
+        assert_eq!(img.text_range, Some(0x1800..0x1c00));
+        // Exemption lists still compare the whole field.
+        assert!(!img.segments[0].is_named(b"__TEXT"));
     }
 
     #[test]

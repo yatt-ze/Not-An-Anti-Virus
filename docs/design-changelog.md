@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.77 (2026-12-04):** §5.2: the Mach-O parser finds `__TEXT` and `__text` by comparing up to the first NUL, as xnu and dyld do (`strncmp`). A `__TEXT` segment named `__TEXT\0x` loads and runs as `__TEXT` (otool prints `__TEXT`), but NAV found no `text_range`, so a packed `__text` under 64 KiB, too small to be measured as a payload region, scored nothing: the new fixture `suspicious/macho_packed_text_nul_segname` went from 4 (no action, `Complete`) to 19 (Notify). The exempt and standard segment-name lists in `high-entropy-content` still compare the whole 16-byte field, so a non-executable segment named `__LINKEDIT\0x` is still measured and is still non-standard (#372).
+
+---
+
 **Changelog from v1.76 (2026-12-04):** §5.2: `launchd-persistence-plist` matches job keys the way launchd does. Measured with `launchctl bootstrap` of harmless `touch` agents on macOS 27.2: keys and string values are cut at their first NUL (`Program&#0;x` set the program, `-c&#0;x` acted as `-c`), and two keys equal after the cut resolve to the later one; `Label`, `Program` and `ProgramArguments` are case-sensitive, but `RunAtLoad`, `KeepAlive` and `StartInterval` are honoured in any ASCII case, with the exact spelling winning when both are present. Before, a job whose `Program` key carried a NUL, or whose `RunAtLoad`/`KeepAlive` were lowercase, scanned clean or lost findings (#375).
 
 ---
