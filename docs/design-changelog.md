@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.80 (2026-12-04):** §5.2: `launchd-persistence-plist` judges the job's program location in the same normalized form as `macho-loader-anomaly` (#431, #39). It compared the raw string against the transient prefixes and the hidden-component check, so `/TMP/x`, `//tmp/x`, `/usr/../tmp/x`, `/System/Volumes/Data/private/tmp/x`, `/Volumes/Macintosh HD/tmp/x` and `/Userſ/Shared/x` all passed. Measured on macOS 27.2 (case-insensitive APFS): a user agent loaded with `launchctl bootstrap gui/$UID` whose `Program` was a `#!/bin/sh` script at `/private/tmp/x` ran it (marker file created, exit 0) under every one of those spellings, so launchd neither canonicalizes nor rejects them. A copied platform binary such as `/usr/bin/touch` fails with a Launch Constraint Violation outside `/usr/bin`, hence scripts. The normalizer and a shared `in_transient` check moved to `rules/mod.rs`; a `/Volumes/<name>` prefix is stripped and the rest judged as-is (a `/tmp`-shaped path on another volume is still unusual). The displayed location stays the original string.
+
+---
+
 **Changelog from v1.79 (2026-12-04):** §5.2: recorded why CodeDirectory ranking (#386) doesn't copy xnu's per-CodeDirectory validation. The 0.25.0 release review asked whether a short or mismatched sha384 decoy could outrank the real ad-hoc sha256 CodeDirectory and lend NAV its flags. Measured on macOS 27.2 with a `codesign --digest-algorithm=sha1,sha256` binary: rewriting a byte to its own value runs, but setting hashSize to the wrong width, or pageSize to 40, in either CodeDirectory, including the lower-ranked sha1 one xnu would never choose, kills the exec (`unable to create a validated cs_blob object: 85`, then AMFI: completely unsigned code). Hand-built alternate-slot decoys fail the same way. A binary carrying a malformed CodeDirectory never runs, so no code change (#372).
 
 ---

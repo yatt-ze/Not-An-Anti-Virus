@@ -435,7 +435,7 @@ fn entitlements_finding(
 /// (`climbed_tail`), without the hidden-component check; bare relative paths
 /// are never flagged, nor are Apple system locations other than the
 /// transient `/Library/Caches/`. The path is judged after
-/// `normalize_load_path`; on a `/Volumes/<name>` there is no system
+/// `normalize_path`; on a `/Volumes/<name>` there is no system
 /// exemption or demotion. Only a plain-ASCII, non-`Shared`
 /// `/Users/<name>/…` or a `/Library/Caches/…` path with no hidden component
 /// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
@@ -446,14 +446,10 @@ fn load_path_weight(path: &str) -> Option<i32> {
     let (n, on_volume) = if climbed {
         climbed_tail(path)?
     } else {
-        normalize_load_path(path)
+        super::normalize_path(path)
     };
 
-    let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
-        n.as_bytes()
-            .get(..p.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
-    });
+    let transient = super::in_transient(&n);
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
     if !transient && !on_volume && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return None;
@@ -490,7 +486,7 @@ fn load_path_weight(path: &str) -> Option<i32> {
 
 /// For an `@executable_path/`, `@loader_path/` or `@rpath/` path whose `..`
 /// components climb above that base, what is left after the climb, as an
-/// absolute path in `normalize_load_path` form; `None` otherwise. The base's
+/// absolute path in `normalize_path` form; `None` otherwise. The base's
 /// depth is unknown until install, so the climb is assumed to reach `/` (§5.2).
 fn climbed_tail(path: &str) -> Option<(String, bool)> {
     let rest = ["@executable_path/", "@loader_path/", "@rpath/"]
@@ -505,49 +501,7 @@ fn climbed_tail(path: &str) -> Option<(String, bool)> {
             _ => parts.push(c),
         }
     }
-    escaped.then(|| normalize_load_path(&format!("/{}", parts.join("/"))))
-}
-
-/// Lexical form of an absolute path for location checks: repeated `/`
-/// collapsed, `.` dropped, `..` resolved (clamped at the root), leading
-/// `/Volumes/<name>` and `/System/Volumes/Data` prefixes removed (repeatedly,
-/// in any order), and case-folded as APFS does by default. The flag is true
-/// if a `/Volumes/<name>` was removed: that volume may not be the boot one.
-/// Scoped to this rule; the original string is kept for messages.
-fn normalize_load_path(path: &str) -> (String, bool) {
-    let mut parts: Vec<String> = Vec::new();
-    for c in path.split('/') {
-        match c {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(c.chars().map(fold_case).collect()),
-        }
-    }
-    // `/Volumes/Macintosh HD` links to `/`, so the prefixes can repeat.
-    let mut on_volume = false;
-    loop {
-        if parts.len() > 2 && parts[0] == "volumes" {
-            parts.drain(..2);
-            on_volume = true;
-        } else if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
-            parts.drain(..3);
-        } else {
-            break;
-        }
-    }
-    (format!("/{}", parts.join("/")), on_volume)
-}
-
-/// ASCII lowercase, plus the two non-ASCII letters whose case folding is
-/// ASCII: `ſ` (U+017F) and the Kelvin sign (U+212A). APFS folds both.
-fn fold_case(c: char) -> char {
-    match c {
-        '\u{17f}' => 's',
-        '\u{212a}' => 'k',
-        _ => c.to_ascii_lowercase(),
-    }
+    escaped.then(|| super::normalize_path(&format!("/{}", parts.join("/"))))
 }
 
 #[cfg(test)]

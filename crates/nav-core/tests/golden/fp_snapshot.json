@@ -1054,6 +1054,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/launchd_program_upper_tmp.plist": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "launchd-persistence-plist"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_adhoc_disable_lib_validation": {
     "score": 22,
     "recommendation": "notify",
