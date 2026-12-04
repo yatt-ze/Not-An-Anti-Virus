@@ -149,6 +149,13 @@ fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
 /// unterminated value, junk, no `?>`) is false: how CoreFoundation reads one
 /// was not measured.
 pub fn declares_utf8(b: &[u8]) -> bool {
+    declares_encoding(b, |v| {
+        v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII")
+    })
+}
+
+/// As [`declares_utf8`], with `ok` deciding which `encoding` values pass.
+pub fn declares_encoding(b: &[u8], ok: impl Fn(&[u8]) -> bool) -> bool {
     // XML's whitespace only: a form feed between attributes is junk.
     fn skip_decl_ws(b: &[u8], mut pos: usize) -> usize {
         while matches!(b.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
@@ -199,9 +206,7 @@ pub fn declares_utf8(b: &[u8]) -> bool {
         };
         let value_end = value_start.saturating_add(len);
         let value = decl.get(value_start..value_end).unwrap_or_default();
-        if name.eq_ignore_ascii_case(b"encoding")
-            && !(value.eq_ignore_ascii_case(b"UTF-8") || value.eq_ignore_ascii_case(b"US-ASCII"))
-        {
+        if name.eq_ignore_ascii_case(b"encoding") && !ok(value) {
             return false;
         }
         pos = value_end.saturating_add(1);
