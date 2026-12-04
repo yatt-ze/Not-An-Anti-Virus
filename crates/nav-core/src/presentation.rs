@@ -478,6 +478,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result()], // complete + NoAction
             budget,
+            bytes_used: 0,
         };
         assert_eq!(
             for_target(&mk(BudgetOutcome::Within)),
@@ -505,6 +506,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result()], // complete + NoAction
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert!(!scan.coverage_complete());
         assert_eq!(for_target(&scan), INDETERMINATE);
@@ -531,6 +533,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![high_risk, partial_no_action],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert!(scan.coverage_complete());
         assert_eq!(for_target(&scan), HIGH_RISK);
@@ -556,6 +559,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![notify, partial_no_action],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert_eq!(for_target(&scan), SUSPICIOUS);
     }
@@ -577,6 +581,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result(), partial_no_action],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert_eq!(for_target(&scan), INDETERMINATE);
     }
@@ -598,6 +603,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![high_risk],
             budget: BudgetOutcome::Exhausted(BudgetLimit::Files.into()),
+            bytes_used: 0,
         };
         assert_eq!(for_target(&scan), HIGH_RISK);
     }
@@ -619,6 +625,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![notify],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert!(!scan.coverage_complete());
         assert_eq!(for_target(&scan), SUSPICIOUS);

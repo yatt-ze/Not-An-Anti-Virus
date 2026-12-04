@@ -194,10 +194,11 @@ fn unlimited_budget_args(navctl: &Path) -> Result<Vec<String>> {
 }
 
 /// Runs navctl on one chunk and records its output. Errors only if navctl
-/// can't be spawned or a sink can't be written.
+/// can't be spawned or a sink can't be written. Disk images are scanned as
+/// files (`--no-mount`), so results stay per file on both sides (#347).
 fn run_chunk(navctl: &Path, budget: &[String], chunk: &Chunk, sink: &Mutex<Sink>) -> Result<()> {
     let mut cmd = Command::new(navctl);
-    cmd.arg("scan").args(budget);
+    cmd.arg("scan").arg("--no-mount").args(budget);
     if chunk.recursive {
         cmd.arg("--recursive");
     }

@@ -14,6 +14,7 @@ mod service;
 mod ui;
 mod uninstall;
 mod update;
+mod walk_images;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,6 +55,27 @@ impl BudgetArgs {
     }
 }
 
+/// How disk images are handled (§6.2): a named image is mounted, and so is
+/// each one a folder or bundle walk finds, one at a time.
+#[derive(Args)]
+struct MountArgs {
+    /// Scan disk images as files instead of mounting them (§6.2).
+    #[arg(long)]
+    no_mount: bool,
+    /// Most disk images one folder or bundle scan mounts, one at a time (default 16).
+    #[arg(long, value_name = "N")]
+    max_images: Option<usize>,
+}
+
+impl MountArgs {
+    fn limits(&self) -> walk_images::Limits {
+        walk_images::Limits {
+            max_images: self.max_images.unwrap_or(walk_images::DEFAULT_MAX_IMAGES),
+            mount_time: walk_images::MOUNT_TIME_BUDGET,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Report daemon/agent health and per-area FDA coverage. Requires navd (Phase 0b).
@@ -82,9 +104,8 @@ enum Command {
         /// (bundles and disk images).
         #[arg(long)]
         verbose: bool,
-        /// Scan a disk image as a file instead of mounting it (§6.2).
-        #[arg(long)]
-        no_mount: bool,
+        #[command(flatten)]
+        mount: MountArgs,
         #[command(flatten)]
         budget: BudgetArgs,
     },
@@ -157,9 +178,8 @@ enum RulesCommand {
         /// Print JSON (one document for a folder, bundle or image) instead of the readable layout.
         #[arg(long)]
         json: bool,
-        /// Scan a disk image as a file instead of mounting it (§6.2).
-        #[arg(long)]
-        no_mount: bool,
+        #[command(flatten)]
+        mount: MountArgs,
         #[command(flatten)]
         budget: BudgetArgs,
     },
@@ -219,18 +239,33 @@ fn main() -> ExitCode {
             json,
             recursive,
             verbose,
-            no_mount,
+            mount,
             budget,
-        } => output::run_scan(&path, recursive, json, verbose, &budget.budget(), no_mount),
+        } => output::run_scan(
+            &path,
+            recursive,
+            json,
+            verbose,
+            &budget.budget(),
+            mount.no_mount,
+            mount.limits(),
+        ),
 
         Command::Rules { command } => match command {
             RulesCommand::Test {
                 path,
                 recursive,
                 json,
-                no_mount,
+                mount,
                 budget,
-            } => output::run_rules_test(&path, recursive, json, &budget.budget(), no_mount),
+            } => output::run_rules_test(
+                &path,
+                recursive,
+                json,
+                &budget.budget(),
+                mount.no_mount,
+                mount.limits(),
+            ),
             RulesCommand::List => output::run_rules_list(),
             RulesCommand::Reload => not_yet_implemented("rules reload", "Phase 3"),
             RulesCommand::Rollback => not_yet_implemented("rules rollback", "Phase 3"),

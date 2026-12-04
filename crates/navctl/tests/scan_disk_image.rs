@@ -897,3 +897,97 @@ fn a_volume_unmounted_during_the_scan_is_a_gap() {
         return;
     }
 }
+
+/// The summary line of `scan --json`.
+fn json_summary(o: &Output) -> serde_json::Value {
+    let text = stdout(o);
+    let last = text.lines().last().expect("a summary line");
+    serde_json::from_str(last).unwrap()
+}
+
+/// A folder walk mounts the image it finds and scans its members in place
+/// of the image; an image inside that volume is not mounted (#347).
+#[test]
+fn walk_mounts_images() {
+    let sb = Sandbox::new("walk");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let inner = sb.image("inner.dmg", "UDZO");
+    std::fs::rename(&inner, sb.src().join("inner.dmg")).unwrap();
+    std::fs::copy(DROPPER_SH, sb.src().join("install.sh")).unwrap();
+    let dir = sb.root.join("walk");
+    std::fs::create_dir(&dir).unwrap();
+    sb.image("walk/outer.dmg", "UDZO");
+    std::fs::write(dir.join("notes.txt"), "plain\n").unwrap();
+
+    let out = sb.navctl(&["scan"], &dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("outer.dmg!install.sh"), "{text}");
+    assert!(text.contains("outer.dmg!inner.dmg"), "{text}");
+    assert!(
+        !text.contains("navctl scan "),
+        "nested image offered: {text}"
+    );
+    assert_no_scratch_path(&out);
+
+    let json = sb.navctl(&["scan", "--json"], &dir);
+    let summary = json_summary(&json);
+    let outer = dir.join("outer.dmg");
+    assert_eq!(summary["images_mounted"][0], outer.to_str().unwrap());
+    assert_eq!(summary["images_not_mounted"], serde_json::json!([]));
+    assert_eq!(summary["files"], 4, "{summary}");
+    // The nested image is a Partial member, not a target-level gap.
+    assert_eq!(summary["coverage_complete"], true, "{summary}");
+    sb.assert_clean();
+}
+
+/// `--no-mount` keeps a walk's images unread, as before #347.
+#[test]
+fn walk_no_mount() {
+    let sb = Sandbox::new("walk-no-mount");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let dir = sb.root.join("walk");
+    std::fs::create_dir(&dir).unwrap();
+    sb.image("walk/a.dmg", "UDZO");
+    let out = sb.navctl(&["scan", "--no-mount"], &dir);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stdout(&out).contains("not inspected"), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("a.dmg!"), "{}", stdout(&out));
+    assert!(!sb.scratch().exists(), "--no-mount must not create scratch");
+}
+
+/// `--max-images` caps the images one walk mounts; the rest stay `Partial`
+/// and are listed at the end.
+#[test]
+fn walk_image_cap() {
+    let sb = Sandbox::new("walk-cap");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let dir = sb.root.join("walk");
+    std::fs::create_dir(&dir).unwrap();
+    sb.image("walk/a.dmg", "UDZO");
+    sb.image("walk/b.dmg", "UDZO");
+
+    let out = sb.navctl(&["scan", "--max-images", "1"], &dir);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(
+            "1 disk image not mounted, limit of 1 disk image per scan reached (--max-images): b.dmg"
+        ),
+        "{text}"
+    );
+
+    let json = sb.navctl(&["scan", "--json", "--max-images", "1"], &dir);
+    let summary = json_summary(&json);
+    let a = dir.join("a.dmg");
+    assert_eq!(summary["images_mounted"], serde_json::json!([a]));
+    assert_eq!(summary["files"], 2, "{summary}");
+    assert_eq!(summary["coverage_complete"], false, "{summary}");
+
+    let json = sb.navctl(&["scan", "--json", "--max-images", "0"], &dir);
+    let summary = json_summary(&json);
+    assert_eq!(summary["images_mounted"], serde_json::json!([]));
+    let left = summary["images_not_mounted"].as_array().unwrap();
+    assert_eq!(left.len(), 2, "{summary}");
+    sb.assert_clean();
+}
