@@ -15,6 +15,7 @@ use nav_core::{
 
 use crate::diskimage::ImageReport;
 use crate::ui::Ui;
+use crate::walk_images::WalkImages;
 
 /// Longest path shown in the path column before the reason moves to the next line.
 const PATH_CAP: usize = 40;
@@ -92,11 +93,12 @@ impl Style {
     }
 }
 
-/// What is rendered: the scan, the mounted image it came from if any, and
-/// the style.
+/// What is rendered: the scan, the mounted image it came from if any, the
+/// images a walk mounted if any, and the style.
 pub struct View<'a> {
     pub scan: &'a TargetScan,
     pub image: Option<&'a ImageReport>,
+    pub walk: Option<&'a WalkImages>,
     pub style: Style,
 }
 
@@ -302,6 +304,7 @@ impl View<'_> {
             .any(|r| r.completeness != ScanCompleteness::Complete)
             || !self.scan.coverage_complete()
             || self.image.is_some_and(|i| !i.gaps.is_empty())
+            || self.walk.is_some_and(|w| !w.gaps.is_empty())
     }
 
     /// The tier of the target as one unit.
@@ -320,7 +323,9 @@ impl View<'_> {
         let style = self.style;
         // A disk image in a folder or bundle can be scanned on its own; a
         // member of a mounted image or the target itself cannot.
-        let offer_scan = self.image.is_none() && self.scan.kind != TargetKind::File;
+        let offer_scan = self.image.is_none()
+            && self.scan.kind != TargetKind::File
+            && !self.walk.is_some_and(|w| w.is_member(&r.path));
         let mut items = Vec::new();
         for s in r
             .signals
@@ -494,11 +499,39 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
             notes.push(format!("Partial coverage: {}", style.prose(gap)));
         }
     }
+    if let Some(walk) = view.walk {
+        notes.extend(walk_notes(walk, |p| view.label(p)));
+    }
     notes.extend(nav_core::not_walked_notes(scan, all_links));
     notes
         .into_iter()
         .map(|n| style.dim(&style.text(&n)))
         .collect()
+}
+
+/// A walk's mount gaps, then one line per reason images were not mounted,
+/// naming them with `label`.
+pub fn walk_notes(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Vec<String> {
+    let mut notes: Vec<String> = walk
+        .gaps
+        .iter()
+        .map(|(path, gap)| format!("Partial coverage: {}: {gap}", label(path)))
+        .collect();
+    let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
+    for (path, why) in &walk.unmounted {
+        match reasons.iter_mut().find(|(r, _)| r == why) {
+            Some((_, names)) => names.push(label(path)),
+            None => reasons.push((why, vec![label(path)])),
+        }
+    }
+    for (why, names) in reasons {
+        notes.push(format!(
+            "{} not mounted, {why}: {}",
+            plural(names.len(), "disk image", "disk images"),
+            names.join(", ")
+        ));
+    }
+    notes
 }
 
 fn dim_all(style: Style, lines: Vec<String>) -> Vec<String> {
@@ -1033,6 +1066,7 @@ mod tests {
         View {
             scan,
             image: None,
+            walk: None,
             style: Style::PLAIN,
         }
     }
@@ -1041,6 +1075,7 @@ mod tests {
         View {
             scan,
             image: None,
+            walk: None,
             style: STYLED,
         }
     }
@@ -1379,10 +1414,13 @@ Scan budget reached (max-files); more of /A/X.app was not scanned."
             scan,
             volumes: 1,
             gaps: Vec::new(),
+            walk_time: std::time::Duration::ZERO,
+            released: true,
         };
         let view = View {
             scan: &report.scan,
             image: Some(&report),
+            walk: None,
             style: Style::PLAIN,
         };
         assert_eq!(
@@ -1663,5 +1701,56 @@ Suspicious  /d/x.pkg (not fully checked)
         assert_eq!(Style::PLAIN.clip("abcdefghij", 6), "abc...");
         assert_eq!(STYLED.clip("abcdefghij", 6), "abcde…");
         assert_eq!(Style::PLAIN.clip("abc", 6), "abc");
+    }
+
+    /// A walk's mount gaps come first, then its unmounted images grouped
+    /// by reason in walk order.
+    #[test]
+    fn walk_notes_grouped() {
+        let walk = WalkImages {
+            mounted: vec!["/d/a.dmg".into()],
+            gaps: vec![("/d/a.dmg".into(), "volume 2 did not mount".into())],
+            unmounted: vec![
+                ("/d/b.dmg".into(), "cap".into()),
+                ("/d/c.dmg".into(), "mount failed: x".into()),
+                ("/d/e.dmg".into(), "cap".into()),
+            ],
+        };
+        let notes = walk_notes(&walk, |p| display_relative(Path::new("/d"), p));
+        assert_eq!(
+            notes,
+            [
+                "Partial coverage: a.dmg: volume 2 did not mount",
+                "2 disk images not mounted, cap: b.dmg, e.dmg",
+                "1 disk image not mounted, mount failed: x: c.dmg",
+            ]
+        );
+    }
+
+    /// An image inside a mounted image is not offered to `navctl scan`; an
+    /// unmounted one in the folder still is.
+    #[test]
+    fn walk_member_next() {
+        let scan = target(
+            "/d",
+            TargetKind::Directory,
+            vec![
+                res("/d/a.dmg!inner.dmg", 0, vec![dmg_sig()]),
+                res("/d/b.dmg", 0, vec![dmg_sig()]),
+            ],
+        );
+        let walk = WalkImages {
+            mounted: vec!["/d/a.dmg".into()],
+            ..WalkImages::default()
+        };
+        let view = View {
+            scan: &scan,
+            image: None,
+            walk: Some(&walk),
+            style: Style::PLAIN,
+        };
+        let out = scan_folder(&view, false);
+        assert!(out.contains("navctl scan /d/b.dmg"), "{out}");
+        assert!(!out.contains("navctl scan /d/a.dmg"), "{out}");
     }
 }

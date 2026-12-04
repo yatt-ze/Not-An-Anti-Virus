@@ -5,7 +5,8 @@
 //! the JSON as a versioned contract (§8), via the shared envelope in
 //! `nav_core::presentation`. The human layouts live in [`crate::render`];
 //! this module runs the scan, prints, and picks the exit code. A disk image
-//! is mounted and rendered like a bundle (§6.2, [`crate::diskimage`]).
+//! is mounted and rendered like a bundle (§6.2, [`crate::diskimage`]); one a
+//! folder or bundle walk finds is mounted in turn ([`crate::walk_images`]).
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ use nav_core::{
 use crate::diskimage::{self, ImageReport, ImageScan};
 use crate::exit;
 use crate::render::{self, Style, View};
+use crate::walk_images::{self, WalkImages};
 
 /// What to do with the named target after trying to mount it.
 enum Prepared {
@@ -36,7 +38,7 @@ fn prepare(path: &Path, budget: &ScanBudget, no_mount: bool) -> Prepared {
     }
     match diskimage::scan_image(path, budget) {
         ImageScan::NotImage => Prepared::Plain(None),
-        ImageScan::Unmounted(reason) => Prepared::Plain(Some(reason)),
+        ImageScan::Unmounted { why, .. } => Prepared::Plain(Some(why)),
         ImageScan::Scanned(report) => Prepared::Image(report),
         ImageScan::Interrupted { signal, released } => {
             Prepared::Done(interrupted(path, signal, released))
@@ -57,10 +59,16 @@ fn interrupted(path: &Path, signal: i32, released: bool) -> ExitCode {
 }
 
 /// Prints the human `scan` layout for `scan`.
-fn print_scan(scan: &TargetScan, image: Option<&ImageReport>, verbose: bool) {
+fn print_scan(
+    scan: &TargetScan,
+    image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
+    verbose: bool,
+) {
     let view = View {
         scan,
         image,
+        walk,
         style: Style::detect(),
     };
     let text = if scan.kind == TargetKind::Directory && image.is_none() {
@@ -72,10 +80,16 @@ fn print_scan(scan: &TargetScan, image: Option<&ImageReport>, verbose: bool) {
 }
 
 /// Prints the notes of a target that had nothing to scan, on stdout.
-fn print_notes_only(scan: &TargetScan, image: Option<&ImageReport>, all_links: bool) {
+fn print_notes_only(
+    scan: &TargetScan,
+    image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
+    all_links: bool,
+) {
     let view = View {
         scan,
         image,
+        walk,
         style: Style::detect(),
     };
     for note in render::target_notes(&view, all_links) {
@@ -84,10 +98,20 @@ fn print_notes_only(scan: &TargetScan, image: Option<&ImageReport>, all_links: b
 }
 
 /// Stderr warnings for a `--json` run, where stdout carries only JSON.
-fn json_warnings(scan: &TargetScan, image: Option<&ImageReport>, all_links: bool) {
+fn json_warnings(
+    scan: &TargetScan,
+    image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
+    all_links: bool,
+) {
     if let Some(report) = image {
         for gap in &report.gaps {
             nav_core::safe_eprintln!("navctl: partial coverage — {}: {gap}", scan.root.display());
+        }
+    }
+    if let Some(walk) = walk {
+        for note in render::walk_notes(walk, |p| p.display().to_string()) {
+            nav_core::safe_eprintln!("navctl: {note}");
         }
     }
     if let Some(note) = budget_warning(scan, &scan.root) {
@@ -106,6 +130,7 @@ pub fn run_scan(
     verbose: bool,
     budget: &ScanBudget,
     no_mount: bool,
+    limits: walk_images::Limits,
 ) -> ExitCode {
     let unmounted = match prepare(path, budget, no_mount) {
         Prepared::Plain(reason) => reason,
@@ -120,16 +145,21 @@ pub fn run_scan(
         }
     };
     note_unmounted(&mut scan, unmounted.as_deref());
+    let walk = match mount_walk(&mut scan, budget, no_mount, limits) {
+        Ok(walk) => walk,
+        Err(code) => return code,
+    };
+    let walk = walk.as_ref();
     let all_links = verbose || scan.kind != TargetKind::Bundle;
 
     if scan.results.is_empty() {
         if json {
-            json_warnings(&scan, None, all_links);
-            if let Err(e) = print_scan_summary_json(&scan, None) {
+            json_warnings(&scan, None, walk, all_links);
+            if let Err(e) = print_scan_summary_json(&scan, None, walk) {
                 return json_error(&e);
             }
         } else {
-            print_notes_only(&scan, None, all_links);
+            print_notes_only(&scan, None, walk, all_links);
         }
         nav_core::safe_eprintln!("navctl: no files to scan under {}", path.display());
         // Nothing to inspect is "couldn't check", as in `rules test` (§8, §11.8).
@@ -144,17 +174,44 @@ pub fn run_scan(
             }
         }
         if scan.kind != TargetKind::File {
-            if let Err(e) = print_scan_summary_json(&scan, None) {
+            if let Err(e) = print_scan_summary_json(&scan, None, walk) {
                 return json_error(&e);
             }
         }
         // A target cut short is not a clean target: the warning goes to
         // stderr and the exit code below carries it (§8, §11.8/§11.12).
-        json_warnings(&scan, None, all_links);
+        json_warnings(&scan, None, walk, all_links);
     } else {
-        print_scan(&scan, None, verbose);
+        print_scan(&scan, None, walk, verbose);
     }
-    exit::code(exit::for_target(&scan))
+    exit::code(walk_exit_code(&scan, walk))
+}
+
+/// Mounts the disk images a folder or bundle walk found, unless `no_mount`
+/// (§6.2, #347). `Err` is the exit code of a scan interrupted while mounting.
+fn mount_walk(
+    scan: &mut TargetScan,
+    budget: &ScanBudget,
+    no_mount: bool,
+    limits: walk_images::Limits,
+) -> Result<Option<WalkImages>, ExitCode> {
+    if no_mount || scan.kind == TargetKind::File {
+        return Ok(None);
+    }
+    walk_images::mount_found(scan, budget, limits)
+        .map(Some)
+        .map_err(|i| interrupted(&scan.root, i.signal, i.released))
+}
+
+/// [`exit::for_target`], raised from clean to indeterminate by a walk's
+/// mount gap.
+fn walk_exit_code(scan: &TargetScan, walk: Option<&WalkImages>) -> u8 {
+    let code = exit::for_target(scan);
+    if code == exit::CLEAN && walk.is_some_and(|w| !w.gaps.is_empty()) {
+        exit::INDETERMINATE
+    } else {
+        code
+    }
 }
 
 pub fn run_rules_test(
@@ -163,6 +220,7 @@ pub fn run_rules_test(
     json: bool,
     budget: &ScanBudget,
     no_mount: bool,
+    limits: walk_images::Limits,
 ) -> ExitCode {
     if !path.exists() {
         nav_core::safe_eprintln!("navctl: {} does not exist", path.display());
@@ -182,6 +240,11 @@ pub fn run_rules_test(
         }
     };
     note_unmounted(&mut scan, unmounted.as_deref());
+    let walk = match mount_walk(&mut scan, budget, no_mount, limits) {
+        Ok(walk) => walk,
+        Err(code) => return code,
+    };
+    let walk = walk.as_ref();
 
     // Single-file target: one full breakdown.
     if scan.kind == TargetKind::File {
@@ -192,7 +255,7 @@ pub fn run_rules_test(
                 Err(e) => return json_error(&e),
             }
         } else {
-            print_rules_test(&scan, None);
+            print_rules_test(&scan, None, None);
         }
         return exit::code(exit::for_result(result));
     }
@@ -202,39 +265,42 @@ pub fn run_rules_test(
         // Unreadable directories and a budget stop are structured data
         // (§11.12), so `--json` gets the multi-target envelope (empty
         // `results`, `coverage_complete: false`).
-        let has_notes = budget_warning(&scan, path).is_some() || unreadable_note(&scan).is_some();
+        let has_notes = budget_warning(&scan, path).is_some()
+            || unreadable_note(&scan).is_some()
+            || walk.is_some_and(|w| !w.gaps.is_empty() || !w.unmounted.is_empty());
         if json {
-            json_warnings(&scan, None, true);
+            json_warnings(&scan, None, walk, true);
             if has_notes {
-                return match print_multi_json(&scan, None) {
+                return match print_multi_json(&scan, None, walk) {
                     Ok(()) => exit::code(exit::INDETERMINATE),
                     Err(e) => json_error(&e),
                 };
             }
         } else {
-            print_notes_only(&scan, None, true);
+            print_notes_only(&scan, None, walk, true);
         }
         nav_core::safe_eprintln!("navctl: no files to scan under {}", path.display());
         return exit::code(exit::INDETERMINATE);
     }
 
     if json {
-        if let Err(e) = print_multi_json(&scan, None) {
+        if let Err(e) = print_multi_json(&scan, None, walk) {
             return json_error(&e);
         }
-        json_warnings(&scan, None, true);
+        json_warnings(&scan, None, walk, true);
     } else {
-        print_rules_test(&scan, None);
+        print_rules_test(&scan, None, walk);
     }
 
-    exit::code(exit::for_target(&scan))
+    exit::code(walk_exit_code(&scan, walk))
 }
 
 /// Prints the human `rules test` layout.
-fn print_rules_test(scan: &TargetScan, image: Option<&ImageReport>) {
+fn print_rules_test(scan: &TargetScan, image: Option<&ImageReport>, walk: Option<&WalkImages>) {
     let view = View {
         scan,
         image,
+        walk,
         style: Style::detect(),
     };
     nav_core::raw_println!("{}", render::rules_test(&view));
@@ -272,15 +338,15 @@ fn render_image_scan(report: &ImageReport, json: bool, verbose: bool) -> ExitCod
             }
         }
     } else {
-        print_scan(scan, Some(report), verbose);
+        print_scan(scan, Some(report), None, verbose);
     }
     if json {
-        if let Err(e) = print_scan_summary_json(scan, Some(report)) {
+        if let Err(e) = print_scan_summary_json(scan, Some(report), None) {
             return json_error(&e);
         }
-        json_warnings(scan, Some(report), verbose);
+        json_warnings(scan, Some(report), None, verbose);
     } else if scan.results.is_empty() {
-        print_notes_only(scan, Some(report), verbose);
+        print_notes_only(scan, Some(report), None, verbose);
     }
     exit::code(image_exit_code(report))
 }
@@ -290,15 +356,15 @@ fn render_image_scan(report: &ImageReport, json: bool, verbose: bool) -> ExitCod
 fn render_image_rules_test(report: &ImageReport, json: bool) -> ExitCode {
     let scan = &report.scan;
     if json {
-        if let Err(e) = print_multi_json(scan, Some(report)) {
+        if let Err(e) = print_multi_json(scan, Some(report), None) {
             return json_error(&e);
         }
-        json_warnings(scan, Some(report), true);
+        json_warnings(scan, Some(report), None, true);
     } else if scan.results.is_empty() {
         nav_core::safe_eprintln!("navctl: no files found in {}", scan.root.display());
-        print_notes_only(scan, Some(report), true);
+        print_notes_only(scan, Some(report), None, true);
     } else {
-        print_rules_test(scan, Some(report));
+        print_rules_test(scan, Some(report), None);
     }
     exit::code(image_exit_code(report))
 }
@@ -338,10 +404,11 @@ fn json_error(e: &serde_json::Error) -> ExitCode {
 fn print_multi_json(
     scan: &TargetScan,
     image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
 ) -> Result<(), serde_json::Error> {
     nav_core::raw_println!(
         "{}",
-        serde_json::to_string_pretty(&multi_json(scan, image)?)?
+        serde_json::to_string_pretty(&multi_json(scan, image, walk)?)?
     );
     Ok(())
 }
@@ -350,8 +417,9 @@ fn print_multi_json(
 fn print_scan_summary_json(
     scan: &TargetScan,
     image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
 ) -> Result<(), serde_json::Error> {
-    nav_core::raw_println!("{}", scan_summary_json(scan, image)?);
+    nav_core::raw_println!("{}", scan_summary_json(scan, image, walk)?);
     Ok(())
 }
 
@@ -360,8 +428,9 @@ fn print_scan_summary_json(
 fn scan_summary_json(
     scan: &TargetScan,
     image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    let mut v = target_json(scan, image)?;
+    let mut v = target_json(scan, image, walk)?;
     if let serde_json::Value::Object(map) = &mut v {
         map.insert("files".into(), scan.results.len().into());
     }
@@ -373,8 +442,9 @@ fn scan_summary_json(
 fn multi_json(
     scan: &TargetScan,
     image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    let mut v = target_json(scan, image)?;
+    let mut v = target_json(scan, image, walk)?;
     if let serde_json::Value::Object(map) = &mut v {
         map.insert("results".into(), serde_json::to_value(&scan.results)?);
     }
@@ -382,17 +452,21 @@ fn multi_json(
 }
 
 /// Target-level coverage fields, without per-file results. An image adds
-/// `volumes` and `mount_gaps`, which also clear `coverage_complete`.
+/// `volumes` and `mount_gaps`, which also clear `coverage_complete`; a walk
+/// that mounts adds `images_mounted`, `images_not_mounted` and `mount_gaps`,
+/// and either of the last two non-empty clears it too.
 fn target_json(
     scan: &TargetScan,
     image: Option<&ImageReport>,
+    walk: Option<&WalkImages>,
 ) -> Result<serde_json::Value, serde_json::Error> {
     let kind = match (image, scan.kind) {
         (Some(_), _) => "disk-image",
         (None, TargetKind::Bundle) => "bundle",
         _ => "directory",
     };
-    let gaps_ok = image.is_none_or(|r| r.gaps.is_empty());
+    let gaps_ok = image.is_none_or(|r| r.gaps.is_empty())
+        && walk.is_none_or(|w| w.gaps.is_empty() && w.unmounted.is_empty());
     let paths = |ps: &[PathBuf]| ps.iter().map(lossy_path::to_value).collect::<Vec<_>>();
     let mut v = serde_json::json!({
         "schema_version": SCAN_JSON_SCHEMA_VERSION,
@@ -411,6 +485,21 @@ fn target_json(
     if let (Some(report), serde_json::Value::Object(map)) = (image, &mut v) {
         map.insert("volumes".into(), report.volumes.into());
         map.insert("mount_gaps".into(), report.gaps.clone().into());
+    }
+    if let (Some(walk), serde_json::Value::Object(map)) = (walk, &mut v) {
+        map.insert("images_mounted".into(), paths(&walk.mounted).into());
+        let unmounted: Vec<_> = walk
+            .unmounted
+            .iter()
+            .map(|(p, why)| serde_json::json!({"path": lossy_path::to_value(p), "reason": why}))
+            .collect();
+        map.insert("images_not_mounted".into(), unmounted.into());
+        let gaps: Vec<_> = walk
+            .gaps
+            .iter()
+            .map(|(p, gap)| format!("{}: {gap}", p.display()))
+            .collect();
+        map.insert("mount_gaps".into(), gaps.into());
     }
     Ok(v)
 }
@@ -514,7 +603,7 @@ mod tests {
             budget: nav_core::BudgetOutcome::Within,
             bytes_used: 0,
         };
-        let value = multi_json(&scan, None).unwrap();
+        let value = multi_json(&scan, None, None).unwrap();
         assert_eq!(value["schema_version"], SCAN_JSON_SCHEMA_VERSION);
     }
 
@@ -523,7 +612,7 @@ mod tests {
     fn scan_summary_counts_files() {
         let mut scan = empty_scan(Vec::new());
         scan.results = vec![sample_result(), sample_result()];
-        let value = scan_summary_json(&scan, None).unwrap();
+        let value = scan_summary_json(&scan, None, None).unwrap();
         assert_eq!(value["files"], 2);
         assert_eq!(value["kind"], "directory");
         assert_eq!(value["schema_version"], SCAN_JSON_SCHEMA_VERSION);
@@ -579,7 +668,7 @@ mod tests {
     #[test]
     fn multi_json_on_empty_results_reports_incomplete_coverage() {
         let scan = empty_scan(vec![PathBuf::from("/tmp/locked")]);
-        let value = multi_json(&scan, None).unwrap();
+        let value = multi_json(&scan, None, None).unwrap();
         assert_eq!(value["results"], serde_json::json!([]));
         assert_eq!(value["coverage_complete"], false);
         assert_eq!(value["unreadable"], serde_json::json!(["/tmp/locked"]));
@@ -606,7 +695,8 @@ mod tests {
             bytes_used: 0,
         };
         let text =
-            serde_json::to_string_pretty(&multi_json(&scan, None).expect("serializes")).unwrap();
+            serde_json::to_string_pretty(&multi_json(&scan, None, None).expect("serializes"))
+                .unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["target"], "/tmp/root\u{FFFD}");
         assert_eq!(v["primary"], "/tmp/root\u{FFFD}/p\u{FFFD}");

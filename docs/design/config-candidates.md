@@ -93,6 +93,7 @@ Each item has one class, by what changing it puts at risk.
 | MAX_IMAGE_BYTES | 16 GiB | navctl/src/diskimage.rs | Largest image mounted | Resource |
 | MAX_VOLUME_BYTES | 64 GiB | navctl/src/diskimage.rs | Largest logical size mounted | Resource |
 | BUSY_RETRIES | 10 (~14 s) | navctl/src/diskimage.rs | hdiutil EAGAIN retries | Operational |
+| DEFAULT_MAX_IMAGES | 16 | navctl/src/walk_images.rs | Disk images one directory or bundle walk tries to mount (`--max-images` overrides) | Resource |
 | Copy off-volume images | not built | — | Mount an image on another volume from `$TMPDIR` via a full copy; decided 2026-11-19 (#176) as a future opt-in, at the cost of longer scans | Operational |
 
 ## Timeouts
@@ -101,6 +102,7 @@ Each item has one class, by what changing it puts at risk.
 |---|---|---|---|---|
 | MOUNT_TIMEOUT | 60 s | navctl/src/diskimage.rs | `hdiutil attach` | Resource |
 | QUERY_TIMEOUT | 30 s | navctl/src/diskimage.rs | Other `hdiutil` calls | Resource |
+| MOUNT_TIME_BUDGET | 300 s | navctl/src/walk_images.rs | Mount time one walk spends across its images; none is started after | Resource |
 | CANCEL_GRACE | 2 s | navctl/src/diskimage.rs | Worker wait after a signal | Operational |
 | SETTLE | 5 s | navctl/src/diskimage.rs | Watch for a killed attach to land before cleanup | Operational (with nothing seen, the run directory is kept anyway) |
 | TOOL_TIMEOUT | 60 s | nav-core/src/rules/codesign.rs:47 | `codesign` / `spctl` | Resource |
@@ -155,6 +157,7 @@ All Boundary: a user-chosen tool path runs that binary, and the service paths ar
 | `--max-files` / `--max-total-bytes` | 50,000 / 4 GiB | navctl/src/main.rs | Resource |
 | `--recursive` / `--json` / `--verbose` | off | navctl/src/main.rs | Operational |
 | `--no-mount` | off | navctl/src/main.rs | Operational (an unmounted image is reported `Partial`, not clean) |
+| `--max-images` | 16 | navctl/src/main.rs | Resource |
 | Stubs: `status --resource-usage`, `events tail --min-score/--signal`, `logs --since/--grep`, `quarantine purge --force`, `config get/set` | — | navctl/src/main.rs | Operational |
 
 ## Daemon and service

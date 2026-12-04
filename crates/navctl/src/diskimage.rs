@@ -52,13 +52,21 @@ pub struct ImageReport {
     pub volumes: usize,
     /// Why coverage is incomplete beyond `scan`'s own budget/unreadable.
     pub gaps: Vec<String>,
+    /// Time spent walking the volumes, as opposed to mounting them.
+    pub walk_time: Duration,
+    /// Cleanup verified that nothing of this run is still attached.
+    pub released: bool,
 }
 
 pub enum ImageScan {
     /// Not a regular file holding a disk image: scan it the usual way.
     NotImage,
-    /// A disk image that was not mounted, and why.
-    Unmounted(String),
+    /// A disk image that was not mounted, and why. `released` as in
+    /// [`ImageReport::released`].
+    Unmounted {
+        why: String,
+        released: bool,
+    },
     Scanned(ImageReport),
     /// Cancelled by `signal`. `released`: cleanup verified that nothing of
     /// this run is still attached.
@@ -75,14 +83,17 @@ pub fn scan_image(path: &Path, budget: &ScanBudget) -> ImageScan {
         return ImageScan::NotImage;
     };
     if let Some(why) = mount_unavailable() {
-        return ImageScan::Unmounted(why);
+        return ImageScan::Unmounted {
+            why,
+            released: true,
+        };
     }
 
     let (outcome, released) = mount_on_worker(file, path, budget);
     set_signal_handlers(libc::SIG_DFL);
     match (CANCEL.load(Ordering::SeqCst), outcome) {
-        (0, Ok(report)) => ImageScan::Scanned(report),
-        (0, Err(reason)) => ImageScan::Unmounted(reason),
+        (0, Ok(report)) => ImageScan::Scanned(ImageReport { released, ..report }),
+        (0, Err(why)) => ImageScan::Unmounted { why, released },
         (signal, _) => ImageScan::Interrupted { signal, released },
     }
 }
@@ -316,14 +327,18 @@ fn scan_clone(
         max_depth: budget.max_depth.saturating_add(1),
         ..*budget
     };
+    let started = std::time::Instant::now();
     let mut scan = scan_target_with_budget(&mounts, true, &walk_budget)
         .map_err(|e| format!("cannot read the mounted volume: {e}"))?;
+    let walk_time = started.elapsed();
     relabel(&mut scan, label, &volumes, candidates > 1);
     gaps.extend(vanished(&volumes, is_mount_point));
     Ok(ImageReport {
         scan,
         volumes: volumes.len(),
         gaps,
+        walk_time,
+        released: false,
     })
 }
 
