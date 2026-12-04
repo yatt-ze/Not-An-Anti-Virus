@@ -1038,6 +1038,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/launchd_cdata_program.plist": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "launchd-persistence-plist"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/launchd_differing_repeated_program.plist": {
     "score": 16,
     "recommendation": "notify",
