@@ -1054,6 +1054,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/launchd_nested_plist_program.plist": {
+    "score": 20,
+    "recommendation": "notify",
+    "rule_ids": [
+      "launchd-persistence-plist"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/launchd_nul_and_caseless_keys.plist": {
     "score": 26,
     "recommendation": "notify",

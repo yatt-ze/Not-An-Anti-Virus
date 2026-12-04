@@ -1176,6 +1176,8 @@ mod tests {
         for (body, want) in cases {
             assert_eq!(read(body).as_deref(), Some(want), "{body}");
         }
+        let arr = parse(b"<plist><array><plist><string>a</string></plist></array></plist>");
+        assert_eq!(arr.unwrap().as_array().map(|a| a.len()), Some(1));
         let key = parse(b"<plist><dict><key><![CDATA[P]]></key><string>x</string></dict></plist>");
         assert_eq!(key.unwrap().get("P").and_then(|x| x.as_str()), Some("x"));
         for body in [
