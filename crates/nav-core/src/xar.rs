@@ -1461,14 +1461,17 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                 if name == "signature" && elems.len() == 3 {
                     in_sig = false;
                 }
-                // Tolerate a stray close — entries collected so far are evidence.
-                if elems.last() == Some(&name) {
-                    elems.pop();
-                    ns.close(elems.len());
-                    // libxar ends its innermost open element at any end tag.
-                    if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
-                        open_files.pop();
-                    }
+                // libxml2 refuses a mismatched or stray end tag, and then
+                // xar and pkgutil refuse the whole archive (#367).
+                if elems.last() != Some(&name) {
+                    archive.halted = Some(XarHalt::TocMalformed);
+                    break;
+                }
+                elems.pop();
+                ns.close(elems.len());
+                // libxar ends its innermost open element at any end tag.
+                if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
+                    open_files.pop();
                 }
             }
             // libxar sets a value from text nodes only: CDATA and
@@ -2103,6 +2106,21 @@ mod tests {
             &XarLimits::default(),
         );
         assert!(ok.expect("xar").is_complete());
+    }
+
+    /// A mismatched or stray end tag halts the walk: libxml2 stops there,
+    /// so a later `<data>` can't move the entry (#367).
+    #[test]
+    fn mismatched_close_halts() {
+        let later = "<data><offset>200</offset><length>300</length></data>";
+        for junk in ["<foo></bar>", "</bar>"] {
+            let a = toc_archive(&format!(
+                r#"<file id="1"><name>Scripts</name><data><offset>1</offset><length>300</length></data>{junk}{later}</file>"#
+            ));
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{junk}");
+            let f = a.files.first().expect("file");
+            assert_eq!(f.offset, Some(1), "{junk}");
+        }
     }
 
     /// A TOC libxml2 would decode as anything but UTF-8 halts as

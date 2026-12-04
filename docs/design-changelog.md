@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.82 (2026-12-04):** §6.2: a mismatched or stray end tag in a xar TOC halts the walk (`Partial`) (#367). NAV tolerated one and read on, so `<foo></bar>` followed by a second `<data>` moved an entry's location in NAV's view only. Measured with `/usr/bin/xar` and `pkgutil --expand` on macOS 27.2: libxml2 reports the tag mismatch and both refuse the whole archive.
+
+---
+
 **Changelog from v1.81 (2026-12-04):** §5.8, §6.2, §8, §11.12: a directory or bundle walk mounts the disk images it finds (#347, maintainer's decision: mount by default). Before, only an image named as the target was mounted, so a folder of downloaded installers was all `Partial` and each image had to be scanned on its own. Now `navctl scan` and `navctl rules test` take the walk's mountable images in walk order and mount, scan and detach each through the named-target path before starting the next, so at most one is attached at a time and each keeps its own run directory, sweep and cleanup. Its members replace its result in place as `dir/x.dmg!path` and draw on the walk's `--max-files` / `--max-total-bytes` budget (`TargetScan` now reports `bytes_used`). At most 16 images are tried per scan (`--max-images N`) and none is started after 300 s of mount time (`MOUNT_TIME_BUDGET`, the volume walks not counted), which fits 16 ordinary images with `-verify` and bounds a run of hanging attaches (#187). An image past a limit, or one that fails to mount, stays `Partial` with a `not-mounted` gap, clears `coverage_complete` and is listed at the end of the output; an image cleanup cannot verify as detached is a gap and stops further mounts; `--json` summaries add `images_mounted`, `images_not_mounted` and `mount_gaps`, additive with no schema bump. An image inside a mounted image is still not mounted, and `--no-mount` keeps the old behaviour for walks too. No scoring change.
 
 ---
