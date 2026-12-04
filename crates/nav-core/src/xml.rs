@@ -402,7 +402,7 @@ pub struct Scanner<'a> {
     saw_misplaced_xml_decl: bool,
 }
 
-const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+pub(crate) const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 impl<'a> Scanner<'a> {
     pub fn new(b: &'a [u8]) -> Self {
@@ -481,7 +481,7 @@ impl<'a> Scanner<'a> {
                 let target = rest.get(2..).unwrap_or_default();
                 let target_len = target
                     .iter()
-                    .position(|&c| c == b'?' || c.is_ascii_whitespace())
+                    .position(|&c| matches!(c, b'?' | b' ' | b'\t' | b'\r' | b'\n'))
                     .unwrap_or(target.len());
                 let at_start = self.pos == 0 || (self.pos == 3 && self.b.starts_with(UTF8_BOM));
                 if target

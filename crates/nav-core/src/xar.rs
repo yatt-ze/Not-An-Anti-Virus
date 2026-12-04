@@ -1613,7 +1613,7 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
 /// and no XML declaration naming an encoding but UTF-8 or, for an
 /// all-ASCII TOC, US-ASCII (§6.2).
 fn reads_as_utf8(toc: &[u8]) -> bool {
-    let b = toc.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(toc);
+    let b = toc.strip_prefix(xml::UTF8_BOM).unwrap_or(toc);
     let head = b.get(..4).unwrap_or(b);
     // UTF-16 and UCS-4, with or without a BOM, put a NUL in the first four
     // bytes; `Lo\xA7\x94` is `<?xm` in EBCDIC.
