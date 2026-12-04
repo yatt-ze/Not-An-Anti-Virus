@@ -1782,7 +1782,7 @@ mod fixture_gen {
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_many_commands, DYLD_INJECTION_DER,
     };
     use crate::macho::{CS_ADHOC, MAX_RPATHS};
     use std::path::Path;
@@ -1887,6 +1887,14 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Suspicious: a /tmp dylib behind 5000 no-op load commands; the
+        // loader has no command-count cap (#372).
+        std::fs::write(
+            root.join("suspicious/macho_many_load_commands"),
+            synth_macho_many_commands(5000, "/tmp/libevil.dylib"),
+        )
+        .unwrap();
 
         // Benign: a delocate-built wheel's extension loading its bundled
         // library from the package's hidden `.dylibs` (#388).

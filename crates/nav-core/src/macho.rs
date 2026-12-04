@@ -82,7 +82,6 @@ pub(crate) const CS_ADHOC: u32 = 0x2;
 pub(crate) const CS_LINKER_SIGNED: u32 = 0x20000;
 
 // Loop ceilings — far above any real Mach-O, but bound work on hostile input.
-const MAX_NCMDS: u32 = 4096;
 const MAX_NSECTS: u32 = 4096;
 /// Total sections collected into `MachOImage::segments`, across all segments.
 const MAX_SECTIONS_PER_IMAGE: usize = 4096;
@@ -768,7 +767,7 @@ fn parsed_cmds_end(buf: &[u8], header_size: usize, be: bool) -> usize {
         .saturating_add(sizeofcmds as usize)
         .min(buf.len());
     let mut end = header_size;
-    for _ in 0..ncmds.min(MAX_NCMDS) {
+    for _ in 0..ncmds {
         let next = match r.u32(end.saturating_add(4)) {
             Some(size) if size >= 8 && end + 8 <= limit => end.saturating_add(size as usize),
             _ => break,
@@ -851,10 +850,6 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let filetype = r.u32(base.checked_add(12)?)?;
     let ncmds = r.u32(base.checked_add(16)?)?;
     let sizeofcmds = r.u32(base.checked_add(20)?)? as usize;
-    if ncmds > MAX_NCMDS {
-        return None;
-    }
-
     let cmds_start = base.checked_add(header_size)?;
     // Bound the load-command walk by the smaller of what the header declares
     // and what we captured, so a truncated read can't run off the end.
@@ -1659,6 +1654,26 @@ pub(crate) mod tests_support {
         v
     }
 
+    /// An x86_64 executable: `fillers` 8-byte no-op load commands, then one
+    /// `LC_LOAD_DYLIB` of `dylib_path`.
+    pub(crate) fn synth_macho_many_commands(fillers: usize, dylib_path: &str) -> Vec<u8> {
+        let dylib = lc_str_command(LC_LOAD_DYLIB, dylib_path);
+        let mut v = Vec::new();
+        v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
+        v.extend_from_slice(&0x0100_0007u32.to_le_bytes()); // x86_64
+        v.extend_from_slice(&3u32.to_le_bytes());
+        v.extend_from_slice(&super::MH_EXECUTE.to_le_bytes());
+        v.extend_from_slice(&(fillers as u32 + 1).to_le_bytes());
+        v.extend_from_slice(&((fillers * 8 + dylib.len()) as u32).to_le_bytes());
+        v.extend_from_slice(&[0; 8]); // flags, reserved
+        for _ in 0..fillers {
+            v.extend_from_slice(&0x7fu32.to_le_bytes());
+            v.extend_from_slice(&8u32.to_le_bytes());
+        }
+        v.extend_from_slice(&dylib);
+        v
+    }
+
     pub(crate) const CS_HASHTYPE_SHA1: u8 = 1;
     pub(crate) const CS_HASHTYPE_SHA256: u8 = 2;
 
@@ -2282,7 +2297,8 @@ mod tests {
         synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
-        synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, SegSpec,
+        synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, synth_macho_many_commands,
+        SegSpec,
     };
     use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
     use super::*;
@@ -2348,6 +2364,16 @@ mod tests {
         let range = first_image(&image).unwrap().text_range.unwrap();
         let slice = &image[range.start as usize..range.end as usize];
         assert_eq!(slice, payload.as_slice());
+    }
+
+    /// xnu and dyld cap neither: 5016 commands run (#372). The walk is
+    /// bounded by `sizeofcmds` and the held bytes instead.
+    #[test]
+    fn walks_past_4096_commands() {
+        let v = synth_macho_many_commands(5000, "/tmp/x.dylib");
+        let img = first_image(&v).expect("walked");
+        assert_eq!(img.dylibs, ["/tmp/x.dylib"]);
+        assert_eq!(parsed_cmds_end(&v, 32, false), v.len());
     }
 
     #[test]

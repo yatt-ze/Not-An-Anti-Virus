@@ -1158,6 +1158,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/macho_many_load_commands": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/macho_packed_text": {
     "score": 19,
     "recommendation": "notify",
