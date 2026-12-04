@@ -244,7 +244,7 @@ impl MachOStructureRule {
             }
             if !home_paths.is_empty() {
                 parts.push(format!(
-                    "loads from another user's home directory (likely a leaked build path): {}",
+                    "loads from a likely leaked build path (another user's home or a build cache): {}",
                     shown_list(&home_paths)
                 ));
             }
@@ -432,33 +432,35 @@ fn entitlements_finding(
 /// path into a transient/user-writable location, or one with a hidden
 /// directory component. An `@executable_path`/`@loader_path`/`@rpath` path
 /// is judged only if it climbs above its base, on where the climb ends
-/// (`climbed_tail`), without the hidden-component check; bare relative paths and Apple system locations are
-/// never flagged. The path is judged after `normalize_load_path`; only a
-/// plain-ASCII, non-`Shared` `/Users/<name>/…` path with no hidden component
-/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`,
-/// everything else flagged scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The
-/// `..` check stays because dyld resolves `..` after symlinks, which lexical
-/// normalization can't see.
+/// (`climbed_tail`), without the hidden-component check; bare relative paths
+/// are never flagged, nor are Apple system locations other than the
+/// transient `/Library/Caches/`. The path is judged after
+/// `normalize_load_path`; on a `/Volumes/<name>` there is no system
+/// exemption or demotion. Only a plain-ASCII, non-`Shared`
+/// `/Users/<name>/…` or a `/Library/Caches/…` path with no hidden component
+/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
+/// scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The `..` check stays because
+/// dyld resolves `..` after symlinks, which lexical normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
     let climbed = !path.starts_with('/');
-    let n = if climbed {
+    let (n, on_volume) = if climbed {
         climbed_tail(path)?
     } else {
         normalize_load_path(path)
     };
 
-    const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
-    if SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
-        return None;
-    }
-    // Where a climb lands is unknown, so a hidden name there adds nothing
-    // (delocate's `@loader_path/../.dylibs/` stays inside the package).
-    let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
     let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
         n.as_bytes()
             .get(..p.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
     });
+    const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
+    if !transient && !on_volume && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
+        return None;
+    }
+    // Where a climb lands is unknown, so a hidden name there adds nothing
+    // (delocate's `@loader_path/../.dylibs/` stays inside the package).
+    let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
     let home = n.strip_prefix("/users/");
     if !(transient || hidden || home.is_some()) {
         return None;
@@ -471,8 +473,14 @@ fn load_path_weight(path: &str) -> Option<i32> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     });
-    let demotable =
-        plain_other_user && !transient && !hidden && !path.split('/').any(|c| c == "..");
+    // Apple's build system leaks `/Library/Caches/com.apple.xbs/…` rpaths.
+    let build_cache = n.starts_with("/library/caches/");
+    // A build path never spells `s` as `ſ`; folding must not earn the demotion.
+    let demotable = ((plain_other_user && !transient) || build_cache)
+        && !on_volume
+        && !hidden
+        && !path.contains(['\u{17f}', '\u{212a}'])
+        && !path.split('/').any(|c| c == "..");
     Some(if demotable {
         USER_HOME_PATH_WEIGHT
     } else {
@@ -484,7 +492,7 @@ fn load_path_weight(path: &str) -> Option<i32> {
 /// components climb above that base, what is left after the climb, as an
 /// absolute path in `normalize_load_path` form; `None` otherwise. The base's
 /// depth is unknown until install, so the climb is assumed to reach `/` (§5.2).
-fn climbed_tail(path: &str) -> Option<String> {
+fn climbed_tail(path: &str) -> Option<(String, bool)> {
     let rest = ["@executable_path/", "@loader_path/", "@rpath/"]
         .iter()
         .find_map(|base| path.strip_prefix(base))?;
@@ -501,11 +509,12 @@ fn climbed_tail(path: &str) -> Option<String> {
 }
 
 /// Lexical form of an absolute path for location checks: repeated `/`
-/// collapsed, `.` dropped, `..` resolved (clamped at the root), a leading
-/// `/System/Volumes/Data` (the firmlinked data volume) removed, and ASCII
-/// lowercased (APFS is case-insensitive by default). Scoped to this rule;
-/// the original string is kept for messages.
-fn normalize_load_path(path: &str) -> String {
+/// collapsed, `.` dropped, `..` resolved (clamped at the root), leading
+/// `/Volumes/<name>` and `/System/Volumes/Data` prefixes removed (repeatedly,
+/// in any order), and case-folded as APFS does by default. The flag is true
+/// if a `/Volumes/<name>` was removed: that volume may not be the boot one.
+/// Scoped to this rule; the original string is kept for messages.
+fn normalize_load_path(path: &str) -> (String, bool) {
     let mut parts: Vec<String> = Vec::new();
     for c in path.split('/') {
         match c {
@@ -513,13 +522,32 @@ fn normalize_load_path(path: &str) -> String {
             ".." => {
                 parts.pop();
             }
-            _ => parts.push(c.to_ascii_lowercase()),
+            _ => parts.push(c.chars().map(fold_case).collect()),
         }
     }
-    if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
-        parts.drain(..3);
+    // `/Volumes/Macintosh HD` links to `/`, so the prefixes can repeat.
+    let mut on_volume = false;
+    loop {
+        if parts.len() > 2 && parts[0] == "volumes" {
+            parts.drain(..2);
+            on_volume = true;
+        } else if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
+            parts.drain(..3);
+        } else {
+            break;
+        }
     }
-    format!("/{}", parts.join("/"))
+    (format!("/{}", parts.join("/")), on_volume)
+}
+
+/// ASCII lowercase, plus the two non-ASCII letters whose case folding is
+/// ASCII: `ſ` (U+017F) and the Kelvin sign (U+212A). APFS folds both.
+fn fold_case(c: char) -> char {
+    match c {
+        '\u{17f}' => 's',
+        '\u{212a}' => 'k',
+        _ => c.to_ascii_lowercase(),
+    }
 }
 
 #[cfg(test)]
@@ -766,9 +794,35 @@ mod tests {
             "/System/../private/tmp/e.dylib",
             "/Users/\u{17f}hared/x",
             "/Users/b\u{fc}ilder/x",
+            // Measured on macOS 27.2 APFS (#372).
+            "/User\u{17f}/Shared/x",
+            "/var/folder\u{17f}/zz/T/x",
+            "/Volumes/Macintosh HD/tmp/x",
+            "/Volumes/Macintosh HD/System/Volumes/Data/Users/Shared/x",
+            "/Library/Caches/.x/x.dylib",
+            "/Volumes/Macintosh HD/Library/Caches/x.dylib",
+            "/Volumes/Macintosh HD/Volumes/Macintosh HD/tmp/x",
+            "/System/Volumes/Data/Volumes/Macintosh HD/tmp/x",
+            // Another volume is neither a system location nor a home.
+            "/Volumes/X/Library/.pay/x.dylib",
+            "/Volumes/Work/Users/builder/lib",
         ] {
             assert_eq!(w(bypass), Some(TRANSIENT_LOCATION_WEIGHT), "{bypass}");
         }
+        assert_eq!(
+            w("/Users/builder/\u{212a}it/lib"),
+            Some(TRANSIENT_LOCATION_WEIGHT)
+        );
+        // Apple's build system leaks these (CrossOver's D3DMetal).
+        for build_cache in [
+            "/Library/Caches/com.apple.xbs/Binaries/x/usr/metal/lib",
+            "/System/Volumes/Data/Library/Caches/x.dylib",
+        ] {
+            assert_eq!(w(build_cache), Some(USER_HOME_PATH_WEIGHT), "{build_cache}");
+        }
+        assert_eq!(w("/Volumes/X/usr/lib/x"), None);
+        assert_eq!(w("/Volumes/Work/build/lib"), None);
+        assert_eq!(w("/Library/Frameworks/x"), None);
         assert_eq!(w("/Users//builder/./proj"), Some(USER_HOME_PATH_WEIGHT));
         assert_eq!(
             w("@executable_path/../../../../Users/builder/lib"),
@@ -790,19 +844,19 @@ mod tests {
                 .description
         };
         let home = desc(&[], &["/Users/builder/work/lib"]);
-        assert!(home.contains("another user's home directory (likely a leaked build path)"));
+        assert!(home.contains("likely leaked build path (another user's home or a build cache)"));
         assert!(home.contains("/Users/builder/work/lib"));
         assert!(!home.contains("writable/transient"));
+        let cache = desc(&[], &["/Library/Caches/com.apple.xbs/lib"]);
+        assert!(cache.contains("leaked build path"), "{cache}");
 
         let tmp = desc(&[], &["/tmp/x"]);
         assert!(tmp.contains("writable/transient location: /tmp/x"));
-        assert!(!tmp.contains("another user's home"));
+        assert!(!tmp.contains("leaked build path"));
 
         let mixed = desc(&["/Users/builder/l.dylib"], &["/tmp/x"]);
         assert!(mixed.contains("writable/transient location: /tmp/x"));
-        assert!(mixed.contains(
-            "another user's home directory (likely a leaked build path): /Users/builder/l.dylib"
-        ));
+        assert!(mixed.contains("build cache): /Users/builder/l.dylib"));
     }
 
     #[test]
@@ -1782,7 +1836,7 @@ mod fixture_gen {
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_many_commands, DYLD_INJECTION_DER,
     };
     use crate::macho::{CS_ADHOC, MAX_RPATHS};
     use std::path::Path;
@@ -1887,6 +1941,24 @@ mod fixture_gen {
             None,
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+
+        // Suspicious: `/Userſ/Shared`, which APFS resolves to /Users/Shared (#372).
+        let (folded, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90folded rpath machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            &["/User\u{17f}/Shared/lib"],
+            false,
+            None,
+        );
+        std::fs::write(root.join("suspicious/macho_rpath_folded_shared"), folded).unwrap();
+
+        // Suspicious: a /tmp dylib behind 5000 no-op load commands; the
+        // loader has no command-count cap (#372).
+        std::fs::write(
+            root.join("suspicious/macho_many_load_commands"),
+            synth_macho_many_commands(5000, "/tmp/libevil.dylib"),
+        )
+        .unwrap();
 
         // Benign: a delocate-built wheel's extension loading its bundled
         // library from the package's hidden `.dylibs` (#388).
@@ -2105,6 +2177,20 @@ mod fixture_gen {
         // Suspicious: pseudo-random `__text` (~8.0 bits/byte), packed tier.
         let packed = crate::test_support::xorshift_bytes(8192);
         let (packed_text, _) = synth_macho_64(&packed);
-        std::fs::write(root.join("suspicious/macho_packed_text"), packed_text).unwrap();
+        std::fs::write(root.join("suspicious/macho_packed_text"), &packed_text).unwrap();
+
+        // Suspicious: the same, with segname `__TEXT\0x`, which the loader
+        // reads as `__TEXT` (#372).
+        let mut nul_name = packed_text.clone();
+        let at = nul_name
+            .windows(16)
+            .position(|w| w == b"__TEXT\0\0\0\0\0\0\0\0\0\0")
+            .unwrap();
+        nul_name[at + 7] = b'x';
+        std::fs::write(
+            root.join("suspicious/macho_packed_text_nul_segname"),
+            nul_name,
+        )
+        .unwrap();
     }
 }

@@ -62,6 +62,7 @@ const TRANSIENT_PREFIXES: &[&str] = &[
     "/var/folders/",
     "/private/var/folders/",
     "/Users/Shared/",
+    "/Library/Caches/",
 ];
 
 pub trait Rule: Send + Sync {

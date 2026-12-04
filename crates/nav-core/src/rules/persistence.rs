@@ -783,6 +783,21 @@ mod tests {
         assert_eq!(crate::presentation::reason_clauses(&d).len(), 2, "{d}");
     }
 
+    /// `/Library/Caches` is world-writable (#372).
+    #[test]
+    fn caches_program_unusual() {
+        let path = "/Library/LaunchDaemons/x.plist";
+        let body = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>x</string>
+            <key>Program</key><string>/Library/Caches/x/agent</string>
+        </dict></plist>"#;
+        let d = eval(path, body).unwrap().expect("should fire").description;
+        assert!(
+            d.contains("unusual location: /Library/Caches/x/agent"),
+            "{d}"
+        );
+    }
+
     #[test]
     fn a_repeated_nan_is_identical() {
         let nan = PlistValue::Real(f64::NAN);
