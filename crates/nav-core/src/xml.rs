@@ -481,7 +481,11 @@ impl<'a> Scanner<'a> {
                 let target = rest.get(2..).unwrap_or_default();
                 let target_len = target
                     .iter()
-                    .position(|&c| matches!(c, b'?' | b' ' | b'\t' | b'\r' | b'\n'))
+                    .position(|&c| {
+                        !(c.is_ascii_alphanumeric()
+                            || matches!(c, b'_' | b':' | b'-' | b'.')
+                            || c >= 0x80)
+                    })
                     .unwrap_or(target.len());
                 let at_start = self.pos == 0 || (self.pos == 3 && self.b.starts_with(UTF8_BOM));
                 if target

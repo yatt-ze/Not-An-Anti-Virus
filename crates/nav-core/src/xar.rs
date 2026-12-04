@@ -2142,6 +2142,11 @@ mod tests {
             let f = a.files.first().expect("file");
             assert_eq!(f.offset, Some(1), "{junk}");
         }
+        let prefixed = toc_archive(&format!(
+            r#"<a:file xmlns:a="urn:x" id="1"><a:name>Scripts</a:name>{later}</a:file>"#
+        ));
+        assert!(prefixed.is_complete(), "{:?}", prefixed.halted);
+        assert_eq!(prefixed.files.first().and_then(|f| f.offset), Some(200));
     }
 
     /// A processing instruction targeting `xml`, other than the declaration
@@ -2157,13 +2162,17 @@ mod tests {
             let a = parse(&doc_xar(format!("{pre}{real}")), &XarLimits::default()).expect("xar");
             assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{pre:?}");
         }
-        let mid = real.replace("<toc>", "<toc><?xml version=\"1.0\"?>");
-        let a = parse(&doc_xar(mid), &XarLimits::default()).expect("xar");
-        assert_eq!(a.halted, Some(XarHalt::TocMalformed));
+        // libxml2 ends the target at the first byte that can't be in a name.
+        for pi in ["<?xml version=\"1.0\"?>", "<?xml\x0C?>", "<?xml;?>"] {
+            let mid = real.replace("<toc>", &format!("<toc>{pi}"));
+            let a = parse(&doc_xar(mid), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{pi:?}");
+        }
         for ok in [
             "<?xml version=\"1.0\"?>",
             "\u{feff}<?xml version=\"1.0\"?>",
             "<?xml-x a?>",
+            "<?xml.x?>",
         ] {
             let a = parse(&doc_xar(format!("{ok}{real}")), &XarLimits::default()).expect("xar");
             assert!(a.is_complete(), "{ok:?}: {:?}", a.halted);
