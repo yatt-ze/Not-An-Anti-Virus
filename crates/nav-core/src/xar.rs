@@ -1604,7 +1604,8 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
 
 /// Whether libxml2 reads `toc` as UTF-8, as NAV does: no UTF-16/32 byte
 /// order mark or other signature libxml2 detects in the first four bytes,
-/// and no XML declaration naming an encoding but UTF-8 or US-ASCII (§6.2).
+/// and no XML declaration naming an encoding but UTF-8 or, for an
+/// all-ASCII TOC, US-ASCII (§6.2).
 fn reads_as_utf8(toc: &[u8]) -> bool {
     let b = toc.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(toc);
     let head = b.get(..4).unwrap_or(b);
@@ -1617,7 +1618,16 @@ fn reads_as_utf8(toc: &[u8]) -> bool {
     {
         return false;
     }
-    xml::declares_utf8(b)
+    // Names libxml2 read as UTF-8 or ASCII, any case; its ASCII decoder
+    // stops at the first byte >= 0x80 (#367).
+    let utf8 = |v: &[u8]| {
+        [&b"UTF-8"[..], b"UTF8", b"UTF_8"]
+            .iter()
+            .any(|n| v.eq_ignore_ascii_case(n))
+    };
+    let ascii = |v: &[u8]| v.eq_ignore_ascii_case(b"US-ASCII") || v.eq_ignore_ascii_case(b"ASCII");
+    xml::declares_encoding(b, utf8)
+        || (b.is_ascii() && xml::declares_encoding(b, |v| utf8(v) || ascii(v)))
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar
@@ -2124,7 +2134,8 @@ mod tests {
     }
 
     /// A TOC libxml2 would decode as anything but UTF-8 halts as
-    /// `TocMalformed`; UTF-8 and US-ASCII, declared or not, read (§6.2).
+    /// `TocMalformed`; UTF-8 under libxml2's names, and US-ASCII without a
+    /// byte >= 0x80, read (§6.2, #367).
     #[test]
     fn foreign_encodings_halt() {
         let decoy = format!("<xar><toc>{}</toc></xar>", scripts_at(1));
@@ -2136,7 +2147,7 @@ mod tests {
         );
         let utf16le: Vec<u8> = real.bytes().flat_map(|c| [c, 0]).collect();
         let mut halts: Vec<Vec<u8>> = vec![utf7.into_bytes(), utf16le.clone()];
-        for enc in ["UTF-16", "utf-7", "ISO-8859-1", "UTF8", "EBCDIC-US"] {
+        for enc in ["UTF-16", "utf-7", "ISO-8859-1", "UTF-8 ", "EBCDIC-US"] {
             halts.push(format!("<?xml version='1.0' encoding = '{enc}'?>{real}").into_bytes());
         }
         for bom in [
@@ -2148,6 +2159,10 @@ mod tests {
             halts.push([bom, real.as_bytes()].concat());
         }
         halts.push([&b"\xFF\xFE"[..], &utf16le].concat());
+        for enc in ["US-ASCII", "ascii"] {
+            let decl = format!("<?xml version=\"1.0\" encoding=\"{enc}\"?>");
+            halts.push(format!("{decl}<!-- \u{e9} -->{real}").into_bytes());
+        }
         for doc in &halts {
             let a = parse(&doc_xar(doc), &XarLimits::default()).expect("xar");
             assert_eq!(
@@ -2164,6 +2179,9 @@ mod tests {
             "<?xml version=\"1.0\" encoding='utf-8' standalone=\"yes\"?>",
             "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>",
             "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<?xml version=\"1.0\" encoding=\"utf8\"?><!-- \u{e9} -->",
+            "<?xml version=\"1.0\" encoding=\"UTF_8\"?>",
+            "<?xml version=\"1.0\" encoding=\"ASCII\"?>",
         ] {
             let a = parse(&doc_xar(format!("{decl}{real}")), &XarLimits::default()).expect("xar");
             assert!(a.is_complete(), "{decl}: {:?}", a.halted);
