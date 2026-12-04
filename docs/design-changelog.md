@@ -13,7 +13,7 @@ for the current document map. Newest first.
 
 ---
 
-**Changelog from v1.82 (2026-12-04):** §6.2: a mismatched or stray end tag in a xar TOC halts the walk (`Partial`) (#367). NAV tolerated one and read on, so `<foo></bar>` followed by a second `<data>` moved an entry's location in NAV's view only. Measured with `/usr/bin/xar` and `pkgutil --expand` on macOS 27.2: libxml2 reports the tag mismatch and both refuse the whole archive.
+**Changelog from v1.82 (2026-12-04):** §6.2: a mismatched or stray end tag in a xar TOC halts the walk (`Partial`) (#367); tags are compared by qualified name, prefix included, as libxml2 compares them. NAV tolerated one and read on, so `<foo></bar>` followed by a second `<data>` moved an entry's location in NAV's view only. Measured with `/usr/bin/xar` and `pkgutil --expand` on macOS 27.2: libxml2 reports the tag mismatch and both refuse the whole archive.
 
 ---
 

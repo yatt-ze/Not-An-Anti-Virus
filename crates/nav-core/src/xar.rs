@@ -1326,6 +1326,8 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     // Open elements as the XML nests them: well-formedness, namespace scope
     // and the root `<signature>`.
     let mut elems: Vec<&str> = Vec::new();
+    // The same elements' names as written, prefix included.
+    let mut qnames: Vec<&str> = Vec::new();
     // The elements libxar has open, with their scopes, and the document's
     // scope outside any of them. A self-closing `<file/>` stays open here
     // (libxar sees no end tag for it), so this can run deeper than `elems`.
@@ -1374,6 +1376,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     archive.halted = Some(XarHalt::TocMalformed);
                     break;
                 }
+                let qname = name;
                 let name = ns.local(name);
                 let parent = ancestor(&ctx, 1);
                 let parent_elem = parent.map(|(n, _)| n);
@@ -1454,17 +1457,19 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     }
                 } else {
                     elems.push(name);
+                    qnames.push(qname);
                     ctx.push((name, scope));
                 }
             }
-            Next::Event(Event::Close { name }) => {
-                let name = ns.local(name);
+            Next::Event(Event::Close { name: qname }) => {
+                let name = ns.local(qname);
                 if name == "signature" && elems.len() == 3 {
                     in_sig = false;
                 }
-                // libxml2 refuses a mismatched or stray end tag, and then
-                // xar and pkgutil refuse the whole archive (#367).
-                if elems.last() != Some(&name) {
+                // libxml2 refuses an end tag whose qualified name differs
+                // from the open one, and xar and pkgutil then refuse the
+                // whole archive (#367).
+                if qnames.pop() != Some(qname) {
                     archive.halted = Some(XarHalt::TocMalformed);
                     break;
                 }
@@ -2124,7 +2129,12 @@ mod tests {
     #[test]
     fn mismatched_close_halts() {
         let later = "<data><offset>200</offset><length>300</length></data>";
-        for junk in ["<foo></bar>", "</bar>"] {
+        for junk in [
+            "<foo></bar>",
+            "</bar>",
+            "<a:foo xmlns:a=\"u\"></foo>",
+            "<a:foo xmlns:a=\"u\" xmlns:b=\"u\"></b:foo>",
+        ] {
             let a = toc_archive(&format!(
                 r#"<file id="1"><name>Scripts</name><data><offset>1</offset><length>300</length></data>{junk}{later}</file>"#
             ));
