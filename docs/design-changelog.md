@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.88 (2026-12-05):** §6.2: a deflate or bzip2 member whose stream ends before its recorded compressed size gets a stream-end disagreement gap (`Partial`) whether that size comes from the directory or the local header (#376, from the 2026-12-01 decompressor audit). Before, only a streamed member was checked, so the bytes after the stream end, such as a second bzip2 stream in a method-12 member, were never read and the member read as `Complete`. No macOS consumer reads past the first stream (unzip, ditto, bsdtar and Python stop or error), but libarchive treats it as an error. Only a streamed member resumes the walk at the stream end, as a streaming reader would. Corpus (80 zip-format files on the host): 0 changes.
+
+---
+
 **Changelog from v1.87 (2026-12-04):** §5.2: the XML plist reader takes `<![CDATA[...]]>` sections in a `<string>` or `<key>` and a value wrapped in a nested `<plist>`, both of which CoreFoundation reads (#374, from the 2026-12-01 plist/XML audit). Before, either form failed the whole parse, so the launchd rule reported not applicable and the scan was `Partial`, while `launchctl bootstrap` ran a job whose `Program` was CDATA. Measured with `plutil` and with `launchctl bootstrap` of harmless `/usr/bin/true` user agents: CDATA mixes with text and entities, is taken raw (no entity decoding), may contain `]]`, and may repeat; an unterminated section, lowercase `cdata`, a comment inside a string, or CDATA in `<integer>`/`<data>` is an error. A nested `<plist>` holds exactly one value (empty, two values, or `<PLIST>` is an error). launchd refuses a job with a nested `<plist>`, so NAV reading one is a superset there. Latin-1 plists stay refused (#373).
 
 ---

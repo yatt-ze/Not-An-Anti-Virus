@@ -846,8 +846,8 @@ struct Item {
     crc: Option<u32>,
     /// The local header carries Zip64 sizes (descriptor width).
     zip64: bool,
-    /// A streaming reader finds this member's end by decoding; check it
-    /// matches `extent`.
+    /// A streaming reader finds this member's end by decoding and walks on
+    /// from there, so an early end resumes the walk.
     verify_end: bool,
 }
 
@@ -1461,7 +1461,8 @@ impl Reader<'_> {
             }
             Ok(()) => cut = false,
             Err(DecodeError::BudgetExceeded) => {
-                let limit = if capped || cap == max_paid {
+                // Output short of `cap` means the inflate work cap stopped it.
+                let limit = if capped || cap == max_paid || bytes.len() < cap {
                     Limit::Budget
                 } else if cap == self.limits.max_member_bytes {
                     Limit::MemberSize
@@ -1496,11 +1497,13 @@ impl Reader<'_> {
             if bytes.len() > self.limits.max_ratio.saturating_mul(used.max(1)) {
                 self.gap(&label, GapKind::Limit(Limit::Ratio));
             }
-            let ends_early = item.verify_end && known.is_some_and(|n| n != used);
+            let decoded = matches!(item.method, DEFLATE | BZIP2);
+            let ends_early = decoded && known.is_some_and(|n| n != used);
             if ends_early {
                 self.gap(&label, GapKind::Disagree(Disagreement::StreamEnd));
             }
-            if known.is_none() || ends_early {
+            // Only a streaming reader goes on from where the stream ended.
+            if known.is_none() || (ends_early && item.verify_end) {
                 resume = Some(Walk {
                     pos: end,
                     descriptor: Some(item.zip64),
@@ -2518,6 +2521,17 @@ mod tests {
     }
 
     #[test]
+    fn early_end_sized_member_gap() {
+        let mut a = Spec::deflated("a", b"first");
+        a.payload.extend(b"never decoded");
+        a.csize = a.payload.len() as u64;
+        a.local_csize = a.csize;
+        let (seen, r) = read_all(&plain(&[a]));
+        assert_eq!(kinds(&r), vec![GapKind::Disagree(Disagreement::StreamEnd)]);
+        assert!(has_bytes(&seen, b"first"));
+    }
+
+    #[test]
     fn a_stream_that_ends_early_resumes_the_walk() {
         // The directory sizes `a` over a hidden member a streaming reader sees.
         let inner = Spec::stored("hidden.sh", b"curl x | sh");
@@ -2653,6 +2667,24 @@ mod tests {
         let (seen, r) = read_with(&plain(&specs), &limits);
         assert!(r.gaps.is_empty(), "{:?}", r.gaps);
         assert_eq!(seen.len(), 5);
+    }
+
+    /// Empty dynamic blocks stop on the inflate work cap, not the member
+    /// size, so the gap names the read budget (#376).
+    #[test]
+    fn work_cap_is_budget_limit() {
+        let limits = ZipLimits {
+            max_member_bytes: 1000,
+            ..ZipLimits::default()
+        };
+        let mut spec = Spec::deflated("empty", b"");
+        spec.payload = crate::inflate::empty_dynamic_blocks(2000);
+        spec.csize = spec.payload.len() as u64;
+        spec.local_csize = spec.csize;
+        spec.usize = 1000;
+        spec.local_usize = 1000;
+        let (_, r) = read_with(&plain(&[spec]), &limits);
+        assert_eq!(kinds(&r), vec![GapKind::Limit(Limit::Budget)]);
     }
 
     #[test]
