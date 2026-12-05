@@ -1461,7 +1461,8 @@ impl Reader<'_> {
             }
             Ok(()) => cut = false,
             Err(DecodeError::BudgetExceeded) => {
-                let limit = if capped || cap == max_paid {
+                // Output short of `cap` means the inflate work cap stopped it.
+                let limit = if capped || cap == max_paid || bytes.len() < cap {
                     Limit::Budget
                 } else if cap == self.limits.max_member_bytes {
                     Limit::MemberSize
@@ -2651,6 +2652,24 @@ mod tests {
         let (seen, r) = read_with(&plain(&specs), &limits);
         assert!(r.gaps.is_empty(), "{:?}", r.gaps);
         assert_eq!(seen.len(), 5);
+    }
+
+    /// Empty dynamic blocks stop on the inflate work cap, not the member
+    /// size, so the gap names the read budget (#376).
+    #[test]
+    fn work_cap_is_budget_limit() {
+        let limits = ZipLimits {
+            max_member_bytes: 1000,
+            ..ZipLimits::default()
+        };
+        let mut spec = Spec::deflated("empty", b"");
+        spec.payload = crate::inflate::empty_dynamic_blocks(2000);
+        spec.csize = spec.payload.len() as u64;
+        spec.local_csize = spec.csize;
+        spec.usize = 1000;
+        spec.local_usize = 1000;
+        let (_, r) = read_with(&plain(&[spec]), &limits);
+        assert_eq!(kinds(&r), vec![GapKind::Limit(Limit::Budget)]);
     }
 
     #[test]
