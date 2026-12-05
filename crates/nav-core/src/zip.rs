@@ -1535,7 +1535,9 @@ impl Reader<'_> {
         if past_depth {
             self.gap(label, GapKind::Limit(Limit::Depth));
         }
-        let at_start = bytes.starts_with(LOCAL_SIG) || bytes.starts_with(END_SIG);
+        // Anything before the first local header is visited too: a leading
+        // end record can carry shell lines `sh` runs (#360).
+        let at_start = bytes.starts_with(LOCAL_SIG);
         let read_nested = nested && !past_depth;
         if !read_nested || !at_start {
             let mut names = Vec::with_capacity(aliases.len());
@@ -2750,6 +2752,19 @@ mod tests {
         assert!(has_bytes(&seen, &inner) && has_bytes(&seen, b"inner member"));
         let path = &seen.iter().find(|s| s.1 == b"inner member").unwrap().0;
         assert_eq!(path, "sfx!x");
+    }
+
+    /// A NUL-free end record then shell lines: `sh` errors on line 1 and runs
+    /// the rest, so those bytes must be visited (#360).
+    #[test]
+    fn leading_end_record_visited_raw() {
+        let mut inner = END_SIG.to_vec();
+        inner.extend([0x41; 16]);
+        inner.extend(b"\n\n\necho hidden-line\n");
+        inner.extend(plain(&[Spec::stored("x", b"inner member")]));
+        let (seen, r) = read_all(&plain(&[Spec::stored("run.sh", &inner)]));
+        assert!(r.gaps.is_empty(), "{:?}", r.gaps);
+        assert!(has_bytes(&seen, &inner) && has_bytes(&seen, b"inner member"));
     }
 
     #[test]
