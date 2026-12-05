@@ -846,8 +846,8 @@ struct Item {
     crc: Option<u32>,
     /// The local header carries Zip64 sizes (descriptor width).
     zip64: bool,
-    /// A streaming reader finds this member's end by decoding; check it
-    /// matches `extent`.
+    /// A streaming reader finds this member's end by decoding and walks on
+    /// from there, so an early end resumes the walk.
     verify_end: bool,
 }
 
@@ -1497,11 +1497,13 @@ impl Reader<'_> {
             if bytes.len() > self.limits.max_ratio.saturating_mul(used.max(1)) {
                 self.gap(&label, GapKind::Limit(Limit::Ratio));
             }
-            let ends_early = item.verify_end && known.is_some_and(|n| n != used);
+            let decoded = matches!(item.method, DEFLATE | BZIP2);
+            let ends_early = decoded && known.is_some_and(|n| n != used);
             if ends_early {
                 self.gap(&label, GapKind::Disagree(Disagreement::StreamEnd));
             }
-            if known.is_none() || ends_early {
+            // Only a streaming reader goes on from where the stream ended.
+            if known.is_none() || (ends_early && item.verify_end) {
                 resume = Some(Walk {
                     pos: end,
                     descriptor: Some(item.zip64),
@@ -2514,6 +2516,17 @@ mod tests {
         assert!(r.gaps.is_empty(), "{:?}", r.gaps);
         assert!(!has_bytes(&seen, b"cc"));
         assert_eq!(r.spent, ENTRY_COST + 2);
+    }
+
+    #[test]
+    fn early_end_sized_member_gap() {
+        let mut a = Spec::deflated("a", b"first");
+        a.payload.extend(b"never decoded");
+        a.csize = a.payload.len() as u64;
+        a.local_csize = a.csize;
+        let (seen, r) = read_all(&plain(&[a]));
+        assert_eq!(kinds(&r), vec![GapKind::Disagree(Disagreement::StreamEnd)]);
+        assert!(has_bytes(&seen, b"first"));
     }
 
     #[test]
