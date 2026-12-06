@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.91 (2026-12-06):** §6.2: a ZIP member name ends at its first NUL (#364, lead 3 of the 2026-11-30 audit). Measured: unzip, ditto, bsdtar and Python's zipfile all write `a.sh` for `a.sh\0.txt`, but NAV classed it by `.txt`, so a script without a shebang scored as text (15 instead of 19). A name that starts with NUL is shown whole rather than as an empty label. Corpus (207 zip-format files on the host, against staging): 0 changes.
+
+---
+
 **Changelog from v1.90 (2026-12-06):** §5.2: `macho-loader-anomaly` scores a main executable whose `LC_DYLD_ENVIRONMENT` carries `DYLD_INSERT_LIBRARIES` at weight 10 for each path the location check scores below 10, so an insert from an unflagged path corroborates instead of reading clean (#396). A path flagged at 15 keeps 15; the finding weighs the highest path, never a sum. Skipped when the enforced CodeDirectory has `CS_RUNTIME` and the binary lacks `allow-dyld-environment-variables`: measured on macOS 27.2.1 with harmless own binaries, the runtime ignores the insert unless that entitlement is requested (and with disable-library-validation it loads). Search-path variables get nothing new. Measured: 250 `LC_DYLD_ENVIRONMENT` entries in 70 of 7,416 host Mach-O, all Apple and search-path only; 0 in the §11.1b survey and §11.1a malware store; `DYLD_INSERT_LIBRARIES` nowhere.
 
 ---

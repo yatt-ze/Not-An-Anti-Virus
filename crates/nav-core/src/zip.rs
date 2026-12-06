@@ -1698,13 +1698,19 @@ fn member_label(archive: &str, name: &[u8]) -> String {
     }
 }
 
-/// A member name for display: lossy UTF-8, control characters replaced, so
-/// a name cannot forge report lines. Over [`MAX_NAME_CHARS`], the middle is
-/// replaced by `…`, keeping the extension.
+/// A member name for display: up to the first NUL (the name unzip, ditto,
+/// bsdtar and Python extract to), lossy UTF-8, control characters replaced,
+/// so a name cannot forge report lines. Over [`MAX_NAME_CHARS`], the middle
+/// is replaced by `…`, keeping the extension.
 fn display_name(name: &[u8]) -> String {
     fn clean(s: &str) -> impl Iterator<Item = char> + '_ {
         s.chars().map(|c| if c.is_control() { '?' } else { c })
     }
+    // A name that starts with NUL keeps its whole text, so its label isn't empty.
+    let name = match name.split(|&b| b == 0).next() {
+        Some(cut) if !cut.is_empty() => cut,
+        _ => name,
+    };
     let text = String::from_utf8_lossy(name);
     let count = text.chars().count();
     if count <= MAX_NAME_CHARS {
@@ -3247,6 +3253,15 @@ mod tests {
         assert!(!kinds(&r).contains(&GapKind::Limit(Limit::Budget)), "{r:?}");
         let unknown = GapKind::Disagree(Disagreement::UnknownSize);
         assert!(kinds(&r).contains(&unknown), "{r:?}");
+    }
+
+    /// Extractors write `a.sh` for `a.sh\0.txt`, so its extension is `.sh`.
+    #[test]
+    fn name_ends_at_nul() {
+        assert_eq!(display_name(b"a.sh\0.txt"), "a.sh");
+        assert_eq!(display_name(b"\0a.sh"), "?a.sh");
+        let (seen, _) = read_all(&plain(&[Spec::stored("a.sh\0.txt", b"x")]));
+        assert!(seen.iter().any(|(p, ..)| p == "a.sh"), "{seen:?}");
     }
 
     #[test]
