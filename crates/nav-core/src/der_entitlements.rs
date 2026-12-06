@@ -2,6 +2,8 @@
 //! #371): `[APPLICATION 16] { INTEGER 1, [CONTEXT 16] dict }`, where a dict is
 //! a run of `SEQUENCE { UTF8String key, value }` and a value is a BOOLEAN,
 //! INTEGER, UTF8String, SEQUENCE (array) or `[CONTEXT 16]` (nested dict).
+//! The older form some 2021-era binaries carry is also read: a bare SET as
+//! the dict, SET for nested dicts, and any nonzero BOOLEAN byte as true.
 //!
 //! Anything outside that shape, or past the depth/node ceilings, is `None`
 //! (§11.8: the caller reports a gap). No panics, no index slicing.
@@ -17,6 +19,8 @@ const TAG_BOOLEAN: u8 = 0x01;
 const TAG_INTEGER: u8 = 0x02;
 const TAG_UTF8_STRING: u8 = 0x0c;
 const TAG_SEQUENCE: u8 = 0x30;
+/// A dict in the legacy form.
+const TAG_SET: u8 = 0x31;
 /// `[APPLICATION 16]`, constructed: the outer wrapper.
 const TAG_ENTITLEMENTS: u8 = 0x70;
 /// `[CONTEXT 16]`, constructed: a dict.
@@ -26,9 +30,19 @@ const TAG_DICT: u8 = 0xb0;
 /// magic+length header) into a plist `Dict`. Duplicate keys are kept in
 /// order. `None` on any deviation from the strict shape above.
 pub fn decode(bytes: &[u8]) -> Option<PlistValue> {
-    let mut d = Decoder { nodes: 0 };
+    let mut d = Decoder {
+        nodes: 0,
+        legacy: false,
+    };
     let (tag, body, rest) = d.tlv(bytes)?;
-    if tag != TAG_ENTITLEMENTS || !rest.is_empty() {
+    if !rest.is_empty() {
+        return None;
+    }
+    if tag == TAG_SET {
+        d.legacy = true;
+        return d.dict(body, 1);
+    }
+    if tag != TAG_ENTITLEMENTS {
         return None;
     }
     let (tag, version, body) = d.tlv(body)?;
@@ -44,6 +58,8 @@ pub fn decode(bytes: &[u8]) -> Option<PlistValue> {
 
 struct Decoder {
     nodes: usize,
+    /// Decoding the legacy SET form.
+    legacy: bool,
 }
 
 impl Decoder {
@@ -113,6 +129,7 @@ impl Decoder {
             TAG_BOOLEAN => match body {
                 [0x00] => Some(PlistValue::Bool(false)),
                 [0xff] => Some(PlistValue::Bool(true)),
+                [_] if self.legacy => Some(PlistValue::Bool(true)),
                 _ => None,
             },
             TAG_INTEGER => integer(body).map(PlistValue::Integer),
@@ -134,6 +151,7 @@ impl Decoder {
                 Some(PlistValue::Array(items))
             }
             TAG_DICT => self.dict(body, depth.checked_add(1)?),
+            TAG_SET if self.legacy => self.dict(body, depth.checked_add(1)?),
             _ => None,
         }
     }
@@ -236,6 +254,35 @@ mod tests {
         ] {
             assert_eq!(v.get(key).and_then(PlistValue::as_bool), Some(true));
         }
+    }
+
+    /// Legacy blobs from two benchmark samples: empty, and get-task-allow
+    /// with a `0x01` true.
+    #[test]
+    fn decodes_legacy_set() {
+        assert_eq!(decode(&hex("3100")), Some(PlistValue::Dict(vec![])));
+        let v = decode(&hex(
+            "312830260c21636f6d2e6170706c652e73656375726974792e6765742d7461736b2d616c6c6f77010101",
+        ))
+        .unwrap();
+        let key = "com.apple.security.get-task-allow";
+        assert_eq!(v.get(key).and_then(PlistValue::as_bool), Some(true));
+    }
+
+    /// In the legacy form a SET nests a dict; its leniency stays there.
+    #[test]
+    fn legacy_rules() {
+        let legacy = |body: &[u8]| decode(&tlv(TAG_SET, body));
+        let inner = tlv(TAG_SET, &entry("b", &[TAG_BOOLEAN, 1, 0x00]));
+        let v = legacy(&entry("d", &inner)).unwrap();
+        let d = v.get("d").unwrap();
+        assert_eq!(d.get("b").and_then(PlistValue::as_bool), Some(false));
+        assert_eq!(legacy(&entry("k", &[0x05, 0])), None); // unknown tag
+        let mut trailing = tlv(TAG_SET, &[]);
+        trailing.push(0);
+        assert_eq!(decode(&trailing), None);
+        assert_eq!(one(&[TAG_BOOLEAN, 1, 0x01]), None); // modern form stays strict
+        assert_eq!(one(&tlv(TAG_SET, &[])), None);
     }
 
     /// The fuzz seeds in `testdata/der_entitlements/` decode.
