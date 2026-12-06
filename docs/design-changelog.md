@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.89 (2026-12-06):** §8: `navctl --help` lists only commands that work. Stubs for unbuilt features (`status`, `setup-fda`, `events`, `quarantine`, `allowlist`, `denylist`, `config`, `logs`, `notify`, `rules reload`/`rollback`) still parse but are hidden, and their error no longer names a roadmap phase or design section. Help text drops section numbers and rationale such as "never automatic". The user's review: unavailable commands in the help and design-doc wording in it don't help a user.
+
+---
+
 **Changelog from v1.88 (2026-12-05):** §6.2: a deflate or bzip2 member whose stream ends before its recorded compressed size gets a stream-end disagreement gap (`Partial`) whether that size comes from the directory or the local header (#376, from the 2026-12-01 decompressor audit). Before, only a streamed member was checked, so the bytes after the stream end, such as a second bzip2 stream in a method-12 member, were never read and the member read as `Complete`. No macOS consumer reads past the first stream (unzip, ditto, bsdtar and Python stop or error), but libarchive treats it as an error. Only a streamed member resumes the walk at the stream end, as a streaming reader would. Corpus (80 zip-format files on the host): 0 changes.
 
 ---

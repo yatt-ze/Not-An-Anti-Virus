@@ -1,9 +1,8 @@
 //! `navctl` — NAV's CLI.
 //!
-//! Phase 0a scope (§12): `scan` and `rules test`/`rules list` run in-process
-//! against `nav-core` — no `navd`, root, or socket. The other §8 subcommands
-//! are listed so the surface is documented, but need `navd` (Phase 0b+) and
-//! say so plainly rather than pretending to work.
+//! `scan` and `rules test`/`rules list` run in-process against `nav-core`.
+//! The other §8 subcommands need `navd` features that aren't built yet: they
+//! parse but are hidden from `--help` and exit with an error (§8).
 
 mod diskimage;
 mod exit;
@@ -33,13 +32,11 @@ struct Cli {
 /// the default; a single-file target ignores the budget.
 #[derive(Args)]
 struct BudgetArgs {
-    /// Most files collected in one directory or bundle scan, including
-    /// bundle signature manifests that are then skipped.
+    /// Most files one folder or bundle scan looks at.
     #[arg(long, value_name = "N")]
     max_files: Option<usize>,
-    /// Byte budget for one directory or bundle scan: bytes read plus bytes
-    /// decompressed from containers (§11.12). The first file is always
-    /// scanned.
+    /// Most bytes one folder or bundle scan reads, counting unpacked archive
+    /// contents. The first file is always scanned.
     #[arg(long, value_name = "BYTES")]
     max_total_bytes: Option<u64>,
 }
@@ -59,7 +56,7 @@ impl BudgetArgs {
 /// each one a folder or bundle walk finds, one at a time.
 #[derive(Args)]
 struct MountArgs {
-    /// Scan disk images as files instead of mounting them (§6.2).
+    /// Scan disk images as files instead of mounting them.
     #[arg(long)]
     no_mount: bool,
     /// Most disk images one folder or bundle scan mounts, one at a time (default 16).
@@ -78,18 +75,15 @@ impl MountArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Report daemon/agent health and per-area FDA coverage. Requires navd (Phase 0b).
+    /// Report daemon/agent health and per-area FDA coverage.
+    #[command(hide = true)]
     Status {
         #[arg(long)]
         resource_usage: bool,
     },
-    /// Grant Full Disk Access to navd. Explicitly user-invoked only — never run automatically.
+    /// Grant Full Disk Access to navd.
+    #[command(hide = true)]
     SetupFda,
-    /// Install, remove, or inspect navd's system service (§11.10). Install/uninstall need root.
-    Service {
-        #[command(subcommand)]
-        command: ServiceCommand,
-    },
     /// Scan a file, directory, `.app` bundle or disk image and print a verdict.
     Scan {
         /// File, folder, `.app` bundle or disk image to scan.
@@ -109,42 +103,52 @@ enum Command {
         #[command(flatten)]
         budget: BudgetArgs,
     },
-    /// Ruleset inspection and testing.
+    /// List the rules, or see how they score a file.
     Rules {
         #[command(subcommand)]
         command: RulesCommand,
     },
-    /// Tail the live event stream. Requires navd (Phase 0b/2).
+    /// Install, remove, or inspect navd's system service.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
+    /// Tail the live event stream.
+    #[command(hide = true)]
     Events {
         #[command(subcommand)]
         command: EventsCommand,
     },
-    /// Quarantine management. Requires navd (Phase 3).
+    /// Quarantine management.
+    #[command(hide = true)]
     Quarantine {
         #[command(subcommand)]
         command: QuarantineCommand,
     },
-    /// Add a hash or path to the allowlist. Requires navd (Phase 3).
+    /// Add a hash or path to the allowlist.
+    #[command(hide = true)]
     Allowlist { hash_or_path: String },
-    /// Add a hash to the denylist. Requires navd (Phase 3).
+    /// Add a hash to the denylist.
+    #[command(hide = true)]
     Denylist { hash: String },
-    /// Get/set config. Requires navd (Phase 3).
+    /// Get/set config.
+    #[command(hide = true)]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// View daemon logs. Requires navd (Phase 3).
+    /// View daemon logs.
+    #[command(hide = true)]
     Logs {
         #[arg(long)]
         since: Option<String>,
         #[arg(long)]
         grep: Option<String>,
     },
-    /// Enable/disable/inspect navnotify delivery. Requires navd (Phase 0b/3).
+    /// Enable/disable/inspect navnotify delivery.
+    #[command(hide = true)]
     Notify { action: Option<String> },
-    /// Remove the navd service and a NAV-managed navctl (§8, §11.5). The service needs root.
-    Uninstall,
-    /// Replace a NAV-managed navctl with the latest release. Never automatic (§8, §13).
+    /// Update navctl to the latest release, if it was installed with NAV's install script.
     Update {
         /// Only report whether a newer release exists.
         #[arg(long)]
@@ -153,22 +157,23 @@ enum Command {
         #[arg(long, requires = "check")]
         json: bool,
     },
+    /// Remove navctl and the navd service, if installed. Removing the service needs root.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
 enum ServiceCommand {
-    /// Install navd as a root LaunchDaemon and bootstrap it. Requires root.
+    /// Install navd as a root LaunchDaemon and start it. Needs root.
     Install,
-    /// Remove navd and all its artifacts (best-effort, tolerant of a partial install). Requires root.
+    /// Remove navd and everything it installed, even a partial install. Needs root.
     Uninstall,
-    /// Report install state: which artifacts are present and the launchd job status.
+    /// Show which parts of navd are installed and whether it's running.
     Status,
 }
 
 #[derive(Subcommand)]
 enum RulesCommand {
-    /// Full signal breakdown for a file, directory, `.app` bundle or disk image —
-    /// dry-run, no action taken.
+    /// Show every signal behind the score of a file, folder, `.app` bundle or disk image.
     Test {
         /// File, folder, `.app` bundle or disk image to test.
         path: PathBuf,
@@ -185,9 +190,11 @@ enum RulesCommand {
     },
     /// List the active ruleset.
     List,
-    /// Reload the ruleset. Requires navd (Phase 3).
+    /// Reload the ruleset.
+    #[command(hide = true)]
     Reload,
-    /// Revert to the previous ruleset. Requires navd (Phase 3).
+    /// Revert to the previous ruleset.
+    #[command(hide = true)]
     Rollback,
 }
 
@@ -222,11 +229,8 @@ enum ConfigCommand {
     Set { key: String, value: String },
 }
 
-fn not_yet_implemented(feature: &str, phase: &str) -> ExitCode {
-    nav_core::safe_eprintln!(
-        "navctl: `{feature}` requires navd, which isn't built yet ({phase}). \
-         See design doc §12 for the phased roadmap."
-    );
+fn not_yet_implemented(feature: &str) -> ExitCode {
+    nav_core::safe_eprintln!("navctl: `{feature}` isn't available in this version yet.");
     exit::code(exit::OPERATIONAL_ERROR)
 }
 
@@ -267,8 +271,8 @@ fn main() -> ExitCode {
                 mount.limits(),
             ),
             RulesCommand::List => output::run_rules_list(),
-            RulesCommand::Reload => not_yet_implemented("rules reload", "Phase 3"),
-            RulesCommand::Rollback => not_yet_implemented("rules rollback", "Phase 3"),
+            RulesCommand::Reload => not_yet_implemented("rules reload"),
+            RulesCommand::Rollback => not_yet_implemented("rules rollback"),
         },
 
         Command::Service { command } => match command {
@@ -277,15 +281,15 @@ fn main() -> ExitCode {
             ServiceCommand::Status => service::run_status(),
         },
 
-        Command::Status { .. } => not_yet_implemented("status", "Phase 0b"),
-        Command::SetupFda => not_yet_implemented("setup fda", "Phase 0b"),
-        Command::Events { .. } => not_yet_implemented("events tail", "Phase 2"),
-        Command::Quarantine { .. } => not_yet_implemented("quarantine", "Phase 3"),
-        Command::Allowlist { .. } => not_yet_implemented("allowlist", "Phase 3"),
-        Command::Denylist { .. } => not_yet_implemented("denylist", "Phase 3"),
-        Command::Config { .. } => not_yet_implemented("config", "Phase 3"),
-        Command::Logs { .. } => not_yet_implemented("logs", "Phase 3"),
-        Command::Notify { .. } => not_yet_implemented("notify", "Phase 0b/3"),
+        Command::Status { .. } => not_yet_implemented("status"),
+        Command::SetupFda => not_yet_implemented("setup fda"),
+        Command::Events { .. } => not_yet_implemented("events tail"),
+        Command::Quarantine { .. } => not_yet_implemented("quarantine"),
+        Command::Allowlist { .. } => not_yet_implemented("allowlist"),
+        Command::Denylist { .. } => not_yet_implemented("denylist"),
+        Command::Config { .. } => not_yet_implemented("config"),
+        Command::Logs { .. } => not_yet_implemented("logs"),
+        Command::Notify { .. } => not_yet_implemented("notify"),
         Command::Uninstall => uninstall::run(),
         Command::Update { check, json } => update::run(check, json),
     }
