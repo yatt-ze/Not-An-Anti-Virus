@@ -95,8 +95,19 @@ pub(crate) fn classify_text(content: &[u8], path: &Path) -> TextClass {
     }
     TextClass::Text {
         container_evidence: prefix.iter().any(|&b| is_serialization_control(b))
-            || starts_with_binary_magic(prefix),
+            || starts_with_binary_magic(prefix)
+            || has_length_prefixed_header(content),
     }
+}
+
+/// True if `content` starts with a u16 LE length `n` and then an `n`-byte
+/// `{...}` header, as Chromium's CRLSet does (#453).
+fn has_length_prefixed_header(content: &[u8]) -> bool {
+    let [lo, hi, rest @ ..] = content else {
+        return false;
+    };
+    let n = usize::from(u16::from_le_bytes([*lo, *hi]));
+    n >= 2 && rest.first() == Some(&b'{') && rest.get(n - 1) == Some(&b'}')
 }
 
 #[cfg(test)]
@@ -140,6 +151,28 @@ mod tests {
                 evidence(&prefix_with(100, b), "model"),
                 Some(false),
                 "byte {b:#04x}"
+            );
+        }
+    }
+
+    /// `n` as a u16 LE length, then an `n`-byte `{...}` header, then text.
+    fn length_prefixed(n: u16, close_at: usize) -> Vec<u8> {
+        let mut v = n.to_le_bytes().to_vec();
+        v.push(b'{');
+        v.resize(2 + usize::from(n).max(600), b'a');
+        v[2 + close_at] = b'}';
+        v
+    }
+
+    #[test]
+    fn length_prefixed_header_is_evidence() {
+        // Printable (`*+`) and non-ASCII (`dc 22`) length bytes alike.
+        for n in [0x2B2A_u16, 0x22DC] {
+            let close = usize::from(n) - 1;
+            assert_eq!(evidence(&length_prefixed(n, close), "crl-set"), Some(true));
+            assert_eq!(
+                evidence(&length_prefixed(n, close - 1), "crl-set"),
+                Some(false)
             );
         }
     }
