@@ -812,7 +812,7 @@ member = "WireLurker (Machook)/WireLurker"
 kind = "macho"
 sha256 = "5d4f4fb2a663f1f79fb96edcd832374304af877938747b5844daacf4beba2427"
 bytes = 3293420
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "dok-01"
