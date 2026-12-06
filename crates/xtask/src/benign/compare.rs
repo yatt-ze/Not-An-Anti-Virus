@@ -76,10 +76,13 @@ fn link_or_copy(src: &Path, dest: &Path) -> Result<()> {
 
 /// Stages each item under `root/<id>/` (downloads as published, git
 /// checkouts without `.git`) and returns one chunk per staged item plus
-/// `(id, reason)` for items that could not be staged.
+/// `(id, reason)` for items that could not be staged. Disk images are mounted.
 pub fn stage(items: &[&Item], cache: &Path, root: &Path) -> Result<(Plan, Vec<(String, String)>)> {
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        mount_images: true,
+        ..Plan::default()
+    };
     let mut failed = Vec::new();
     for item in items {
         let dir = root.join(&item.id);
@@ -302,6 +305,7 @@ mod tests {
         let root = t.path().join("stage");
         let (plan, failed) = stage(&items, &cache, &root).unwrap();
 
+        assert!(plan.mount_images);
         assert_eq!(plan.chunks.len(), 2);
         assert_eq!(plan.chunks[0].path, root.join("d/X.dmg"));
         assert!(!plan.chunks[0].recursive);
