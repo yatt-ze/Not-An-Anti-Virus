@@ -4,7 +4,8 @@
 //! #45) already recovered — load paths, code-signature presence, embedded
 //! entitlements, CodeDirectory flags — and scores two narrow anomalies: a
 //! dylib, rpath or `LC_DYLD_ENVIRONMENT` path into a writable/transient
-//! location, and a handful of specific "exempt me from platform
+//! location (or a baked-in `DYLD_INSERT_LIBRARIES` from anywhere, unless
+//! the hardened runtime ignores it), and a handful of specific "exempt me from platform
 //! protections" entitlements, most
 //! weighted higher when the binary is only ad-hoc signed rather than under a
 //! real identity (`EntitlementPolicy::WeightedByIdentity`); `get-task-allow`
@@ -18,7 +19,7 @@
 use super::{shown_list, shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::der_entitlements;
-use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
+use crate::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,12 @@ const TRANSIENT_LOCATION_WEIGHT: i32 = 15;
 /// home (`/Users/<name>/…`, not `Shared`, no hidden component): almost always
 /// a leaked build directory, and not writable by an arbitrary attacker (§5.2).
 const USER_HOME_PATH_WEIGHT: i32 = 5;
+/// Weight for a main executable inserting a library into itself
+/// (`DYLD_INSERT_LIBRARIES` in `LC_DYLD_ENVIRONMENT`) from a path not flagged
+/// higher: it could link the library instead. Corroboration-only (§5.2, #396).
+const DYLD_INSERT_WEIGHT: i32 = 10;
+const DYLD_INSERT: &str = "DYLD_INSERT_LIBRARIES";
+const ALLOW_DYLD_ENV: &str = "com.apple.security.cs.allow-dyld-environment-variables";
 /// Per-entitlement weight for a real (non-ad-hoc) signing identity, and the
 /// safe default when the CodeDirectory's flags couldn't be determined.
 const ENTITLEMENT_WEIGHT_SIGNED: i32 = 10;
@@ -94,7 +101,7 @@ const SUSPICIOUS_ENTITLEMENTS: &[SuspiciousEntitlement] = &[
         policy: EntitlementPolicy::WeightedByIdentity,
     },
     SuspiciousEntitlement {
-        key: "com.apple.security.cs.allow-dyld-environment-variables",
+        key: ALLOW_DYLD_ENV,
         policy: EntitlementPolicy::WeightedByIdentity,
     },
     SuspiciousEntitlement {
@@ -176,6 +183,7 @@ impl MachOStructureRule {
         // back clean.
         let mut bad_paths: Vec<String> = Vec::new();
         let mut home_paths: Vec<String> = Vec::new();
+        let mut insert_paths: Vec<String> = Vec::new();
         let mut path_weight = 0;
         let mut entitlement_buckets: HashMap<&'static str, EntitlementBucket> = HashMap::new();
         let mut entitlements_gap = false;
@@ -192,6 +200,8 @@ impl MachOStructureRule {
                 env.truncate(MAX_DYLD_ENV_PATHS);
                 env_gap = true;
             }
+            let insert_scored =
+                env.iter().any(|&(_, n)| n == Some(DYLD_INSERT)) && insert_honoured(image);
             let candidates = image
                 .dylibs
                 .iter()
@@ -199,21 +209,25 @@ impl MachOStructureRule {
                 .map(|p| (p.as_str(), None))
                 .chain(env);
             for (p, name) in candidates {
-                if let Some(w) = load_path_weight(p) {
-                    path_weight = path_weight.max(w);
-                    let list = if w == USER_HOME_PATH_WEIGHT {
-                        &mut home_paths
-                    } else {
-                        &mut bad_paths
-                    };
-                    let raw = match name {
-                        Some(n) => format!("{n}={p}"),
-                        None => p.to_string(),
-                    };
-                    let shown = shown_text(&raw);
-                    if seen.insert(raw) {
-                        list.push(shown);
+                let (list, w) = match load_path_weight(p) {
+                    w if insert_scored
+                        && name == Some(DYLD_INSERT)
+                        && w.unwrap_or(0) < DYLD_INSERT_WEIGHT =>
+                    {
+                        (&mut insert_paths, DYLD_INSERT_WEIGHT)
                     }
+                    Some(USER_HOME_PATH_WEIGHT) => (&mut home_paths, USER_HOME_PATH_WEIGHT),
+                    Some(w) => (&mut bad_paths, w),
+                    None => continue,
+                };
+                path_weight = path_weight.max(w);
+                let raw = match name {
+                    Some(n) => format!("{n}={p}"),
+                    None => p.to_string(),
+                };
+                let shown = shown_text(&raw);
+                if seen.insert(raw) {
+                    list.push(shown);
                 }
             }
             match entitlements_finding(image) {
@@ -234,7 +248,7 @@ impl MachOStructureRule {
         }
 
         let mut findings: Vec<(i32, String)> = Vec::new();
-        if !bad_paths.is_empty() || !home_paths.is_empty() {
+        if !bad_paths.is_empty() || !home_paths.is_empty() || !insert_paths.is_empty() {
             let mut parts = Vec::new();
             if !bad_paths.is_empty() {
                 parts.push(format!(
@@ -246,6 +260,12 @@ impl MachOStructureRule {
                 parts.push(format!(
                     "loads from a likely leaked build path (another user's home or a build cache): {}",
                     shown_list(&home_paths)
+                ));
+            }
+            if !insert_paths.is_empty() {
+                parts.push(format!(
+                    "inserts a library into its own process: {}",
+                    shown_list(&insert_paths)
                 ));
             }
             findings.push((path_weight, parts.join("; ")));
@@ -328,6 +348,31 @@ fn dyld_env_paths(image: &MachOImage) -> impl Iterator<Item = (&str, Option<&str
                 .filter(|p| !p.is_empty())
                 .map(move |p| (p, Some(name)))
         })
+}
+
+/// Whether dyld honours the image's baked-in `DYLD_INSERT_LIBRARIES`: not
+/// under the hardened runtime unless it requests `ALLOW_DYLD_ENV` (measured
+/// on macOS 27.2, #396). Unknown flags or an unparseable entitlements blob
+/// count as honoured.
+fn insert_honoured(image: &MachOImage) -> bool {
+    if !image
+        .code_directory_flags
+        .is_some_and(|f| f & CS_RUNTIME != 0)
+    {
+        return true;
+    }
+    let xml = image.entitlements.as_deref().map(plist::parse);
+    let der = image
+        .der_entitlements
+        .as_deref()
+        .map(der_entitlements::decode);
+    if matches!(xml, Some(None)) || matches!(der, Some(None)) {
+        return true;
+    }
+    xml.into_iter()
+        .chain(der)
+        .flatten()
+        .any(|p| p.get_all(ALLOW_DYLD_ENV).any(|v| v.as_bool() == Some(true)))
 }
 
 /// Combined weight of the requested entitlements: ad-hoc ones count in full;
@@ -511,7 +556,7 @@ mod tests {
     use crate::macho::tests_support::{
         synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_dyld_env_signed, DYLD_INJECTION_DER,
     };
     use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
     use crate::test_support::write_temp_file;
@@ -627,10 +672,55 @@ mod tests {
     fn dyld_env_insert_flagged() {
         let sig = dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib", None)
             .expect("should fire");
-        assert!(sig.weight >= TRANSIENT_LOCATION_WEIGHT);
+        assert_eq!(sig.weight, TRANSIENT_LOCATION_WEIGHT);
         assert!(sig
             .description
             .contains("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"));
+        assert!(!sig.description.contains("inserts a library"));
+    }
+
+    /// An insert scoring below `DYLD_INSERT_WEIGHT` (unflagged, system-prefix
+    /// exempt, or the weight-5 home demotion) is raised to it, not summed.
+    #[test]
+    fn dyld_insert_unflagged() {
+        for path in [
+            "@executable_path/../Resources/x.dylib",
+            "/Library/Application Support/x/x.dylib",
+            "/Users/bob/x.dylib",
+        ] {
+            let sig = dyld_env_signal(&format!("DYLD_INSERT_LIBRARIES={path}"), None)
+                .unwrap_or_else(|| panic!("should fire: {path}"));
+            assert_eq!(sig.weight, DYLD_INSERT_WEIGHT, "{path}");
+            let want =
+                format!("inserts a library into its own process: DYLD_INSERT_LIBRARIES={path}");
+            assert!(
+                sig.description.contains(&want),
+                "{path}: {}",
+                sig.description
+            );
+        }
+    }
+
+    fn signed_insert(path: &str, entitlements: Option<&[u8]>) -> Option<MatchedSignal> {
+        let entry = format!("DYLD_INSERT_LIBRARIES={path}");
+        let image = synth_macho_dyld_env_signed(&[&entry], entitlements, Some(CS_RUNTIME));
+        MachOStructureRule.evaluate(&ctx_for(image)).unwrap()
+    }
+
+    /// The hardened runtime drops the insert reason unless the binary requests
+    /// `ALLOW_DYLD_ENV`; a flagged path scores whatever the runtime (#396).
+    #[test]
+    fn dyld_insert_runtime() {
+        assert!(signed_insert("@executable_path/../Resources/x.dylib", None).is_none());
+        let allow = format!("<plist><dict><key>{ALLOW_DYLD_ENV}</key><true/></dict></plist>");
+        let sig = signed_insert(
+            "@executable_path/../Resources/x.dylib",
+            Some(allow.as_bytes()),
+        )
+        .expect("should fire");
+        assert!(sig.description.contains("inserts a library"));
+        let sig = signed_insert("/tmp/x.dylib", None).expect("should fire");
+        assert_eq!(sig.weight, TRANSIENT_LOCATION_WEIGHT);
     }
 
     /// Only the flagged element of a `:` list is named.
@@ -1790,9 +1880,10 @@ mod fixture_gen {
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, synth_macho_many_commands, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_dyld_env_signed, synth_macho_many_commands,
+        DYLD_INJECTION_DER,
     };
-    use crate::macho::{CS_ADHOC, MAX_RPATHS};
+    use crate::macho::{CS_ADHOC, CS_RUNTIME, MAX_RPATHS};
     use std::path::Path;
 
     #[test]
@@ -1943,6 +2034,25 @@ mod fixture_gen {
         std::fs::write(
             root.join("suspicious/macho_dyld_environment_tmp"),
             env_image,
+        )
+        .unwrap();
+
+        // Suspicious: a baked-in insert from an unflagged path only
+        // corroborates (#396).
+        let insert = synth_macho_dyld_env(&[
+            "DYLD_INSERT_LIBRARIES=@executable_path/../Resources/libins.dylib",
+        ]);
+        std::fs::write(root.join("suspicious/macho_dyld_insert_bundle"), insert).unwrap();
+
+        // Benign: the hardened runtime ignores the insert (#396).
+        let insert_runtime = synth_macho_dyld_env_signed(
+            &["DYLD_INSERT_LIBRARIES=@executable_path/../Resources/libins.dylib"],
+            None,
+            Some(CS_RUNTIME),
+        );
+        std::fs::write(
+            root.join("benign/macho_dyld_insert_runtime"),
+            insert_runtime,
         )
         .unwrap();
 

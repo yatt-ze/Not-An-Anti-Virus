@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::{Rule, RuleOutcome};
 use crate::bundle_signals::{SigningKind, SigningSummary};
 use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED};
+use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED, CS_RUNTIME};
 use crate::model::{MatchedSignal, SignalCategory};
 #[cfg(target_os = "macos")]
 use crate::process;
@@ -1085,9 +1085,6 @@ fn run_codesign_dv(ctx: &ScanContext) -> Result<DvStatus, RuleOutcome> {
         .ok_or(RuleOutcome::NotApplicable)?;
     classify_dv(success, &stderr)
 }
-
-/// `CS_RUNTIME`: the hardened runtime, from `<Security/CSCommon.h>`.
-const CS_RUNTIME: u32 = 0x10000;
 
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for
 /// "not set", a malformed ID, or more than one such line (a forged echo, #31).

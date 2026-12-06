@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.90 (2026-12-06):** §5.2: `macho-loader-anomaly` scores a main executable whose `LC_DYLD_ENVIRONMENT` carries `DYLD_INSERT_LIBRARIES` at weight 10 for each path the location check scores below 10, so an insert from an unflagged path corroborates instead of reading clean (#396). A path flagged at 15 keeps 15; the finding weighs the highest path, never a sum. Skipped when the enforced CodeDirectory has `CS_RUNTIME` and the binary lacks `allow-dyld-environment-variables`: measured on macOS 27.2.1 with harmless own binaries, the runtime ignores the insert unless that entitlement is requested (and with disable-library-validation it loads). Search-path variables get nothing new. Measured: 250 `LC_DYLD_ENVIRONMENT` entries in 70 of 7,416 host Mach-O, all Apple and search-path only; 0 in the §11.1b survey and §11.1a malware store; `DYLD_INSERT_LIBRARIES` nowhere.
+
+---
+
 **Changelog from v1.89 (2026-12-06):** §8: `navctl --help` lists only commands that work. Stubs for unbuilt features (`status`, `setup-fda`, `events`, `quarantine`, `allowlist`, `denylist`, `config`, `logs`, `notify`, `rules reload`/`rollback`) still parse but are hidden, and their error no longer names a roadmap phase or design section. Help text drops section numbers and rationale such as "never automatic". The user's review: unavailable commands in the help and design-doc wording in it don't help a user.
 
 ---
