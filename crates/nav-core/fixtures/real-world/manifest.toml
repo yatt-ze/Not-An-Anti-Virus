@@ -58,7 +58,7 @@ member = "CrashStealer/Werkbit.dmg"
 kind = "dmg"
 sha256 = "3a9d703ba7f7564399365db7ab8b04238806ef7a53df0b6822f32b80bf0f5a80"
 bytes = 14017636
-expected = "no-action/partial"
+expected = "notify/partial"
 
 [[sample]]
 id = "cuckoo-01"
@@ -448,7 +448,7 @@ member = "Bundlore/Bundlore.dmg"
 kind = "dmg"
 sha256 = "003a2e2e5d618af62aef7249eaa51b9ef14b61160f37382bac3748a0dbf0b331"
 bytes = 392588
-expected = "no-action/partial"
+expected = "notify/partial"
 
 [[sample]]
 id = "shlayer-01"
@@ -487,7 +487,7 @@ member = "Genieo (InstallMac)/Genieo.dmg"
 kind = "dmg"
 sha256 = "7e7ce5c157960695774688d41446772ee0bb35329d1f2b4b853f2a45883a7dea"
 bytes = 550619
-expected = "no-action/partial"
+expected = "notify/partial"
 
 [[sample]]
 id = "installcore-01"
@@ -578,7 +578,7 @@ member = "Mughthesec/Player.dmg"
 kind = "dmg"
 sha256 = "f5d76324cb8fcae7f00b6825e4c110ddfd6b32db452f1eca0f4cff958316869c"
 bytes = 621930
-expected = "no-action/partial"
+expected = "notify/partial"
 
 [[sample]]
 id = "opinionspy-01"
@@ -903,7 +903,7 @@ member = "ToDoSwift/Predicting Bitcoin and Altcoins Prices (2024-07-16).app"
 kind = "app"
 tree_sha256 = "9c71fc42f695cf2f8cb7a481ce9367c87e9eeed6c20c04675df4d21944abaaa4"
 bytes = 488894
-expected = "no-action/partial"
+expected = "notify/partial"
 
 [[sample]]
 id = "seaflower-01"
