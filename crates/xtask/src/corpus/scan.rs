@@ -134,7 +134,7 @@ pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Ve
                     break;
                 }
                 for ((navctl, budget), sink) in navctls.iter().zip(&sinks) {
-                    if let Err(e) = run_chunk(navctl, budget, chunk, sink) {
+                    if let Err(e) = run_chunk(navctl, budget, planned.mount_images, chunk, sink) {
                         failure.lock().unwrap().get_or_insert(e);
                         return;
                     }
@@ -194,11 +194,21 @@ fn unlimited_budget_args(navctl: &Path) -> Result<Vec<String>> {
 }
 
 /// Runs navctl on one chunk and records its output. Errors only if navctl
-/// can't be spawned or a sink can't be written. Disk images are scanned as
-/// files (`--no-mount`), so results stay per file on both sides (#347).
-fn run_chunk(navctl: &Path, budget: &[String], chunk: &Chunk, sink: &Mutex<Sink>) -> Result<()> {
+/// can't be spawned or a sink can't be written. Without `mount_images`, disk
+/// images are scanned as files (`--no-mount`), keeping corpus results per
+/// file on both sides (#347).
+fn run_chunk(
+    navctl: &Path,
+    budget: &[String],
+    mount_images: bool,
+    chunk: &Chunk,
+    sink: &Mutex<Sink>,
+) -> Result<()> {
     let mut cmd = Command::new(navctl);
-    cmd.arg("scan").arg("--no-mount").args(budget);
+    cmd.arg("scan").args(budget);
+    if !mount_images {
+        cmd.arg("--no-mount");
+    }
     if chunk.recursive {
         cmd.arg("--recursive");
     }

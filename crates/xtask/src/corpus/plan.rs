@@ -23,6 +23,8 @@ pub struct Plan {
     pub chunks: Vec<Chunk>,
     /// Human-readable notes: skipped roots/dirs, oversize bundles.
     pub notes: Vec<String>,
+    /// Let navctl mount disk images; false passes `--no-mount` (#347).
+    pub mount_images: bool,
 }
 
 /// Files and approximate bytes (see [`charged`]) under a directory, possibly
