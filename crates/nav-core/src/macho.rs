@@ -76,6 +76,8 @@ const CS_HASH_PRIORITIES: [u8; 4] = [1, 3, 2, 4];
 /// (parsed from `codesign -dv` text) and `macho-loader-anomaly` (read
 /// straight from a CodeDirectory's `flags` field here).
 pub(crate) const CS_ADHOC: u32 = 0x2;
+/// `CS_RUNTIME`: the hardened runtime, from `<Security/CSCommon.h>`.
+pub(crate) const CS_RUNTIME: u32 = 0x10000;
 /// `CS_LINKER_SIGNED`, from `<Security/CSCommon.h>`'s `CodeDirectory` flag
 /// bits: the automatic ad-hoc signature the linker stamps on at build time,
 /// as distinct from a hand-applied one.
@@ -1586,7 +1588,24 @@ pub(crate) mod tests_support {
     /// [`synth_macho_64`] with one `LC_DYLD_ENVIRONMENT` per entry instead of
     /// any `LC_RPATH`.
     pub(crate) fn synth_macho_dyld_env(entries: &[&str]) -> Vec<u8> {
-        let (mut image, _, _) = synth_macho_64_full(b"code", &[], entries, false, None);
+        synth_macho_dyld_env_signed(entries, None, None)
+    }
+
+    /// [`synth_macho_dyld_env`], signed with `entitlements_xml` and a
+    /// CodeDirectory carrying `cd_flags` when `cd_flags` is `Some`.
+    pub(crate) fn synth_macho_dyld_env_signed(
+        entries: &[&str],
+        entitlements_xml: Option<&[u8]>,
+        cd_flags: Option<u32>,
+    ) -> Vec<u8> {
+        let (mut image, _, _) = synth_macho_64_full_with_cd_flags(
+            b"code",
+            &[],
+            entries,
+            cd_flags.is_some(),
+            entitlements_xml,
+            cd_flags,
+        );
         // The rpath commands follow the header and the 152-byte __TEXT
         // command and share LC_DYLD_ENVIRONMENT's layout: retag each.
         let mut off = 32 + 152;
