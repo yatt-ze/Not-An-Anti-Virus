@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.93 (2026-12-06):** §5.2: `revoked-code-signature` weight 14 → 15, so a revoked certificate alone reaches Notify; quarantine still needs a second category (§5.1). Five in-scope §11.1a samples scored 14 on this signal alone. Benign side: 0 hits in ~498k §11.1 host-corpus files and the 14,842-file §11.1b set. Benign revocations (a vendor revoking its own leaked key) now read Notify, matching Gatekeeper's block. A cold revocation cache can still hide the signal on a first scan (#150). Decided by the user (#452).
+
+---
+
 **Changelog from v1.92 (2026-12-06):** §5.2: the DER entitlements decoder also reads the older form some 2021-era binaries carry: a bare SET as the dict (SET for nested dicts) and any nonzero BOOLEAN byte as true. Since #371 (0.25.0) such a blob failed to decode, so `macho-loader-anomaly` reported not applicable and the scan was `Partial` whenever the XML entitlements didn't fire. Found by the §11.1a benchmark: cuckoo-02 (`31 00`) and cloudmensis-01 (get-task-allow, true as `0x01`) went `complete` → `partial` at bdd565d. The union scoring means reading more can only add keys; the modern form stays strict. Measured: 0 legacy blobs among 3,526 host Mach-O (169 carry the modern form).
 
 ---

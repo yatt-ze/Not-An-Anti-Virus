@@ -633,8 +633,14 @@ fn run_signer_check(ctx: &ScanContext) -> Result<SignerCheck, RuleOutcome> {
 /// Weight for a revoked code-signing certificate. Apple revokes Developer ID
 /// certs almost exclusively in response to confirmed abuse, so — unlike a
 /// bare `unsigned-binary` — this is a narrow, high-specificity signal (§5.1)
-/// rather than a broad "trust me less" category.
-const REVOKED_CERT_WEIGHT: i32 = 14;
+/// rather than a broad "trust me less" category. Alone it reaches Notify,
+/// never quarantine (#452).
+const REVOKED_CERT_WEIGHT: i32 = 15;
+const _: () = assert!(
+    REVOKED_CERT_WEIGHT >= crate::scan::MEDIUM_SCORE_THRESHOLD
+        && REVOKED_CERT_WEIGHT < crate::scan::HIGH_SCORE_THRESHOLD,
+    "a revoked cert alone must reach Notify but not quarantine (#452)"
+);
 
 /// Notes a binary whose (real, non-ad-hoc) signing certificate has been
 /// revoked since it was signed. Only meaningful for a real identity — an

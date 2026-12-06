@@ -125,7 +125,7 @@ All Detection: raising a threshold or lowering a weight hides content.
 | NAME_WEIGHT / NAME_FLOOR_CAP | 2 / 5 | nav-core/src/rules/strings.rs:12, 16 | Name markers |
 | Intent pattern weights | 15, 15, 15, 10, 10 | nav-core/src/rules/strings.rs:127-143 | download→shell, decoded→shell, osascript download, TCC.db, curl upload |
 | UNSIGNED / ADHOC_MANUAL / UNANCHORED_IDENTITY / INVALID_SIGNATURE weights | 4 / 3 / 5 / 5 | nav-core/src/rules/codesign.rs | Signing |
-| REVOKED_CERT_WEIGHT | 14 | nav-core/src/rules/codesign.rs:636 | Revoked cert |
+| REVOKED_CERT_WEIGHT | 15 | nav-core/src/rules/codesign.rs:638 | Revoked cert |
 | UNNOTARIZED / NOTARIZED weights | 2 / −3 | nav-core/src/rules/codesign.rs:818, 823 | Notarization (only negative weight) |
 | TRANSIENT_LOCATION / USER_HOME_PATH weights | 15 / 5 | nav-core/src/rules/macho_structure.rs:27, 31 | Load paths |
 | ENTITLEMENT weights (signed / ad-hoc / signed cap) | 10 / 18 / 10 | nav-core/src/rules/macho_structure.rs:34-43 | Suspicious entitlements |
