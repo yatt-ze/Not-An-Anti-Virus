@@ -1315,6 +1315,24 @@ mod tests {
         fires_dlv(DLV_XML, allow_jit_der);
     }
 
+    /// A legacy-form DER blob scores, and an empty one is no gap.
+    #[test]
+    fn legacy_der_scores() {
+        let dlv =
+            b"\x31\x37\x30\x35\x0c\x30com.apple.security.cs.disable-library-validation\x01\x01\x01";
+        let image = synth_macho_64_der(b"code", &[], None, Some(dlv), Some(CS_ADHOC));
+        let sig = MachOStructureRule.evaluate(&ctx_for(image)).unwrap();
+        assert!(sig
+            .unwrap()
+            .description
+            .contains("disable-library-validation"));
+        let empty = synth_macho_64_der(b"code", &[], None, Some(b"\x31\x00"), Some(CS_ADHOC));
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx_for(empty)),
+            Ok(None)
+        ));
+    }
+
     /// Dangerous XML beside a DER blob that won't decode fires: a real
     /// finding stands on its own.
     #[test]

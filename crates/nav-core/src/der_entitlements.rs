@@ -28,7 +28,8 @@ const TAG_DICT: u8 = 0xb0;
 
 /// Decode a DER entitlements payload (the bytes after the blob's 8-byte
 /// magic+length header) into a plist `Dict`. Duplicate keys are kept in
-/// order. `None` on any deviation from the strict shape above.
+/// order. `None` on any deviation from the strict shape above; a blob whose
+/// root is a SET is read in the legacy form instead.
 pub fn decode(bytes: &[u8]) -> Option<PlistValue> {
     let mut d = Decoder {
         nodes: 0,
@@ -269,7 +270,8 @@ mod tests {
         assert_eq!(v.get(key).and_then(PlistValue::as_bool), Some(true));
     }
 
-    /// In the legacy form a SET nests a dict; its leniency stays there.
+    /// Legacy form: a nested SET is a dict, unknown tags and trailing bytes
+    /// are refused, and a `0x01` BOOLEAN or SET in the modern form still is.
     #[test]
     fn legacy_rules() {
         let legacy = |body: &[u8]| decode(&tlv(TAG_SET, body));
@@ -291,6 +293,10 @@ mod tests {
         assert!(decode(include_bytes!("../testdata/der_entitlements/mixed.der")).is_some());
         assert!(decode(include_bytes!(
             "../testdata/der_entitlements/dyld_injection.der"
+        ))
+        .is_some());
+        assert!(decode(include_bytes!(
+            "../testdata/der_entitlements/legacy_set.der"
         ))
         .is_some());
     }
