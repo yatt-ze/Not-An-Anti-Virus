@@ -78,12 +78,16 @@ enum Command {
     /// Report daemon/agent health and per-area FDA coverage.
     #[command(hide = true)]
     Status {
+        /// Also show how much CPU and memory navd uses.
         #[arg(long)]
         resource_usage: bool,
     },
-    /// Grant Full Disk Access to navd.
+    /// One-time setup steps.
     #[command(hide = true)]
-    SetupFda,
+    Setup {
+        #[command(subcommand)]
+        command: SetupCommand,
+    },
     /// Scan a file, directory, `.app` bundle or disk image and print a verdict.
     Scan {
         /// File, folder, `.app` bundle or disk image to scan.
@@ -127,10 +131,16 @@ enum Command {
     },
     /// Add a hash or path to the allowlist.
     #[command(hide = true)]
-    Allowlist { hash_or_path: String },
+    Allowlist {
+        #[command(subcommand)]
+        command: AllowlistCommand,
+    },
     /// Add a hash to the denylist.
     #[command(hide = true)]
-    Denylist { hash: String },
+    Denylist {
+        #[command(subcommand)]
+        command: DenylistCommand,
+    },
     /// Get/set config.
     #[command(hide = true)]
     Config {
@@ -140,14 +150,19 @@ enum Command {
     /// View daemon logs.
     #[command(hide = true)]
     Logs {
+        /// Only show entries from this far back, such as `1h`.
         #[arg(long)]
         since: Option<String>,
+        /// Only show entries containing this text.
         #[arg(long)]
         grep: Option<String>,
     },
     /// Enable/disable/inspect navnotify delivery.
     #[command(hide = true)]
-    Notify { action: Option<String> },
+    Notify {
+        #[command(subcommand)]
+        command: NotifyCommand,
+    },
     /// Update navctl to the latest release, if it was installed with NAV's install script.
     Update {
         /// Only report whether a newer release exists.
@@ -199,12 +214,22 @@ enum RulesCommand {
 }
 
 #[derive(Subcommand)]
+enum SetupCommand {
+    /// Open System Settings so you can grant navd Full Disk Access.
+    Fda,
+}
+
+#[derive(Subcommand)]
 enum EventsCommand {
+    /// Follow events as they happen.
     Tail {
-        #[arg(long)]
+        /// Only show events scoring at least this much.
+        #[arg(long, value_name = "N")]
         min_score: Option<i32>,
-        #[arg(long)]
+        /// Only show events from these sources, comma-separated (such as `exec,network`).
+        #[arg(long, value_name = "SOURCES")]
         signal: Option<String>,
+        /// Print JSON instead of the readable layout.
         #[arg(long)]
         json: bool,
     },
@@ -212,21 +237,68 @@ enum EventsCommand {
 
 #[derive(Subcommand)]
 enum QuarantineCommand {
+    /// List quarantined files.
     List,
+    /// Put a quarantined file back where it was.
     Restore {
+        /// Id of the quarantined file.
         id: String,
     },
+    /// Delete a quarantined file for good.
     Purge {
+        /// Id of the quarantined file.
         id: String,
+        /// Confirm the deletion.
         #[arg(long)]
         force: bool,
     },
 }
 
 #[derive(Subcommand)]
+enum AllowlistCommand {
+    /// Stop flagging a file hash or path.
+    Add {
+        /// SHA-256 hash or path to allow.
+        hash_or_path: String,
+        /// Why it is allowed.
+        #[arg(long, value_name = "TEXT")]
+        reason: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum DenylistCommand {
+    /// Always flag a file hash.
+    Add {
+        /// SHA-256 hash to flag.
+        hash: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ConfigCommand {
-    Get { key: String },
-    Set { key: String, value: String },
+    /// Print a setting.
+    Get {
+        /// Name of the setting.
+        key: String,
+    },
+    /// Change a setting.
+    Set {
+        /// Name of the setting.
+        key: String,
+        /// New value.
+        value: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum NotifyCommand {
+    /// Turn notifications on.
+    Enable,
+    /// Turn notifications off.
+    Disable,
+    /// Show whether notifications are on and being delivered.
+    Status,
 }
 
 fn not_yet_implemented(feature: &str) -> ExitCode {
@@ -282,14 +354,33 @@ fn main() -> ExitCode {
         },
 
         Command::Status { .. } => not_yet_implemented("status"),
-        Command::SetupFda => not_yet_implemented("setup fda"),
-        Command::Events { .. } => not_yet_implemented("events tail"),
-        Command::Quarantine { .. } => not_yet_implemented("quarantine"),
-        Command::Allowlist { .. } => not_yet_implemented("allowlist"),
-        Command::Denylist { .. } => not_yet_implemented("denylist"),
-        Command::Config { .. } => not_yet_implemented("config"),
+        Command::Setup { command } => match command {
+            SetupCommand::Fda => not_yet_implemented("setup fda"),
+        },
+        Command::Events { command } => match command {
+            EventsCommand::Tail { .. } => not_yet_implemented("events tail"),
+        },
+        Command::Quarantine { command } => not_yet_implemented(match command {
+            QuarantineCommand::List => "quarantine list",
+            QuarantineCommand::Restore { .. } => "quarantine restore",
+            QuarantineCommand::Purge { .. } => "quarantine purge",
+        }),
+        Command::Allowlist { command } => match command {
+            AllowlistCommand::Add { .. } => not_yet_implemented("allowlist add"),
+        },
+        Command::Denylist { command } => match command {
+            DenylistCommand::Add { .. } => not_yet_implemented("denylist add"),
+        },
+        Command::Config { command } => not_yet_implemented(match command {
+            ConfigCommand::Get { .. } => "config get",
+            ConfigCommand::Set { .. } => "config set",
+        }),
         Command::Logs { .. } => not_yet_implemented("logs"),
-        Command::Notify { .. } => not_yet_implemented("notify"),
+        Command::Notify { command } => not_yet_implemented(match command {
+            NotifyCommand::Enable => "notify enable",
+            NotifyCommand::Disable => "notify disable",
+            NotifyCommand::Status => "notify status",
+        }),
         Command::Uninstall => uninstall::run(),
         Command::Update { check, json } => update::run(check, json),
     }
