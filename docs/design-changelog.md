@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.94 (2026-12-06):** §5.2: in the printable-prefix fallback, a little-endian u16 length `n` followed by an `n`-byte `{...}` header now counts as binary-container evidence, demoting `high-entropy-content`'s raw embedded-blob finding from 15 to 5 (#453). Found by the §11.1 corpus: Steam's bundled Chromium CRLSet (length `dc 22`, then a JSON header, then binary hashes) reached Notify on that finding alone. A first version counted any non-UTF-8 header byte, but review showed about a third of plausible CRLSet lengths have both bytes printable, so the check is structural. Shebang and script-extension files are unchanged.
+
+---
+
 **Changelog from v1.93 (2026-12-06):** §5.2: `revoked-code-signature` weight 14 → 15, so a revoked certificate alone reaches Notify; quarantine still needs a second category (§5.1). Five in-scope §11.1a samples scored 14 on this signal alone. Benign side: 0 hits in ~498k §11.1 host-corpus files and the 14,842-file §11.1b set. Benign revocations (a vendor revoking its own leaked key) now read Notify, matching Gatekeeper's block. A cold revocation cache can still hide the signal on a first scan (#150). Decided by the user (#452).
 
 ---

@@ -101,6 +101,14 @@
     "rule_ids": [],
     "completeness": "complete"
   },
+  "benign/crlset_header_then_hashes": {
+    "score": 5,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "high-entropy-content"
+    ],
+    "completeness": "complete"
+  },
   "benign/csv_report.py": {
     "score": 0,
     "recommendation": "no-action",
