@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.92 (2026-12-06):** §5.2: the DER entitlements decoder also reads the older form some 2021-era binaries carry: a bare SET as the dict (SET for nested dicts) and any nonzero BOOLEAN byte as true. Since #371 (0.25.0) such a blob failed to decode, so `macho-loader-anomaly` reported not applicable and the scan was `Partial` whenever the XML entitlements didn't fire. Found by the §11.1a benchmark: cuckoo-02 (`31 00`) and cloudmensis-01 (get-task-allow, true as `0x01`) went `complete` → `partial` at bdd565d. The union scoring means reading more can only add keys; the modern form stays strict. Measured: 0 legacy blobs among 3,526 host Mach-O (169 carry the modern form).
+
+---
+
 **Changelog from v1.91 (2026-12-06):** §6.2: a ZIP member name ends at its first NUL (#364, lead 3 of the 2026-11-30 audit). Measured: unzip, ditto, bsdtar and Python's zipfile all write `a.sh` for `a.sh\0.txt`, but NAV classed it by `.txt`, so a script without a shebang scored as text (15 instead of 19). A name that starts with NUL is shown whole rather than as an empty label. Corpus (207 zip-format files on the host, against staging): 0 changes.
 
 ---
