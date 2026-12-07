@@ -217,9 +217,21 @@ Run `navctl rules list` for the full set of rule IDs.
 **Conservative scoring is deliberate.** A high-risk verdict needs signals
 from at least two different categories; no single generic signal can trigger
 it alone. Across the several hundred thousand files of ordinary software
-scanned during development, NAV has so far recorded zero false positives. That is a result on the corpus tested, not a
-guarantee about every file or environment. NAV would rather leave a borderline
-case for you to assess than present a weak signal as certainty.
+scanned during development, none has reached `notify + suggest quarantine`.
+A few reach `notify` on purpose, because on disk they look exactly like what
+NAV is built to catch:
+
+- an ad-hoc-signed app that also asks for the entitlements that disable
+  library validation and allow `DYLD_` environment variables. Some games
+  sold outside the Mac App Store ship like this, but it is also how a
+  code-injection loader is built, and nothing in the files tells the two
+  apart ([#454](https://github.com/yatt-ze/Not-An-Anti-Virus/issues/454))
+- an app that embeds a `wget … | sudo bash` command
+  ([#317](https://github.com/yatt-ze/Not-An-Anti-Virus/issues/317))
+
+These are results on the software tested, not a guarantee about every file or
+environment. NAV would rather leave a borderline case for you to assess than
+present a weak signal as certainty.
 
 ## Reporting false positives and misses
 
