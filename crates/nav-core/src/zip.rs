@@ -1543,28 +1543,14 @@ impl Reader<'_> {
         let at_start = bytes.starts_with(LOCAL_SIG);
         let read_nested = nested && !past_depth;
         if !read_nested || !at_start {
-            let mut names = Vec::with_capacity(aliases.len());
-            for name in aliases {
-                if shares.entry_remaining() < ENTRY_COST {
-                    self.gap(name, GapKind::Limit(Limit::Budget));
-                    continue;
-                }
-                shares.charge(ENTRY_COST);
-                names.push(name.clone());
-            }
+            let names = self.charge_aliases(aliases, shares);
             // Only a prefixed nested zip is both visited and read.
             let visited = if read_nested {
                 bytes.clone()
             } else {
                 std::mem::take(&mut bytes)
             };
-            self.members += 1 + names.len();
-            (self.visit)(Member {
-                path: label,
-                aliases: &names,
-                bytes: visited,
-                cut,
-            });
+            self.visit_once(label, &names, visited, cut);
         }
         if read_nested {
             let mut inner = ShareBudget::new(shares.entry_remaining());
@@ -1572,6 +1558,32 @@ impl Reader<'_> {
             self.archive(&bytes, depth + 1, &format!("{label}!"), &mut inner);
             shares.charge(before - inner.remaining());
         }
+    }
+
+    /// The `aliases` that fit the entry's share at [`ENTRY_COST`] each,
+    /// charged; the rest are budget gaps.
+    fn charge_aliases(&mut self, aliases: &[String], shares: &mut ShareBudget) -> Vec<String> {
+        let mut names = Vec::with_capacity(aliases.len());
+        for name in aliases {
+            if shares.entry_remaining() < ENTRY_COST {
+                self.gap(name, GapKind::Limit(Limit::Budget));
+                continue;
+            }
+            shares.charge(ENTRY_COST);
+            names.push(name.clone());
+        }
+        names
+    }
+
+    /// Hands `bytes` to the visitor once, under `label` and `names`.
+    fn visit_once(&mut self, label: &str, names: &[String], bytes: Vec<u8>, cut: bool) {
+        self.members += 1 + names.len();
+        (self.visit)(Member {
+            path: label,
+            aliases: names,
+            bytes,
+            cut,
+        });
     }
 }
 
