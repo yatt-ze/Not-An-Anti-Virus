@@ -101,6 +101,14 @@
     "rule_ids": [],
     "completeness": "complete"
   },
+  "benign/coursier_style_install.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "benign/crlset_header_then_hashes": {
     "score": 5,
     "recommendation": "no-action",
@@ -190,6 +198,14 @@
     "recommendation": "no-action",
     "rule_ids": [
       "unsigned-installer-package"
+    ],
+    "completeness": "complete"
+  },
+  "benign/installer_download_run.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
     ],
     "completeness": "complete"
   },
@@ -378,6 +394,14 @@
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/self_installer_home_bin.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
     "completeness": "complete"
   },
   "benign/shell_word_list.js": {
@@ -738,6 +762,42 @@
     "recommendation": "notify",
     "rule_ids": [
       "high-entropy-content",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_quarantine_strip_args.sh": {
+    "score": 12,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "quarantine-strip-exec",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_quarantine_strip_continued.sh": {
+    "score": 17,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_quarantine_strip_noargs.sh": {
+    "score": 17,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_quarantine_strip_wrapper.sh": {
+    "score": 17,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec",
       "suspicious-strings"
     ],
     "completeness": "complete"
