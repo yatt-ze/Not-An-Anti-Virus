@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 use crate::budget::ShareBudget;
 use crate::decode::DecodeError;
@@ -206,6 +207,33 @@ pub struct ZipRead {
     pub spent: usize,
     /// Bytes decompressed, nested zips included; stored members not counted.
     pub decoded: usize,
+    /// The outer zip's member data that was decoded, sorted and merged:
+    /// what [`mask`] blanks for a raw scan (§6.2).
+    pub data_spans: Vec<Range<usize>>,
+}
+
+/// Overwrites each of `spans` in `bytes` with NUL; spans past the end are cut.
+pub fn mask(bytes: &mut [u8], spans: &[Range<usize>]) {
+    for span in spans {
+        let end = span.end.min(bytes.len());
+        if let Some(blanked) = bytes.get_mut(span.start.min(end)..end) {
+            blanked.fill(0);
+        }
+    }
+}
+
+/// `spans` sorted by start, empty ones dropped and touching ones merged.
+fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    spans.retain(|s| s.start < s.end);
+    spans.sort_unstable_by_key(|s| s.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match out.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => out.push(span),
+        }
+    }
+    out
 }
 
 /// Whether `src` is ZIP-format (§6.2): a local header at offset 0; an end
@@ -420,13 +448,14 @@ pub fn read(data: &[u8], limits: &ZipLimits, visit: &mut dyn FnMut(Member)) -> Z
         visit,
     };
     let mut shares = ShareBudget::new(limits.max_read_back_bytes);
-    reader.archive(data, 1, "", &mut shares);
+    let data_spans = reader.archive(data, 1, "", &mut shares);
     ZipRead {
         gaps: reader.gaps,
         more_gaps: reader.more_gaps,
         members: reader.members,
         spent: limits.max_read_back_bytes - shares.remaining(),
         decoded: reader.decoded,
+        data_spans,
     }
 }
 
@@ -1055,8 +1084,15 @@ impl Reader<'_> {
     }
 
     /// Reads one zip level: both views, then every interpretation, cheapest
-    /// first. `prefix` is the nesting path (`""` or `"a.zip!"`).
-    fn archive(&mut self, data: &[u8], depth: usize, prefix: &str, shares: &mut ShareBudget) {
+    /// first. `prefix` is the nesting path (`""` or `"a.zip!"`). Returns the
+    /// member data it decoded in `data`, sorted and merged.
+    fn archive(
+        &mut self,
+        data: &[u8],
+        depth: usize,
+        prefix: &str,
+        shares: &mut ShareBudget,
+    ) -> Vec<Range<usize>> {
         let archive = prefix.strip_suffix('!').unwrap_or(prefix);
         let mut queue = Vec::new();
         // Local-header offset -> the central directory's sizes and CRC.
@@ -1080,6 +1116,7 @@ impl Reader<'_> {
         let mut walked = HashSet::new();
         let mut done: HashSet<Key> = HashSet::new();
         let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut decoded: Vec<Range<usize>> = Vec::new();
         loop {
             let mut blocked = Vec::new();
             while let Some(walk) = walks.pop() {
@@ -1109,9 +1146,9 @@ impl Reader<'_> {
                 // A stream's end decides what the walk reads next: keep a part back.
                 let reserve = usize::from(rank >= total - streams);
                 shares.start_share(total - rank + reserve);
-                if let Some(next) = self.member(data, &item, depth, prefix, shares, &mut spans) {
-                    walks.push(next);
-                }
+                let next =
+                    self.member(data, &item, depth, prefix, shares, &mut spans, &mut decoded);
+                walks.extend(next);
             }
         }
         // The longest reading of each header is the one that can overrun the next.
@@ -1120,6 +1157,7 @@ impl Reader<'_> {
         if spans.windows(2).any(|w| w[1].0 < w[0].1) {
             self.gap(archive, GapKind::Disagree(Disagreement::Overlap));
         }
+        merged(decoded)
     }
 
     /// Queues every central-directory entry, from each distinct start of
@@ -1360,8 +1398,10 @@ impl Reader<'_> {
         }
     }
 
-    /// Decodes one interpretation under the current share and hands it on.
-    /// Returns where the walk resumes when decoding found a stream's end.
+    /// Decodes one interpretation under the current share and hands it on,
+    /// adding the data it consumed to `decoded`. Returns where the walk
+    /// resumes when decoding found a stream's end.
+    #[allow(clippy::too_many_arguments)]
     fn member(
         &mut self,
         data: &[u8],
@@ -1370,6 +1410,7 @@ impl Reader<'_> {
         prefix: &str,
         shares: &mut ShareBudget,
         spans: &mut Vec<(usize, usize)>,
+        decoded: &mut Vec<Range<usize>>,
     ) -> Option<Walk> {
         let label = format!("{prefix}{}", display_name(&item.name));
         shares.charge(ENTRY_COST);
@@ -1443,6 +1484,7 @@ impl Reader<'_> {
                 (used, 0, false, result)
             }
         };
+        decoded.push(item.start..item.start.saturating_add(used));
         if known.is_none() {
             shares.charge(used.max(block));
             spans.push((item.header, item.start.saturating_add(used)));
@@ -1521,9 +1563,9 @@ impl Reader<'_> {
         resume
     }
 
-    /// Visits a decoded member once, under `label` and the aliases that fit
-    /// the entry's share at [`ENTRY_COST`] each, or reads it as a nested zip
-    /// once, under `label`.
+    /// Visits a decoded member once, or reads it as a nested zip under
+    /// `label`. A nested zip is also visited: whole when it has a prefix,
+    /// else after the read with its decoded member data blanked (§6.2).
     fn deliver(
         &mut self,
         label: &str,
@@ -1538,40 +1580,52 @@ impl Reader<'_> {
         if past_depth {
             self.gap(label, GapKind::Limit(Limit::Depth));
         }
+        // Charged before the nested read, which may spend the whole share.
+        let names = self.charge_aliases(aliases, shares);
+        if !nested || past_depth {
+            self.visit_once(label, &names, bytes, cut);
+            return;
+        }
         // Anything before the first local header is visited too: a leading
         // end record can carry shell lines `sh` runs (#360).
         let at_start = bytes.starts_with(LOCAL_SIG);
-        let read_nested = nested && !past_depth;
-        if !read_nested || !at_start {
-            let mut names = Vec::with_capacity(aliases.len());
-            for name in aliases {
-                if shares.entry_remaining() < ENTRY_COST {
-                    self.gap(name, GapKind::Limit(Limit::Budget));
-                    continue;
-                }
-                shares.charge(ENTRY_COST);
-                names.push(name.clone());
+        if !at_start {
+            self.visit_once(label, &names, bytes.clone(), cut);
+        }
+        let mut inner = ShareBudget::new(shares.entry_remaining());
+        let before = inner.remaining();
+        let data_spans = self.archive(&bytes, depth + 1, &format!("{label}!"), &mut inner);
+        shares.charge(before - inner.remaining());
+        if at_start {
+            mask(&mut bytes, &data_spans);
+            self.visit_once(label, &names, bytes, cut);
+        }
+    }
+
+    /// The `aliases` that fit the entry's share at [`ENTRY_COST`] each,
+    /// charged; the rest are budget gaps.
+    fn charge_aliases(&mut self, aliases: &[String], shares: &mut ShareBudget) -> Vec<String> {
+        let mut names = Vec::with_capacity(aliases.len());
+        for name in aliases {
+            if shares.entry_remaining() < ENTRY_COST {
+                self.gap(name, GapKind::Limit(Limit::Budget));
+                continue;
             }
-            // Only a prefixed nested zip is both visited and read.
-            let visited = if read_nested {
-                bytes.clone()
-            } else {
-                std::mem::take(&mut bytes)
-            };
-            self.members += 1 + names.len();
-            (self.visit)(Member {
-                path: label,
-                aliases: &names,
-                bytes: visited,
-                cut,
-            });
+            shares.charge(ENTRY_COST);
+            names.push(name.clone());
         }
-        if read_nested {
-            let mut inner = ShareBudget::new(shares.entry_remaining());
-            let before = inner.remaining();
-            self.archive(&bytes, depth + 1, &format!("{label}!"), &mut inner);
-            shares.charge(before - inner.remaining());
-        }
+        names
+    }
+
+    /// Hands `bytes` to the visitor once, under `label` and `names`.
+    fn visit_once(&mut self, label: &str, names: &[String], bytes: Vec<u8>, cut: bool) {
+        self.members += 1 + names.len();
+        (self.visit)(Member {
+            path: label,
+            aliases: names,
+            bytes,
+            cut,
+        });
     }
 }
 
@@ -2803,6 +2857,72 @@ mod tests {
         let (seen, r) = read_all(&plain(&[Spec::stored("run.sh", &inner)]));
         assert!(r.gaps.is_empty(), "{:?}", r.gaps);
         assert!(has_bytes(&seen, &inner) && has_bytes(&seen, b"inner member"));
+    }
+
+    /// Only member data is masked: names, junk and the comment stay (#448).
+    #[test]
+    fn data_spans_mask_members() {
+        let mut second = Spec::stored("b", b"bravo");
+        second.gap_before = b"\necho junk\n".to_vec();
+        let layout = Layout {
+            comment: b"\necho comment\n".to_vec(),
+            ..Layout::default()
+        };
+        let zip = build(&[Spec::stored("a", b"alpha"), second], &layout);
+        let (_, r) = read_all(&zip);
+        assert!(r.gaps.is_empty(), "{:?}", r.gaps);
+        // `a` data at 30 + 1; `b` header after 11 junk bytes, data 31 on.
+        assert_eq!(r.data_spans, vec![31..36, 78..83]);
+        let mut masked = zip.clone();
+        mask(&mut masked, &r.data_spans);
+        let text = String::from_utf8_lossy(&masked);
+        assert!(text.contains("echo junk") && text.contains("echo comment"));
+        assert!(!text.contains("alpha") && !text.contains("bravo"));
+        assert_eq!(masked[30], b'a');
+        assert_eq!(merged(vec![5..9, 0..2, 2..4, 3..3]), vec![0..4, 5..9]);
+    }
+
+    /// A nested zip is visited once more after its read, its member data
+    /// masked, so its comment is visited and its members once (#448).
+    #[test]
+    fn nested_zip_visited_masked() {
+        let layout = Layout {
+            comment: b"\necho inner-comment\n".to_vec(),
+            ..Layout::default()
+        };
+        let inner = build(&[Spec::stored("x", b"inner member")], &layout);
+        let (seen, r) = read_all(&plain(&[Spec::stored("in.zip", &inner)]));
+        assert!(r.gaps.is_empty(), "{:?}", r.gaps);
+        let visit = |path: &str| seen.iter().find(|s| s.0 == path).unwrap().1.clone();
+        assert_eq!(visit("in.zip!x"), b"inner member");
+        let masked = visit("in.zip");
+        assert_eq!(masked.len(), inner.len());
+        let text = String::from_utf8_lossy(&masked);
+        assert!(text.contains("echo inner-comment"), "{text}");
+        assert!(!text.contains("inner member"), "{text}");
+    }
+
+    /// A nested zip's aliases are charged before its read, so an inner read
+    /// that spends the share cannot turn them into budget gaps (#448).
+    #[test]
+    fn nested_aliases_charged_first() {
+        let inner = plain(&[Spec::stored("big", &[b'q'; 20_000])]);
+        let mut spec = Spec::stored("in.zip", &inner);
+        spec.extra = unicode_path(1, b"in.zip", b"alt.zip");
+        spec.local_extra = unicode_path(1, b"in.zip", b"other.zip");
+        let limits = ZipLimits {
+            max_read_back_bytes: 50_000,
+            ..ZipLimits::default()
+        };
+        let (seen, r) = read_with(&plain(&[spec]), &limits);
+        // The inner read is cut by the budget; the aliases are not.
+        let budget = GapKind::Limit(Limit::Budget);
+        assert!(r.gaps.iter().all(|g| g.member == "in.zip!big"), "{r:?}");
+        assert!(r.gaps.iter().any(|g| g.kind == budget), "{r:?}");
+        let names: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+        for name in ["in.zip", "alt.zip", "other.zip"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
     }
 
     #[test]
