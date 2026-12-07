@@ -256,8 +256,8 @@ pub fn scan_target_with_budget(
 }
 
 /// Scans `mounts`, a directory holding mounted disk-image volumes, in full.
-/// `volumes` are those volumes' mount points: a file directly inside one has
-/// [`ScanContext::image_root`] set (§6.2).
+/// `volumes` are those volumes' mount points: a file directly inside one is
+/// marked as at an image root (§6.2).
 pub fn scan_volumes(
     mounts: &Path,
     volumes: &[PathBuf],

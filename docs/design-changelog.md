@@ -5,7 +5,7 @@ for the current document map. Newest first.
 
 ---
 
-**Changelog from v1.98 (2026-12-07):** §5.2: new rule `disk-image-root-executable` (`ProvenanceConcern`, #462). A Mach-O file directly in a mounted disk image volume's top level, where a legitimate image holds an `.app`, scores 10, or 15 (Notify alone) when it is also ad-hoc signed or unsigned; one signal, the weights the maintainer chose. Stealer campaigns (AMOS, Poseidon/Odyssey, FakeApp) ship DMGs this way; 0 of 176 benign images had one. `navctl` passes the volumes' mount points to the new `nav_core::scan_volumes`, which marks the files at those roots, so the rule and its score stay in `nav-core` and go through `classify()`. Outside an image scan the rule reports no match rather than a gap.
+**Changelog from v1.98 (2026-12-07):** §5.2: new rule `disk-image-root-executable` (`ProvenanceConcern`, #462). A Mach-O file directly in a mounted disk image volume's top level, where a legitimate image holds an `.app`, scores 10 with a real signing identity, otherwise 15 (Notify alone); one signal, the weights the maintainer chose. An unreadable signature scores 15 too (maintainer, after review), because the image's author can force one with a newline in the filename or a forged CodeDirectory line. Stealer campaigns (AMOS, Poseidon/Odyssey, FakeApp) ship DMGs this way; 0 of 176 benign images had one. `navctl` passes the volumes' mount points to the new `nav_core::scan_volumes`, which marks the files at those roots, so the rule and its score stay in `nav-core` and go through `classify()`. Outside an image scan the rule reports no match rather than a gap.
 
 ---
 

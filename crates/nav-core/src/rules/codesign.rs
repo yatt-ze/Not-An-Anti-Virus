@@ -1092,12 +1092,10 @@ fn run_codesign_dv(ctx: &ScanContext) -> Result<DvStatus, RuleOutcome> {
     classify_dv(success, &stderr)
 }
 
-/// Whether `codesign -dv` (memoized, shared with the signing rules) reads
-/// the file as unsigned or ad-hoc signed, linker-signed included. `None` if
-/// the status could not be determined.
-pub(super) fn unsigned_or_adhoc(ctx: &ScanContext) -> Option<bool> {
-    let status = run_codesign_dv(ctx).ok()?;
-    Some(status != DvStatus::Signed)
+/// Whether `codesign -dv` (memoized, shared with the signing rules) reads a
+/// real signing identity. False for ad-hoc, unsigned, or an unreadable status.
+pub(super) fn has_signing_identity(ctx: &ScanContext) -> bool {
+    matches!(run_codesign_dv(ctx), Ok(DvStatus::Signed))
 }
 
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for

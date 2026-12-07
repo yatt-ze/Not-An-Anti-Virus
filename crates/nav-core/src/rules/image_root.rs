@@ -1,14 +1,14 @@
 //! A Mach-O executable loose at the top level of a disk image volume (§5.2, §6.2).
 
-use super::codesign::unsigned_or_adhoc;
+use super::codesign::has_signing_identity;
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 
-/// Weight for a Mach-O file at an image volume root.
+/// Weight for a Mach-O file at an image volume root with a real signature.
 const ROOT_WEIGHT: i32 = 10;
-/// Weight when that file is also ad-hoc signed or unsigned: reaches Notify
-/// alone, never quarantine (§5.1).
+/// Weight otherwise (ad-hoc, unsigned, or unreadable): reaches Notify alone,
+/// never quarantine (§5.1).
 const ROOT_UNSIGNED_WEIGHT: i32 = 15;
 
 const _: () = assert!(
@@ -19,8 +19,8 @@ const _: () = assert!(
 
 /// Fires on a regular Mach-O file (thin or fat) directly in a mounted disk
 /// image volume, where a legitimate image holds an `.app`. One signal: weight
-/// 10, or 15 when `codesign` reports the file ad-hoc signed or unsigned. A
-/// signing state that could not be read counts as signed. Needs
+/// 10 when `codesign` reads a real signing identity, else 15. An unreadable
+/// signature scores 15, since the file's author can force one. Needs
 /// [`ScanContext::image_root`], so it never fires outside `navctl`'s image
 /// mounts; elsewhere it reports no match, not a gap.
 pub struct DiskImageRootRule;
@@ -44,7 +44,7 @@ impl Rule for DiskImageRootRule {
         if !ctx.macho().is_macho {
             return Ok(None);
         }
-        Ok(Some(signal(unsigned_or_adhoc(ctx))))
+        Ok(Some(signal(has_signing_identity(ctx))))
     }
 
     /// `ctx.macho()` reads slices from the file, and `codesign` the whole file.
@@ -53,12 +53,15 @@ impl Rule for DiskImageRootRule {
     }
 }
 
-/// The signal for a root binary; `unsigned` is `None` if signing is unknown.
-fn signal(unsigned: Option<bool>) -> MatchedSignal {
-    let (weight, case) = if unsigned == Some(true) {
-        (ROOT_UNSIGNED_WEIGHT, "ad-hoc signed or unsigned")
+/// The signal for a root binary; `signed` means a real signing identity.
+fn signal(signed: bool) -> MatchedSignal {
+    let (weight, case) = if signed {
+        (ROOT_WEIGHT, "signed")
     } else {
-        (ROOT_WEIGHT, "signed or signing not checked")
+        (
+            ROOT_UNSIGNED_WEIGHT,
+            "ad-hoc signed, unsigned or unreadable",
+        )
     };
     MatchedSignal {
         id: "disk-image-root-executable".to_string(),
@@ -78,47 +81,42 @@ mod tests {
     /// A 64-bit thin Mach-O header, enough for the parser to accept.
     const MACHO: &[u8] = b"\xcf\xfa\xed\xfe\x07\x00\x00\x01\x03\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
 
-    fn at(root: bool, body: &[u8]) -> ScanContext {
+    /// Evaluates the rule on `body`, keeping the file until `codesign` has run.
+    fn eval(root: bool, body: &[u8]) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let path = write_temp_file("image-root", body);
-        let ctx = ScanContext::load(&path);
-        let _ = std::fs::remove_file(&path);
-        ScanContext {
+        let ctx = ScanContext {
             image_root: root,
-            ..ctx
-        }
+            ..ScanContext::load(&path)
+        };
+        let out = DiskImageRootRule.evaluate(&ctx);
+        let _ = std::fs::remove_file(&path);
+        out
     }
 
     #[test]
     fn outside_an_image() {
-        assert!(matches!(
-            DiskImageRootRule.evaluate(&at(false, MACHO)),
-            Ok(None)
-        ));
+        assert!(matches!(eval(false, MACHO), Ok(None)));
     }
 
+    /// An unsigned header (or no codesign, off macOS) scores the full 15.
     #[test]
     fn root_binary_fires() {
-        let s = DiskImageRootRule
-            .evaluate(&at(true, MACHO))
+        let s = eval(true, MACHO)
             .unwrap()
             .expect("a Mach-O at a volume root matches");
-        assert!([ROOT_WEIGHT, ROOT_UNSIGNED_WEIGHT].contains(&s.weight));
+        assert_eq!(s.weight, ROOT_UNSIGNED_WEIGHT);
         assert_eq!(s.category, SignalCategory::ProvenanceConcern);
     }
 
     #[test]
     fn root_script_is_not_macho() {
-        let ctx = at(true, b"#!/bin/sh\necho hi\n");
-        assert!(matches!(DiskImageRootRule.evaluate(&ctx), Ok(None)));
+        assert!(matches!(eval(true, b"#!/bin/sh\necho hi\n"), Ok(None)));
     }
 
     #[test]
     fn weight_by_signing() {
-        assert_eq!(signal(Some(true)).weight, 15);
-        assert_eq!(signal(Some(false)).weight, 10);
-        assert_eq!(signal(None).weight, 10);
-        assert!(signal(Some(true))
-            .description
-            .contains("ad-hoc signed or unsigned"));
+        assert_eq!(signal(true).weight, 10);
+        assert_eq!(signal(false).weight, 15);
+        assert!(signal(false).description.contains("unreadable"));
     }
 }

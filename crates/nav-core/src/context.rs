@@ -129,7 +129,7 @@ pub struct ScanContext {
     pub source: ContentSource,
     /// True when the file sits directly in the top level of a mounted disk
     /// image volume, set by [`crate::scan_volumes`] (§6.2).
-    pub image_root: bool,
+    pub(crate) image_root: bool,
     /// A member's name inside its container, set by
     /// [`ScanContext::from_member`]; `None` otherwise.
     pub(crate) member_name: Option<PathBuf>,
