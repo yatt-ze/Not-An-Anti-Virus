@@ -14,6 +14,7 @@ mod image_root;
 mod macho_structure;
 mod package;
 mod persistence;
+mod quarantine_strip;
 mod quarantine_xattr;
 mod shared_stream;
 mod strings;
@@ -34,6 +35,7 @@ pub use image_root::DiskImageRootRule;
 pub use macho_structure::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;
+pub use quarantine_strip::QuarantineStripRule;
 pub use quarantine_xattr::QuarantineXattrRule;
 pub(crate) use shared_stream::SharedStream;
 pub(crate) use strings::Hits as StringHits;
@@ -154,6 +156,7 @@ pub fn default_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(HighEntropyRule),
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
+        Box::new(QuarantineStripRule),
         Box::new(UnsignedBinaryRule),
         Box::new(AdHocSignedRule),
         Box::new(UnanchoredIdentityRule),
@@ -181,6 +184,7 @@ pub fn embedded_content_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(HighEntropyRule),
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
+        Box::new(QuarantineStripRule),
         Box::new(LaunchdPersistenceRule),
     ]
 }

@@ -227,6 +227,7 @@ pub(crate) struct Hits {
     /// Whether the line the next window starts in is a comment.
     comment_carry: bool,
     pub(super) phish: super::credential_phish::PhishHits,
+    pub(super) strip: super::quarantine_strip::StripHits,
 }
 
 impl Hits {
@@ -237,6 +238,7 @@ impl Hits {
             comment_patterns: [false; PATTERNS.len()],
             comment_carry: false,
             phish: Default::default(),
+            strip: Default::default(),
         }
     }
 }
@@ -868,12 +870,13 @@ pub(super) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mu
     find_needles(bytes, is_last, hits);
     scan_patterns(bytes, is_first, is_last, hits);
     super::credential_phish::scan(bytes, &mut hits.phish);
+    super::quarantine_strip::scan(bytes, &mut hits.strip);
 }
 
 /// Whether `ctx` reads as documentation: a Markdown or reStructuredText
 /// extension, no shebang, and no parsed Mach-O. Unavailable content is not
 /// documentation.
-fn is_documentation(ctx: &ScanContext) -> bool {
+pub(super) fn is_documentation(ctx: &ScanContext) -> bool {
     has_doc_extension(&ctx.path)
         && ctx
             .content

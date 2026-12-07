@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.99 (2026-12-08):** §5.2: new rule `quarantine-strip-exec` (`StaticSuspicion`, #461). One script that downloads a file, strips its quarantine, makes it executable and runs it, all on the same target path in a temp dir, scores 15 when it runs with no arguments and 10 with arguments (the maintainer's tiers); a target outside a temp dir scores nothing. AMOS and Mac.c drop their payload this way. In a survey of 2,110 benign public scripts the no-argument shape had 0 hits and the with-arguments shape 2, while ~80 benign self-installers match the same-path chain outside a temp dir, which is why the temp dir is the condition. It reads the `suspicious-strings` pass's windows (one read per file), sees through `sh -c`, `osascript -e` and `do shell script` wrappers to a bounded depth, and only reports script text.
+
+---
+
 **Changelog from v1.98 (2026-12-07):** §5.2: new rule `disk-image-root-executable` (`ProvenanceConcern`, #462). A Mach-O file directly in a mounted disk image volume's top level, where a legitimate image holds an `.app`, scores 10 with a real signing identity, otherwise 15 (Notify alone); one signal, the weights the maintainer chose. An unreadable signature scores 15 too (maintainer, after review), because the image's author can force one with a newline in the filename or a forged CodeDirectory line. Stealer campaigns (AMOS, Poseidon/Odyssey, FakeApp) ship DMGs this way; 0 of 176 benign images had one. `navctl` passes the volumes' mount points to the new `nav_core::scan_volumes`, which marks the files at those roots, so the rule and its score stay in `nav-core` and go through `classify()`. Outside an image scan the rule reports no match rather than a gap.
 
 ---
