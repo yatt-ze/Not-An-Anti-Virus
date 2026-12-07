@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.95 (2026-12-06):** §11.1a: MalwareBazaar becomes the benchmark's second source (#312, maintainer's choice). Each of its samples is pinned by its own SHA-256 alone, since the site has no commit to pin and its zips are only transport. The manifest gains a `[malwarebazaar]` table and per-sample `source` (default `objective-see`) and optional `lineage` fields; Objective-See-only fields (`archive`, `archive_sha256`) are absent on MalwareBazaar samples. `fetch` downloads by hash only when `NAV_MALWAREBAZAAR_KEY` is set, `malware vm` never sends the key, and the golden image's cache is filled in the golden image itself. The report shows counts per source, so Objective-See-only figures stay comparable. Target: about 50 samples, variants of the active stealer lineages plus arm64-only and recent disk images. A 2026-12-06 metadata survey found AMOS (455), MacSync (54), Odyssey (24) and Poseidon (7) but essentially no macOS adware, so Adload stays a known gap.
+
+---
+
 **Changelog from v1.94 (2026-12-06):** §5.2: in the printable-prefix fallback, a little-endian u16 length `n` followed by an `n`-byte `{...}` header now counts as binary-container evidence, demoting `high-entropy-content`'s raw embedded-blob finding from 15 to 5 (#453). Found by the §11.1 corpus: Steam's bundled Chromium CRLSet (length `dc 22`, then a JSON header, then binary hashes) reached Notify on that finding alone. A first version counted any non-UTF-8 header byte, but review showed about a third of plausible CRLSet lengths have both bytes printable, so the check is structural. Shebang and script-extension files are unchanged.
 
 ---
