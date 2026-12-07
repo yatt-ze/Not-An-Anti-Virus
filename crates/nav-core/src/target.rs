@@ -252,6 +252,26 @@ pub fn scan_target_with_budget(
     recursive: bool,
     budget: &ScanBudget,
 ) -> io::Result<TargetScan> {
+    scan_target_in(path, recursive, budget, &[])
+}
+
+/// Scans `mounts`, a directory holding mounted disk-image volumes, in full.
+/// `volumes` are those volumes' mount points: a file directly inside one has
+/// [`ScanContext::image_root`] set (§6.2).
+pub fn scan_volumes(
+    mounts: &Path,
+    volumes: &[PathBuf],
+    budget: &ScanBudget,
+) -> io::Result<TargetScan> {
+    scan_target_in(mounts, true, budget, volumes)
+}
+
+fn scan_target_in(
+    path: &Path,
+    recursive: bool,
+    budget: &ScanBudget,
+    volumes: &[PathBuf],
+) -> io::Result<TargetScan> {
     // Follow a symlink named as the target itself (the user's intent); ones
     // met mid-traversal are not followed (see `collect_files`).
     let meta = std::fs::metadata(path)?;
@@ -284,7 +304,7 @@ pub fn scan_target_with_budget(
                 !bundle::is_signature_manifest(&anchor, rel)
             });
         let (mut results, byte_limit, bytes_used, facts) =
-            scan_members(&anchor, path, &to_scan, budget);
+            scan_members(&anchor, path, &to_scan, budget, &[]);
         apply_bundle_signals(&mut results, facts, path, layout.main_executable.as_deref());
         if layout.info_plist_unread {
             flag_guessed_main(&mut results, path, layout.main_executable.as_deref());
@@ -311,7 +331,8 @@ pub fn scan_target_with_budget(
 
     let anchor = Arc::new(ScanRoot::open(path)?);
     let walk = collect_files(&anchor, path, recursive, budget)?;
-    let (results, byte_limit, bytes_used) = scan_within_bytes(&anchor, path, &walk.files, budget);
+    let (results, byte_limit, bytes_used) =
+        scan_within_bytes(&anchor, path, &walk.files, budget, volumes);
     Ok(TargetScan {
         root: path.to_path_buf(),
         kind: TargetKind::Directory,
@@ -350,8 +371,9 @@ fn scan_within_bytes(
     base: &Path,
     files: &[PathBuf],
     budget: &ScanBudget,
+    volumes: &[PathBuf],
 ) -> (Vec<ScanResult>, Option<BudgetLimit>, u64) {
-    let (results, hit, used, _) = scan_members(anchor, base, files, budget);
+    let (results, hit, used, _) = scan_members(anchor, base, files, budget, volumes);
     (results, hit, used)
 }
 
@@ -362,6 +384,7 @@ fn scan_members(
     base: &Path,
     files: &[PathBuf],
     budget: &ScanBudget,
+    volumes: &[PathBuf],
 ) -> (Vec<ScanResult>, Option<BudgetLimit>, u64, Vec<MemberFacts>) {
     let rules = default_ruleset();
     let mut results = Vec::new();
@@ -375,9 +398,12 @@ fn scan_members(
         let admit = |len: u64| first || len.min(MAX_STREAM_BYTES) <= left;
         // Not under `base` can't happen; the absolute path then fails to open.
         let rel = f.strip_prefix(base).unwrap_or(f);
-        let Some(ctx) = ScanContext::load_beneath(anchor, rel, f.clone(), left, admit) else {
+        let Some(mut ctx) = ScanContext::load_beneath(anchor, rel, f.clone(), left, admit) else {
             return (results, Some(BudgetLimit::TotalBytes), used, facts);
         };
+        ctx.image_root = f
+            .parent()
+            .is_some_and(|dir| volumes.iter().any(|v| v == dir));
         results.push(scan_context(&ctx, &rules));
         facts.push(member_facts(&ctx));
         used += left - ctx.allowance_left();
@@ -958,7 +984,7 @@ mod tests {
         };
         let anchor = Arc::new(ScanRoot::open(dir).unwrap());
         let walk = collect_files(&anchor, dir, true, &budget).unwrap();
-        scan_within_bytes(&anchor, dir, &walk.files, &budget)
+        scan_within_bytes(&anchor, dir, &walk.files, &budget, &[])
     }
 
     /// A file whose reads would pass the budget is cut at it: the reads
@@ -1285,7 +1311,7 @@ mod tests {
         let anchor = Arc::new(ScanRoot::open(root).unwrap());
         let walk = collect_files(&anchor, root, true, &budget).unwrap();
         swap();
-        scan_within_bytes(&anchor, root, &walk.files, &budget).0
+        scan_within_bytes(&anchor, root, &walk.files, &budget, &[]).0
     }
 
     /// The listed path's result: unreadable, and nothing from outside.

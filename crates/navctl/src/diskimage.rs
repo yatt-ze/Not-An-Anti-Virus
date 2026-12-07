@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use nav_core::process::{path_arg, run_capped, Captured};
-use nav_core::{plist, scan_target_with_budget, PlistValue, ScanBudget, TargetScan};
+use nav_core::{plist, scan_volumes, PlistValue, ScanBudget, TargetScan};
 
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 #[cfg(target_os = "macos")]
@@ -328,7 +328,8 @@ fn scan_clone(
         ..*budget
     };
     let started = std::time::Instant::now();
-    let mut scan = scan_target_with_budget(&mounts, true, &walk_budget)
+    let roots: Vec<PathBuf> = volumes.iter().map(|(_, v)| v.clone()).collect();
+    let mut scan = scan_volumes(&mounts, &roots, &walk_budget)
         .map_err(|e| format!("cannot read the mounted volume: {e}"))?;
     let walk_time = started.elapsed();
     relabel(&mut scan, label, &volumes, candidates > 1);
