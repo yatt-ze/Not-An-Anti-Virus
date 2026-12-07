@@ -1322,7 +1322,7 @@ member = "2d0dda75bfc90e7ffda72640eb32c7ff9f51c90c30f4a6d1e05df93e58848f36.macho
 kind = "macho"
 sha256 = "2d0dda75bfc90e7ffda72640eb32c7ff9f51c90c30f4a6d1e05df93e58848f36"
 bytes = 26178530
-expected = ""
+expected = "notify/complete"
 
 [[sample]]
 id = "atomicstealer-mb-02"
@@ -1334,7 +1334,7 @@ member = "e2b2f42878dbbb41e09cd46f2495d8e645abe352e69f48c122e046d0c5d3b82a.macho
 kind = "macho"
 sha256 = "e2b2f42878dbbb41e09cd46f2495d8e645abe352e69f48c122e046d0c5d3b82a"
 bytes = 101536
-expected = ""
+expected = "notify/complete"
 
 [[sample]]
 id = "atomicstealer-mb-03"
@@ -1346,7 +1346,7 @@ member = "db189ab138d838f20f1795768413d7e50657201c172617039425b75a4573c96a.macho
 kind = "macho"
 sha256 = "db189ab138d838f20f1795768413d7e50657201c172617039425b75a4573c96a"
 bytes = 1151248
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-04"
@@ -1358,7 +1358,7 @@ member = "43e4dfdd3c1295e54a2704158c50e1ce5913f8d700790441367cba8abe07195b.macho
 kind = "macho"
 sha256 = "43e4dfdd3c1295e54a2704158c50e1ce5913f8d700790441367cba8abe07195b"
 bytes = 431696
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-05"
@@ -1370,7 +1370,7 @@ member = "e9d0f75faaf0c2785f5706a21813ce5221636a2a3f0dc433108aa4281e287b8d.macho
 kind = "macho"
 sha256 = "e9d0f75faaf0c2785f5706a21813ce5221636a2a3f0dc433108aa4281e287b8d"
 bytes = 5792832
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-06"
@@ -1382,7 +1382,7 @@ member = "c48bd4f678a498b9173353d8fd400093541326e6b40a1a99c9a15fd28721ed69.macho
 kind = "macho"
 sha256 = "c48bd4f678a498b9173353d8fd400093541326e6b40a1a99c9a15fd28721ed69"
 bytes = 297968
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-07"
@@ -1394,7 +1394,7 @@ member = "275aeaa88d853ddb93c6e3c102beb1aa2ba41ca1b68af25b47781d9f4460bc5d.macho
 kind = "macho"
 sha256 = "275aeaa88d853ddb93c6e3c102beb1aa2ba41ca1b68af25b47781d9f4460bc5d"
 bytes = 723072
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-08"
@@ -1406,7 +1406,7 @@ member = "5861d36ffa3c3deea7ab3b6a1faf4ee0af5dde2ae9fe491bdbb6b34c4125b7bc.macho
 kind = "macho"
 sha256 = "5861d36ffa3c3deea7ab3b6a1faf4ee0af5dde2ae9fe491bdbb6b34c4125b7bc"
 bytes = 2101616
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-09"
@@ -1418,7 +1418,7 @@ member = "c4c7cc2f8e281b36d0bc29de6e08d354d83c4f734acaded25e7c8dfb1f580db5.macho
 kind = "macho"
 sha256 = "c4c7cc2f8e281b36d0bc29de6e08d354d83c4f734acaded25e7c8dfb1f580db5"
 bytes = 146832
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-10"
@@ -1430,7 +1430,7 @@ member = "75a80931c7922dc9be151361cd27f5caf2d1bcc345838b27e8b7df126d300358.sh"
 kind = "script"
 sha256 = "75a80931c7922dc9be151361cd27f5caf2d1bcc345838b27e8b7df126d300358"
 bytes = 157
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-11"
@@ -1442,7 +1442,7 @@ member = "81b40952955a000d73cf1393e83ecccc338a7f84277224ba9cb63210ac3a1e78.sh"
 kind = "script"
 sha256 = "81b40952955a000d73cf1393e83ecccc338a7f84277224ba9cb63210ac3a1e78"
 bytes = 27382
-expected = ""
+expected = "notify/complete"
 
 [[sample]]
 id = "atomicstealer-mb-12"
@@ -1454,7 +1454,7 @@ member = "dbc032fe60b321173186600c4ef7461a0df8f3eb44d6f414c876988d98e9563e.zsh"
 kind = "script"
 sha256 = "dbc032fe60b321173186600c4ef7461a0df8f3eb44d6f414c876988d98e9563e"
 bytes = 3196
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-13"
@@ -1466,7 +1466,7 @@ member = "a2bb73fce8620f520cf19b356df5a00fd1543ddba0ea4aa31c85072fb88e9047.sh"
 kind = "script"
 sha256 = "a2bb73fce8620f520cf19b356df5a00fd1543ddba0ea4aa31c85072fb88e9047"
 bytes = 117
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-14"
@@ -1478,7 +1478,7 @@ member = "581d825f60e370b18385a53be0766c55b916cb5a60a432de433025446010b2eb.dmg"
 kind = "dmg"
 sha256 = "581d825f60e370b18385a53be0766c55b916cb5a60a432de433025446010b2eb"
 bytes = 3050234
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-15"
@@ -1490,7 +1490,7 @@ member = "13894d9441c784862e899a88bdbe6dd206c86c0f3a4fa08c1610a44aa40fdc77.dmg"
 kind = "dmg"
 sha256 = "13894d9441c784862e899a88bdbe6dd206c86c0f3a4fa08c1610a44aa40fdc77"
 bytes = 266327
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "atomicstealer-mb-16"
@@ -1502,7 +1502,7 @@ member = "3a470541c1f806b9a3ad1e62baa9d270b32559d2f9a82de20e37b64541f28595.dmg"
 kind = "dmg"
 sha256 = "3a470541c1f806b9a3ad1e62baa9d270b32559d2f9a82de20e37b64541f28595"
 bytes = 1147881
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-01"
@@ -1515,7 +1515,7 @@ member = "cbe6067a9e1a2f4098c46baea2dc60b0073958fa6a1530f7bb8125255f38dd59.dmg"
 kind = "dmg"
 sha256 = "cbe6067a9e1a2f4098c46baea2dc60b0073958fa6a1530f7bb8125255f38dd59"
 bytes = 113986
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-02"
@@ -1528,7 +1528,7 @@ member = "8c5586bda2bbdf63db30a0e3113ccd78bb1c0943a225d575c9eef1d992aa8254.dmg"
 kind = "dmg"
 sha256 = "8c5586bda2bbdf63db30a0e3113ccd78bb1c0943a225d575c9eef1d992aa8254"
 bytes = 861854
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-03"
@@ -1541,7 +1541,7 @@ member = "4d751dd363298589cb436d78cd302f9d794ae1e3670722a464884be908671a9c.macho
 kind = "macho"
 sha256 = "4d751dd363298589cb436d78cd302f9d794ae1e3670722a464884be908671a9c"
 bytes = 136032
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-04"
@@ -1554,7 +1554,7 @@ member = "6e4b84389afb4683e19f921ce3f54703fb6bb146fbdbffac3e398894074c0fa0.macho
 kind = "macho"
 sha256 = "6e4b84389afb4683e19f921ce3f54703fb6bb146fbdbffac3e398894074c0fa0"
 bytes = 12265952
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-05"
@@ -1567,7 +1567,7 @@ member = "93caa4d9bf4bf9412a2200afd334a5a839d8e488f8a7eda5c479bc9590757e6c.sh"
 kind = "script"
 sha256 = "93caa4d9bf4bf9412a2200afd334a5a839d8e488f8a7eda5c479bc9590757e6c"
 bytes = 1450
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-06"
@@ -1580,7 +1580,7 @@ member = "e0e5925b48de691c187baa7dc6f98ff2c3c8d622272397eb88e3af96c48c6eaf.zsh"
 kind = "script"
 sha256 = "e0e5925b48de691c187baa7dc6f98ff2c3c8d622272397eb88e3af96c48c6eaf"
 bytes = 18651
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "macsync-mb-07"
@@ -1593,7 +1593,7 @@ member = "b4487ccb451a742e11ce32b21cc5a0e7fe71a93f16908e302b13dbbb785c4510.zip"
 kind = "zip"
 sha256 = "b4487ccb451a742e11ce32b21cc5a0e7fe71a93f16908e302b13dbbb785c4510"
 bytes = 2030031
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "odyssey-mb-01"
@@ -1606,7 +1606,7 @@ member = "e4ff0fb1d1d90d766ccf0ba98c7875787bd97370fe800583a125fac080e5359b.dmg"
 kind = "dmg"
 sha256 = "e4ff0fb1d1d90d766ccf0ba98c7875787bd97370fe800583a125fac080e5359b"
 bytes = 284217
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "odyssey-mb-02"
@@ -1619,7 +1619,7 @@ member = "4670b878a89813d21a235ff5ecf77b65a515efeeac0ce091aab52efc953f4ebe.dmg"
 kind = "dmg"
 sha256 = "4670b878a89813d21a235ff5ecf77b65a515efeeac0ce091aab52efc953f4ebe"
 bytes = 276703
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "odyssey-mb-03"
@@ -1632,7 +1632,7 @@ member = "0f66ab3281d4e92f3b85e839b1f3065e7f4117f15b2feba087504350865dae88.macho
 kind = "macho"
 sha256 = "0f66ab3281d4e92f3b85e839b1f3065e7f4117f15b2feba087504350865dae88"
 bytes = 160080
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "odyssey-mb-04"
@@ -1645,7 +1645,7 @@ member = "a0ca420d421c3efb6e079a013d766ce28c41865912231ee51ad2c9a208a85751.macho
 kind = "macho"
 sha256 = "a0ca420d421c3efb6e079a013d766ce28c41865912231ee51ad2c9a208a85751"
 bytes = 184096
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "odyssey-mb-05"
@@ -1658,7 +1658,7 @@ member = "6b581bfaac26648a4c6c2d9fb53778730eaaf99919b7f2796d178f6209065b8a.zip"
 kind = "zip"
 sha256 = "6b581bfaac26648a4c6c2d9fb53778730eaaf99919b7f2796d178f6209065b8a"
 bytes = 194220
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "odyssey-mb-06"
@@ -1671,7 +1671,7 @@ member = "5c30ecc8f64ea1e214aef1004596da3b26f7feabf7ebd6619b838a26a4ff6491.zip"
 kind = "zip"
 sha256 = "5c30ecc8f64ea1e214aef1004596da3b26f7feabf7ebd6619b838a26a4ff6491"
 bytes = 1888
-expected = ""
+expected = "notify/complete"
 
 [[sample]]
 id = "poseidon-mb-01"
@@ -1683,7 +1683,7 @@ member = "474ee78c6636ee478ea7f4521559679fbc468bb326357737bfc465e63ed153fa.dmg"
 kind = "dmg"
 sha256 = "474ee78c6636ee478ea7f4521559679fbc468bb326357737bfc465e63ed153fa"
 bytes = 171970
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "poseidon-mb-02"
@@ -1695,7 +1695,7 @@ member = "d1ef64c3be316b244b32106ded0a87b56b8e9d16db4923491f31d9d35b225a46.dmg"
 kind = "dmg"
 sha256 = "d1ef64c3be316b244b32106ded0a87b56b8e9d16db4923491f31d9d35b225a46"
 bytes = 1130280
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "poseidon-mb-03"
@@ -1707,7 +1707,7 @@ member = "82bda195fd4b7dffab8543433b5feff47d5ed1c04e3c53c89f9f58fd47123393.dmg"
 kind = "dmg"
 sha256 = "82bda195fd4b7dffab8543433b5feff47d5ed1c04e3c53c89f9f58fd47123393"
 bytes = 324761
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "poseidon-mb-04"
@@ -1719,7 +1719,7 @@ member = "7276c6c6bff30cc9ddd97f4cd3e33102017281ffa7e164819dddc0beb83bafcf.macho
 kind = "macho"
 sha256 = "7276c6c6bff30cc9ddd97f4cd3e33102017281ffa7e164819dddc0beb83bafcf"
 bytes = 290512
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "banshee-mb-01"
@@ -1731,7 +1731,7 @@ member = "f3309b78a408a62dd01ad23e2d8401c1117f335bb7e61e7442aeaf2c7b72a0ff.macho
 kind = "macho"
 sha256 = "f3309b78a408a62dd01ad23e2d8401c1117f335bb7e61e7442aeaf2c7b72a0ff"
 bytes = 235504
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "wizardupdate-mb-01"
@@ -1744,7 +1744,7 @@ member = "7067e6a69a8f5fdbabfb00d03320cfc2f3584a83304cbeeca7e8edc3d57bbbd4.macho
 kind = "macho"
 sha256 = "7067e6a69a8f5fdbabfb00d03320cfc2f3584a83304cbeeca7e8edc3d57bbbd4"
 bytes = 84016
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "wizardupdate-mb-02"
@@ -1757,7 +1757,7 @@ member = "a98ecd8f482617670aaa7a5fd892caac2cfd7c3d2abb8e5c93d74c344fc5879c.macho
 kind = "macho"
 sha256 = "a98ecd8f482617670aaa7a5fd892caac2cfd7c3d2abb8e5c93d74c344fc5879c"
 bytes = 49424
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "wizardupdate-mb-03"
@@ -1770,7 +1770,7 @@ member = "f2d2f7d133309fe0afacbfac26475ac269c7413a97bf695c1360e0b468faf8d6.zip"
 kind = "zip"
 sha256 = "f2d2f7d133309fe0afacbfac26475ac269c7413a97bf695c1360e0b468faf8d6"
 bytes = 4596954
-expected = ""
+expected = "no-action/partial"
 
 [[sample]]
 id = "bundlore-mb-01"
@@ -1782,7 +1782,7 @@ member = "e66424d5939eec81a71bfc5e1dd9e991ac2f206a72280ba6b0f8a07c0198f57f.macho
 kind = "macho"
 sha256 = "e66424d5939eec81a71bfc5e1dd9e991ac2f206a72280ba6b0f8a07c0198f57f"
 bytes = 1578176
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "shlayer-mb-01"
@@ -1794,7 +1794,7 @@ member = "70c6f9da05046525605e2066185929c2659e27a3851dc43d8aa69e2692e6154f.dmg"
 kind = "dmg"
 sha256 = "70c6f9da05046525605e2066185929c2659e27a3851dc43d8aa69e2692e6154f"
 bytes = 360707
-expected = ""
+expected = "notify/partial"
 
 [[sample]]
 id = "miolab-mb-01"
@@ -1807,7 +1807,7 @@ member = "fe161dc827d048643ecb43f3acda12b81413a44480ff28a78ae0e88e803e9032.dmg"
 kind = "dmg"
 sha256 = "fe161dc827d048643ecb43f3acda12b81413a44480ff28a78ae0e88e803e9032"
 bytes = 647080
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "miolab-mb-02"
@@ -1820,7 +1820,7 @@ member = "2cfa236c866849e395e4dfc51290b366b1c46f8c003b78df759a0bd5426fae5d.dmg"
 kind = "dmg"
 sha256 = "2cfa236c866849e395e4dfc51290b366b1c46f8c003b78df759a0bd5426fae5d"
 bytes = 533922
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "pureland-mb-01"
@@ -1832,7 +1832,7 @@ member = "82633f6fec78560d657f6eda76d11a57c5747030847b3bc14766cec7d33d42be.macho
 kind = "macho"
 sha256 = "82633f6fec78560d657f6eda76d11a57c5747030847b3bc14766cec7d33d42be"
 bytes = 459248
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "pureland-mb-02"
@@ -1844,7 +1844,7 @@ member = "865bd36460cb6534230b2f5e625318b9451f267b1ade46ea7ba247c93fd12da8.macho
 kind = "macho"
 sha256 = "865bd36460cb6534230b2f5e625318b9451f267b1ade46ea7ba247c93fd12da8"
 bytes = 11173712
-expected = ""
+expected = "notify/complete"
 
 [[sample]]
 id = "cloudsyncd-mb-01"
@@ -1856,7 +1856,7 @@ member = "b3cca282ed4a60bda2297d84eb3fc0ecb74cae57a913ebcbc409fa0ee10b2845.macho
 kind = "macho"
 sha256 = "b3cca282ed4a60bda2297d84eb3fc0ecb74cae57a913ebcbc409fa0ee10b2845"
 bytes = 22176656
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "unnamed-fakeapp-stealer-mb-01"
@@ -1868,7 +1868,7 @@ member = "acee1beb7514962948a85ee7fd203977c79e737fe50774ad2a6b115b4c0b1573.dmg"
 kind = "dmg"
 sha256 = "acee1beb7514962948a85ee7fd203977c79e737fe50774ad2a6b115b4c0b1573"
 bytes = 1472876
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "unnamed-xor-stealer-mb-01"
@@ -1880,7 +1880,7 @@ member = "87445f8cbb1734e7759489531d85ebefb57c5fcf145ba9d279be780d130acec7.dmg"
 kind = "dmg"
 sha256 = "87445f8cbb1734e7759489531d85ebefb57c5fcf145ba9d279be780d130acec7"
 bytes = 458929
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "proram-mb-01"
@@ -1892,7 +1892,7 @@ member = "7a8aac687ea67207c19e1c74edb73e8a1a341a0fae0b75f2b434054922763f99.macho
 kind = "macho"
 sha256 = "7a8aac687ea67207c19e1c74edb73e8a1a341a0fae0b75f2b434054922763f99"
 bytes = 198608
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "cryptostealer-mb-01"
@@ -1904,7 +1904,7 @@ member = "47c24780a8caa78db294f3fc5d627ebf6371e67dddb4a687cef90e3610169423.macho
 kind = "macho"
 sha256 = "47c24780a8caa78db294f3fc5d627ebf6371e67dddb4a687cef90e3610169423"
 bytes = 42483360
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "ddosia-mb-01"
@@ -1916,7 +1916,7 @@ member = "fe6efc7a63547fc58e1570fee3db65a89e520d732d8a5f54825840936f0ea9f7.macho
 kind = "macho"
 sha256 = "fe6efc7a63547fc58e1570fee3db65a89e520d732d8a5f54825840936f0ea9f7"
 bytes = 9114562
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "vshell-mb-01"
@@ -1928,7 +1928,7 @@ member = "e980b931751fee2ce0707fc885d9a1d7666d7a4f6a12750b56d2c6a65b3bd269.macho
 kind = "macho"
 sha256 = "e980b931751fee2ce0707fc885d9a1d7666d7a4f6a12750b56d2c6a65b3bd269"
 bytes = 7495858
-expected = ""
+expected = "no-action/complete"
 
 [[sample]]
 id = "snowlight-mb-01"
@@ -1940,4 +1940,4 @@ member = "30141fbec808b3c3b61a017a49399c574f2aed65802a9ac4df7a57af483884c4.macho
 kind = "macho"
 sha256 = "30141fbec808b3c3b61a017a49399c574f2aed65802a9ac4df7a57af483884c4"
 bytes = 34627
-expected = ""
+expected = "no-action/complete"
