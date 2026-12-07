@@ -4,7 +4,6 @@
 
 use super::codesign::{apple_own_check, AnchorCheck};
 use super::strings::{can_stream, scan_hits};
-use super::zip_member::scored_through_members;
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
@@ -287,9 +286,6 @@ impl Rule for CredentialPhishRule {
     /// Fires on a phish trait plus at least two target groups in one file,
     /// unless Apple itself signed it. Not capped for Mach-O (§5.2).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        if scored_through_members(ctx) {
-            return Ok(None);
-        }
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());

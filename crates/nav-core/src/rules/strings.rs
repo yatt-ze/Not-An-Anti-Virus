@@ -967,9 +967,6 @@ impl Rule for SuspiciousStringsRule {
     }
 
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        if super::zip_member::scored_through_members(ctx) {
-            return Ok(None);
-        }
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());
@@ -1008,7 +1005,8 @@ impl Rule for SuspiciousStringsRule {
 /// The memoized scan of `ctx` for markers, patterns and credential-phish
 /// needles, with whether all of the file was covered; `None` when the content
 /// or length is unavailable. Shared by `suspicious-strings` and
-/// `credential-phish` so the file is read once.
+/// `credential-phish` so the file is read once. A zip scored through its
+/// members is scanned with their data masked (§6.2).
 pub(super) fn scan_hits(ctx: &ScanContext) -> Option<&(Hits, bool)> {
     ctx.strings_cache.get_or_init(|| run_scan(ctx)).as_ref()
 }
@@ -1033,7 +1031,8 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
         };
         Some((hits, ok))
     } else {
-        let content = ctx.content.as_ref()?;
+        let masked = super::zip_member::masked_content(ctx);
+        let content = masked.as_deref().or(ctx.content.as_deref())?;
         // `ctx.truncated` means `content` stops short of the real end of
         // input — a bounded marker ending exactly at that cut is
         // inconclusive, not a real end-of-input match (§10/§11.8).

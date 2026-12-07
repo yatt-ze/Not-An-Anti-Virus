@@ -605,6 +605,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_in_zip_comment.zip": {
+    "score": 15,
+    "recommendation": "notify",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_in_zip_dangling_locator.zip": {
     "score": 20,
     "recommendation": "notify",
@@ -618,6 +626,22 @@
     "recommendation": "notify",
     "rule_ids": [
       "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_junk_between_members.zip": {
+    "score": 15,
+    "recommendation": "notify",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_in_zip_member_name.zip": {
+    "score": 15,
+    "recommendation": "notify",
+    "rule_ids": [
+      "suspicious-strings"
     ],
     "completeness": "complete"
   },
