@@ -466,6 +466,13 @@ fn usable(t: &str) -> bool {
 fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
     let wget = cmd == "wget";
     let out_flag = if wget { 'O' } else { 'o' };
+    // Flags that take no value, so a letter after them is another flag
+    // (`-sSLo`), not part of a value (`-uroot:pw`).
+    let bare = if wget {
+        "qvncNrkpSxbF46"
+    } else {
+        "sSLfkvgiIjlnNqRZO0123456#"
+    };
     let mut out = Vec::new();
     let mut url_named = wget;
     let mut explicit = false;
@@ -486,7 +493,7 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
             let letters = &a[1..];
             let at = letters
                 .find(out_flag)
-                .filter(|&i| letters[..i].chars().all(|c| c.is_ascii_alphabetic()));
+                .filter(|&i| letters[..i].chars().all(|c| bare.contains(c)));
             if let Some(i) = at {
                 // The output flag takes the rest of the cluster, else the next word.
                 explicit = true;
@@ -494,10 +501,7 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
                     "" => out.extend(next.map(String::from)),
                     v => out.push(v.to_string()),
                 }
-            } else if !wget
-                && letters.chars().all(|c| c.is_ascii_alphabetic())
-                && letters.contains('O')
-            {
+            } else if !wget && letters.chars().all(|c| bare.contains(c)) && letters.contains('O') {
                 url_named = true;
             }
         }
@@ -744,6 +748,10 @@ mod tests {
             t(&["--remote-name", "https://example.invalid/tool"]),
             ["tool"]
         );
+        // An `o` inside another flag's value is not the output flag.
+        let u = "https://example.invalid/tool";
+        assert_eq!(t(&["-uroot:pw", "-O", u]), ["tool"]);
+        assert_eq!(t(&["-Afoo", "-o", "/tmp/x", u]), ["/tmp/x"]);
     }
 
     /// A `sh -c` wrapper is followed, bounded in depth.
