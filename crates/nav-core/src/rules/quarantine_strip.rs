@@ -26,7 +26,7 @@ const MAX_TRACKED: usize = 256;
 const MAX_PREFIXES: usize = 8;
 
 /// Directory prefixes a legitimate installer's own binary is never run from.
-const TEMP_PREFIXES: [&str; 4] = ["/tmp/", "/private/tmp/", "/var/tmp/", "/Users/Shared/"];
+const TEMP_PREFIXES: [&str; 3] = ["/tmp/", "/private/tmp/", "/var/tmp/"];
 
 /// The strongest match so far; weight 0 means none.
 #[derive(Clone, Default)]
@@ -86,9 +86,10 @@ fn analyse(text: &str) -> Option<(i32, String)> {
     best
 }
 
-/// Two normalised paths name one file: equal, or equal basenames.
+/// Two normalised paths name one file: equal, or equal basenames when at
+/// least one is relative (two absolute paths must be equal).
 fn same(a: &str, b: &str) -> bool {
-    a == b || basename(a) == basename(b)
+    a == b || ((is_relative(a) || is_relative(b)) && basename(a) == basename(b))
 }
 
 fn basename(p: &str) -> &str {
@@ -98,18 +99,45 @@ fn basename(p: &str) -> &str {
 /// `t` without quotes, `./` and a trailing `/`, `${X}` as `$X`.
 fn norm(t: &str) -> String {
     let t = t.trim_matches(|c| c == '"' || c == '\'');
-    let mut s = t.replace("${", "$").replace('}', "");
+    let mut s = default_tmpdir(t).replace("${", "$").replace('}', "");
     while let Some(rest) = s.strip_prefix("./") {
         s = rest.to_string();
     }
     s.trim_end_matches('/').to_string()
 }
 
-/// A normalised path in, or equal to, a temp dir.
+/// `t` with each `${TMPDIR:-default}` / `${TMPDIR-default}` read as `${TMPDIR}`.
+fn default_tmpdir(t: &str) -> String {
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(i) = rest.find("${TMPDIR") {
+        let after = &rest[i + 8..];
+        let Some(tail) = after
+            .strip_prefix(":-")
+            .or_else(|| after.strip_prefix('-'))
+            .and_then(|d| d.find('}').map(|j| &d[j..]))
+        else {
+            out.push_str(&rest[..i + 8]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..i + 8]);
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn has_dotdot(p: &str) -> bool {
+    p.split('/').any(|seg| seg == "..")
+}
+
+/// A normalised path in, or equal to, a temp dir; never one with a `..`.
 fn in_temp(p: &str) -> bool {
-    TEMP_PREFIXES
-        .iter()
-        .any(|d| p.starts_with(d) || p == d.trim_end_matches('/'))
+    !has_dotdot(p)
+        && TEMP_PREFIXES
+            .iter()
+            .any(|d| p.starts_with(d) || p == d.trim_end_matches('/'))
         || p.strip_prefix("$TMPDIR")
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -123,6 +151,7 @@ fn is_relative(p: &str) -> bool {
 fn logical_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut joined = String::new();
+    let text = text.replace("\r\n", "\n");
     for raw in text.split(['\n', '\r', '\0']) {
         if joined.is_empty() && raw.trim_start().starts_with('#') {
             continue;
@@ -354,15 +383,17 @@ fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
             }
         }
         "cd" => {
-            if let Some(dir) = args.iter().find(|a| !a.starts_with('-')) {
-                let dir = norm(dir);
-                if in_temp(&dir) {
-                    chain.cwd_temp = true;
-                } else if !is_relative(&dir) {
-                    chain.cwd_temp = false;
-                }
+            let dir = args
+                .iter()
+                .find(|a| a.as_str() == "-" || !a.starts_with('-'))
+                .map_or_else(String::new, |d| norm(d));
+            if in_temp(&dir) {
+                chain.cwd_temp = true;
+            } else if dir.is_empty() || dir == "-" || !is_relative(&dir) || has_dotdot(&dir) {
+                chain.cwd_temp = false;
             }
         }
+        "popd" => chain.cwd_temp = false,
         "curl" | "wget" => {
             for target in download_targets(&word, args) {
                 let target = norm(&target);
@@ -446,25 +477,28 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
         {
             explicit = true;
             out.push(v.to_string());
+        } else if a == "--remote-name" {
+            url_named = !wget;
         } else if a == "--output" || a == "--output-document" {
             explicit = true;
             out.extend(next.map(String::from));
         } else if a.len() > 1 && a.starts_with('-') && !a.starts_with("--") {
             let letters = &a[1..];
-            if letters.chars().all(|c| c.is_ascii_alphabetic()) {
-                if letters.ends_with(out_flag) {
-                    explicit = true;
-                    out.extend(next.map(String::from));
-                } else if let Some(v) = letters.strip_prefix(out_flag) {
-                    explicit = true;
-                    out.push(v.to_string());
-                } else if !wget && letters.contains('O') {
-                    url_named = true;
-                }
-            } else if let Some(v) = letters.strip_prefix(out_flag) {
-                // `-oFILE` / `-OFILE`.
+            let at = letters
+                .find(out_flag)
+                .filter(|&i| letters[..i].chars().all(|c| c.is_ascii_alphabetic()));
+            if let Some(i) = at {
+                // The output flag takes the rest of the cluster, else the next word.
                 explicit = true;
-                out.push(v.to_string());
+                match &letters[i + 1..] {
+                    "" => out.extend(next.map(String::from)),
+                    v => out.push(v.to_string()),
+                }
+            } else if !wget
+                && letters.chars().all(|c| c.is_ascii_alphabetic())
+                && letters.contains('O')
+            {
+                url_named = true;
             }
         }
     }
@@ -646,11 +680,16 @@ mod tests {
             "$TMPDIR/x",
             "${TMPDIR}/x",
             "\"$TMPDIR/x\"",
-            "/Users/Shared/x",
+            "${TMPDIR:-/tmp}/x",
+            "${TMPDIR-/tmp}/x",
         ] {
             let s = format!("curl -o {dir} U && xattr -c {dir} && chmod +x {dir} && {dir}");
             assert_eq!(weight(&s), 15, "{dir}");
         }
+        let shared = "curl -o /Users/Shared/x U; xattr -c /Users/Shared/x; chmod +x /Users/Shared/x; /Users/Shared/x";
+        assert_eq!(weight(shared), 0);
+        let dots = "curl -o /tmp/../x U; xattr -c /tmp/../x; chmod +x /tmp/../x; /tmp/../x";
+        assert_eq!(weight(dots), 0);
         let near = "curl -o /tmpx/x U; xattr -c /tmpx/x; chmod +x /tmpx/x; /tmpx/x";
         assert_eq!(weight(near), 0);
         let var = "curl -o $TMPDIRX/x U; xattr -c $TMPDIRX/x; chmod +x $TMPDIRX/x; $TMPDIRX/x";
@@ -666,6 +705,45 @@ mod tests {
         assert_eq!(weight(moved), 0);
         let nested = "cd /tmp\ncd sub\ncurl -o x U\nxattr -c x\nchmod 755 x\n./x a";
         assert_eq!(weight(nested), 10);
+    }
+
+    /// Anything that can leave the temp dir clears the cd state.
+    #[test]
+    fn cd_leaves_temp() {
+        for out in [
+            "cd", "cd ~", "cd ~/x", "cd -", "cd ..", "popd", "cd $HOME", "cd /opt",
+        ] {
+            let s = format!("cd /tmp\n{out}\ncurl -o x U\nxattr -c x\nchmod +x x\n./x");
+            assert_eq!(weight(&s), 0, "{out}");
+        }
+        let s = "cd /tmp\ncd \"$TMPDIR\"\ncd sub\ncurl -o x U\nxattr -c x\nchmod +x x\n./x";
+        assert_eq!(weight(s), 15);
+    }
+
+    /// CRLF line endings keep `\` continuations.
+    #[test]
+    fn crlf_continuation() {
+        let s = "curl \\\r\n  -o /tmp/x U\r\nxattr -c /tmp/x\r\nchmod +x /tmp/x\r\n/tmp/x\r\n";
+        assert_eq!(weight(s), 15);
+    }
+
+    /// Two different absolute paths with one basename are not one file.
+    #[test]
+    fn absolute_basename_differs() {
+        let s = "curl -o /tmp/tool U; xattr -c /Applications/Foo.app/tool; chmod +x /usr/local/bin/tool; /usr/local/bin/tool";
+        assert_eq!(weight(s), 0);
+    }
+
+    /// `-o` takes the rest of a cluster; `--remote-name` is `-O`.
+    #[test]
+    fn cluster_value() {
+        let t = |args: &[&str]| download_targets("curl", &v(args));
+        assert_eq!(t(&["-sSLofoo", "U"]), ["foo"]);
+        assert_eq!(t(&["-sSLo", "foo", "U"]), ["foo"]);
+        assert_eq!(
+            t(&["--remote-name", "https://example.invalid/tool"]),
+            ["tool"]
+        );
     }
 
     /// A `sh -c` wrapper is followed, bounded in depth.
