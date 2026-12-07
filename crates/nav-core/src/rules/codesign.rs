@@ -1092,6 +1092,12 @@ fn run_codesign_dv(ctx: &ScanContext) -> Result<DvStatus, RuleOutcome> {
     classify_dv(success, &stderr)
 }
 
+/// Whether `codesign -dv` (memoized, shared with the signing rules) reads a
+/// real signing identity. False for ad-hoc, unsigned, or an unreadable status.
+pub(super) fn has_signing_identity(ctx: &ScanContext) -> bool {
+    matches!(run_codesign_dv(ctx), Ok(DvStatus::Signed))
+}
+
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for
 /// "not set", a malformed ID, or more than one such line (a forged echo, #31).
 fn team_identifier(stderr: &str) -> Option<String> {

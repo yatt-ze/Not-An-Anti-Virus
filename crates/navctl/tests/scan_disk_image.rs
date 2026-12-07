@@ -1001,3 +1001,85 @@ fn walk_image_cap() {
     assert_eq!(left.len(), 2, "{summary}");
     sb.assert_clean();
 }
+
+const ROOT_RULE: &str = "disk-image-root-executable";
+
+/// A system binary copied to `dest`, Apple signature intact.
+fn copy_signed(dest: &Path) {
+    std::fs::copy("/usr/bin/true", dest).unwrap();
+}
+
+/// A system binary copied to `dest` and re-signed ad-hoc by hand.
+fn copy_adhoc(dest: &Path) {
+    std::fs::copy("/usr/bin/true", dest).unwrap();
+    let mut perms = std::fs::metadata(dest).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(dest, perms).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(dest)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{}", stderr(&signed));
+}
+
+/// Weight of the root rule's signal on the member of `image` whose path
+/// ends with `member`, or `None` if that member has no such signal.
+fn root_weight(sb: &Sandbox, image: &Path, member: &str) -> Option<i64> {
+    let out = sb.navctl(&["scan", "--json"], image);
+    let found = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["path"].as_str().is_some_and(|p| p.ends_with(member)))
+        .find_map(|v| {
+            v["signals"]
+                .as_array()?
+                .iter()
+                .find(|s| s["id"] == ROOT_RULE)
+                .map(|s| s["weight"].as_i64().unwrap())
+        });
+    sb.assert_clean();
+    found
+}
+
+/// An ad-hoc signed Mach-O at the root scores 15 and reaches Notify.
+#[test]
+fn root_adhoc_binary() {
+    let sb = Sandbox::new("root-adhoc");
+    copy_adhoc(&sb.src().join("Installer"));
+    let image = sb.image("adhoc.dmg", "UDZO");
+    assert_eq!(root_weight(&sb, &image, "!Installer"), Some(15));
+    let out = sb.navctl(&["scan"], &image);
+    assert!(stdout(&out).contains("Installer"), "{}", stdout(&out));
+    assert_ne!(out.status.code(), Some(0), "{}", stdout(&out));
+    sb.assert_clean();
+}
+
+/// A root Mach-O with a real (Apple) signature scores the base 10.
+#[test]
+fn root_signed_binary() {
+    let sb = Sandbox::new("root-signed");
+    copy_signed(&sb.src().join("tool"));
+    let image = sb.image("signed.dmg", "UDZO");
+    assert_eq!(root_weight(&sb, &image, "!tool"), Some(10));
+}
+
+/// A binary inside an `.app` or `bin/`, and symlinks at the root, do not fire.
+#[test]
+fn root_app_and_subdir() {
+    let sb = Sandbox::new("root-app");
+    let macos = sb.src().join("Foo.app/Contents/MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    copy_adhoc(&macos.join("Foo"));
+    std::fs::create_dir(sb.src().join("bin")).unwrap();
+    copy_adhoc(&sb.src().join("bin/tool"));
+    std::os::unix::fs::symlink("/usr/bin/true", sb.src().join("link")).unwrap();
+    std::os::unix::fs::symlink("/Applications", sb.src().join("Applications")).unwrap();
+    let image = sb.image("app.dmg", "UDZO");
+    assert_eq!(
+        root_weight(&sb, &image, "!Foo.app/Contents/MacOS/Foo"),
+        None
+    );
+    assert_eq!(root_weight(&sb, &image, "!bin/tool"), None);
+    assert_eq!(root_weight(&sb, &image, "!link"), None);
+}

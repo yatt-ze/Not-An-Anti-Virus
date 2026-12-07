@@ -71,7 +71,7 @@ pub use scan::{
     HIGH_SCORE_THRESHOLD, MEDIUM_SCORE_THRESHOLD,
 };
 pub use target::{
-    scan_target, scan_target_with_budget, BudgetLimit, BudgetLimits, BudgetOutcome, NotWalked,
-    ScanBudget, TargetKind, TargetScan,
+    scan_target, scan_target_with_budget, scan_volumes, BudgetLimit, BudgetLimits, BudgetOutcome,
+    NotWalked, ScanBudget, TargetKind, TargetScan,
 };
 pub use xar::{XarArchive, XarFile, XarHalt, XarLimits};

@@ -127,6 +127,9 @@ pub struct ScanContext {
     /// (§11.7). `None` for embedded content or when the stat failed at load.
     pub identity: Option<ObjectIdentity>,
     pub source: ContentSource,
+    /// True when the file sits directly in the top level of a mounted disk
+    /// image volume, set by [`crate::scan_volumes`] (§6.2).
+    pub(crate) image_root: bool,
     /// A member's name inside its container, set by
     /// [`ScanContext::from_member`]; `None` otherwise.
     pub(crate) member_name: Option<PathBuf>,
@@ -301,6 +304,7 @@ impl ScanContext {
             file_len: None,
             identity: None,
             source,
+            image_root: false,
             member_name: None,
             file: None,
             origin: None,
