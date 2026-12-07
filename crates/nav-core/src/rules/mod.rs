@@ -10,6 +10,7 @@ mod codesign;
 mod container;
 mod credential_phish;
 mod entropy;
+mod image_root;
 mod macho_structure;
 mod package;
 mod persistence;
@@ -29,6 +30,7 @@ pub use container::{
 };
 pub use credential_phish::CredentialPhishRule;
 pub use entropy::HighEntropyRule;
+pub use image_root::DiskImageRootRule;
 pub use macho_structure::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;
@@ -167,6 +169,7 @@ pub fn default_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(UninspectedContainerRule),
         Box::new(ZipMemberRule),
         Box::new(ZipMemberUnsignedRule),
+        Box::new(DiskImageRootRule),
     ]
 }
 

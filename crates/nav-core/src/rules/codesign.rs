@@ -1092,6 +1092,14 @@ fn run_codesign_dv(ctx: &ScanContext) -> Result<DvStatus, RuleOutcome> {
     classify_dv(success, &stderr)
 }
 
+/// Whether `codesign -dv` (memoized, shared with the signing rules) reads
+/// the file as unsigned or ad-hoc signed, linker-signed included. `None` if
+/// the status could not be determined.
+pub(super) fn unsigned_or_adhoc(ctx: &ScanContext) -> Option<bool> {
+    let status = run_codesign_dv(ctx).ok()?;
+    Some(status != DvStatus::Signed)
+}
+
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for
 /// "not set", a malformed ID, or more than one such line (a forged echo, #31).
 fn team_identifier(stderr: &str) -> Option<String> {

@@ -1401,4 +1401,48 @@ mod tests {
             assert_ne!(r.recommendation, Recommendation::NoAction, "{r:?}");
         }
     }
+
+    /// Only a regular Mach-O directly in a volume root fires, in any volume
+    /// of a numbered image; the same file deeper, or as a link, does not.
+    #[test]
+    fn volume_root_files() {
+        const MACHO: &[u8] = b"\xcf\xfa\xed\xfe\x07\x00\x00\x01\x03\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+        let dir = TempDir::new("volume-root");
+        let volumes: Vec<PathBuf> = ["a", "b"].iter().map(|v| dir.path().join(v)).collect();
+        for v in &volumes {
+            fs::create_dir_all(v.join("bin")).unwrap();
+            fs::write(v.join("bin/tool"), MACHO).unwrap();
+        }
+        fs::write(volumes[0].join("loose"), MACHO).unwrap();
+        fs::write(volumes[1].join("second"), MACHO).unwrap();
+        fs::write(volumes[1].join("notes.txt"), b"text").unwrap();
+        std::os::unix::fs::symlink(volumes[0].join("loose"), volumes[1].join("alias")).unwrap();
+
+        let fired = |scan: &TargetScan| -> Vec<String> {
+            let mut names: Vec<String> = scan
+                .results
+                .iter()
+                .filter(|r| {
+                    r.signals
+                        .iter()
+                        .any(|s| s.id == "disk-image-root-executable")
+                })
+                .map(|r| {
+                    r.path
+                        .strip_prefix(dir.path())
+                        .unwrap()
+                        .display()
+                        .to_string()
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        let scan = scan_volumes(dir.path(), &volumes, &ScanBudget::default()).unwrap();
+        assert_eq!(fired(&scan), ["a/loose", "b/second"]);
+
+        // Without volume roots, the same tree gives no signal.
+        let plain = scan_target(dir.path(), true).unwrap();
+        assert!(fired(&plain).is_empty());
+    }
 }

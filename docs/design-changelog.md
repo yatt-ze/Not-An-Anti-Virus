@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.98 (2026-12-07):** §5.2: new rule `disk-image-root-executable` (`ProvenanceConcern`, #462). A Mach-O file directly in a mounted disk image volume's top level, where a legitimate image holds an `.app`, scores 10, or 15 (Notify alone) when it is also ad-hoc signed or unsigned; one signal, the weights the maintainer chose. Stealer campaigns (AMOS, Poseidon/Odyssey, FakeApp) ship DMGs this way; 0 of 176 benign images had one. `navctl` passes the volumes' mount points to the new `nav_core::scan_volumes`, which marks the files at those roots, so the rule and its score stay in `nav-core` and go through `classify()`. Outside an image scan the rule reports no match rather than a gap.
+
+---
+
 **Changelog from v1.97 (2026-12-07):** §11.1b: the §11.1 corpus no longer starts at 0 Notify. Its 7 Notify are the binaries of one ad-hoc-signed Electron game that requests `disable-library-validation` and `allow-dyld-environment-variables` (#454). That is the code-injection shape `macho-loader-anomaly` targets, and nothing on disk tells the game apart from a trojanised copy, so the maintainer accepted Notify for it rather than add an Electron-layout exemption an attacker could copy. A survey found the shape in 1 of 7 Electron apps (the 6 in the benign survey set are all Developer ID signed); Steam titles were not sampled. The README drops its zero-false-positive claim and lists the known benign Notify shapes.
 
 ---
