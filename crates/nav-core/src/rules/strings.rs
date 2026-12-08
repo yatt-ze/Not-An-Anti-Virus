@@ -458,7 +458,11 @@ fn pipe_to_shell(line: &[u8], pipe: usize, cut_end: bool) -> Option<(usize, bool
         i = skip_blanks(line, end);
         match basename(token) {
             name @ (b"sh" | b"bash" | b"zsh" | b"osascript") if !token.ends_with(b"/") => {
-                return (!(end == line.len() && cut_end)).then_some((end, name == b"osascript"));
+                let osascript = name == b"osascript";
+                if osascript && !osascript_reads_stdin(line, i) {
+                    return None;
+                }
+                return (!(end == line.len() && cut_end)).then_some((end, osascript));
             }
             b"exec" | b"command" => {}
             b"sudo" => i = skip_options(line, i, SUDO_ARG_FLAGS, false),
@@ -467,6 +471,25 @@ fn pipe_to_shell(line: &[u8], pipe: usize, cut_end: bool) -> Option<(usize, bool
         }
     }
     None
+}
+
+/// Whether `osascript`'s arguments from `i` leave it reading its script from
+/// stdin: no `-e` and no script file (`-` is stdin).
+fn osascript_reads_stdin(line: &[u8], mut i: usize) -> bool {
+    for _ in 0..MAX_PIPE_TOKENS {
+        let Some((token, end)) = shell_token(line, i) else {
+            return true;
+        };
+        i = skip_blanks(line, end);
+        match token {
+            b"-e" => return false,
+            b"-l" | b"-s" => i = shell_token(line, i).map_or(i, |(_, e)| skip_blanks(line, e)),
+            b"-" => {}
+            t if t.starts_with(b"-") => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Skips option words (and their arguments, and `NAME=value` words when
@@ -1450,9 +1473,22 @@ mod tests {
             assert!(fires(t, OSASCRIPT_DOWNLOAD), "{t}");
             assert!(!fires(t, DOWNLOAD_TO_SHELL), "{t}");
         }
+        assert!(fires(
+            "curl x | osascript -l JavaScript -",
+            OSASCRIPT_DOWNLOAD
+        ));
+        assert!(fires("curl x | osascript; echo done", OSASCRIPT_DOWNLOAD));
         assert!(fires("echo x | base64 -d | osascript", DECODE_TO_SHELL));
-        assert!(!fires("curl x | osascriptx", OSASCRIPT_DOWNLOAD));
-        assert!(!fires("curl x || osascript", OSASCRIPT_DOWNLOAD));
+        // osascript ignores stdin when given -e or a script file.
+        for t in [
+            "curl x | osascript -e 'display notification \"done\"'",
+            "curl x | osascript ~/notify.scpt",
+            "curl x | osascript -s o report.scpt",
+            "curl x | osascriptx",
+            "curl x || osascript",
+        ] {
+            assert!(none_fire(t), "{t}");
+        }
     }
 
     #[test]

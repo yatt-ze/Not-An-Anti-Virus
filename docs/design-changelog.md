@@ -5,7 +5,7 @@ for the current document map. Newest first.
 
 ---
 
-**Changelog from v1.100 (2026-12-08):** §5.2: the `suspicious-strings` intent "osascript runs a download" (15) now also matches a download piped straight into `osascript` (`curl … | osascript`), which runs it as AppleScript. The Mac.c loader in the malware benchmark does this and scored only the 10 for its upload. Added without a cross-family survey because it is the same shape as the existing download-piped-to-a-shell pattern (maintainer). A decoded payload piped into `osascript` counts as decode-to-shell.
+**Changelog from v1.100 (2026-12-08):** §5.2: the `suspicious-strings` intent "osascript runs a download" (15) now also matches a download piped straight into `osascript` (`curl … | osascript`), which runs it as AppleScript. Only when `osascript` reads stdin: with `-e` or a script file it ignores the pipe, so that doesn't match. The Mac.c loader in the malware benchmark does this and scored only the 10 for its upload. Added without a cross-family survey because it is the same shape as the existing download-piped-to-a-shell pattern (maintainer). A decoded payload piped into `osascript` counts as decode-to-shell.
 
 ---
 
