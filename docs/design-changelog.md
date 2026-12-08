@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.100 (2026-12-08):** §5.2: `revoked-code-signature` now also covers flat installer packages (xar). A package whose `pkgutil --check-signature` report has the exact line `Status: revoked signature` scores the same weight 15 `TrustReduction` signal (description "installer signing certificate has been revoked"); the rule id is unchanged. Before, anything not Mach-O returned nothing, so a `.pkg` signed with a revoked Developer ID Installer certificate scored 0 (JSCoreRunner FileRipple.pkg, #473 follow-up). Unsigned and validly signed packages, and a package name echoing the status text, do not match; a path with a line break, a timeout or a cut report is "could not check".
+
+---
+
 **Changelog from v1.99 (2026-12-08):** §5.2: new rule `quarantine-strip-exec` (`StaticSuspicion`, #461). One script that downloads a file, strips its quarantine, makes it executable and runs it, all on the same target path in a temp dir, scores 15 when it runs with no arguments and 10 with arguments (the maintainer's tiers); a target outside a temp dir scores nothing. AMOS and Mac.c drop their payload this way. In a survey of 2,110 benign public scripts the no-argument shape had 0 hits and the with-arguments shape 2, while ~80 benign self-installers match the same-path chain outside a temp dir, which is why the temp dir is the condition. It reads the `suspicious-strings` pass's windows (one read per file), sees through `sh -c`, `osascript -e` and `do shell script` wrappers to a bounded depth, and only reports script text.
 
 ---
