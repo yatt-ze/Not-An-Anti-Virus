@@ -24,6 +24,21 @@ const MAX_DEPTH: usize = 3;
 const MAX_TRACKED: usize = 256;
 /// Wrapper commands (`sudo`, `env`, …) peeled off one command.
 const MAX_PREFIXES: usize = 8;
+/// Shell variables remembered; further new names are ignored.
+const MAX_VARS: usize = 64;
+/// Values kept per variable, since an assignment may sit in a branch never run.
+const MAX_CANDIDATES: usize = 4;
+/// Texts one token fans out to through variable candidates.
+const MAX_VARIANTS: usize = 8;
+/// Command bytes re-run for extra variants per scan; past it commands run once
+/// on their raw tokens.
+const MAX_FAN_BYTES: usize = 8 * 1024 * 1024;
+/// Bytes of a variable name; longer names are never tracked.
+const MAX_VAR_NAME: usize = 64;
+/// Bytes of a variable's value kept.
+const MAX_VAR_VALUE: usize = 1024;
+/// Bytes one token may grow to while variables are substituted.
+const MAX_EXPANDED: usize = 4096;
 
 /// Directory prefixes a legitimate installer's own binary is never run from.
 const TEMP_PREFIXES: [&str; 3] = ["/tmp/", "/private/tmp/", "/var/tmp/"];
@@ -45,6 +60,129 @@ struct Chain {
     runs: Vec<(String, bool)>,
     cwd_temp: bool,
     commands: usize,
+    /// Shell assignments: per name its first value and latest distinct ones
+    /// (`MAX_CANDIDATES` in all), since a branch may never have run. Values
+    /// are already expanded.
+    vars: Vec<(String, Vec<String>)>,
+    /// Bytes of command text re-run for extra variants so far.
+    fan_bytes: usize,
+    /// `mktemp` stand-ins handed out so far; each call is its own file.
+    mktemps: usize,
+    /// The current command's `cd` reached a temp dir in some variant.
+    cd_temp: bool,
+}
+
+/// Values `$name` may take: the assigned candidates, and for `TMPDIR` also
+/// its built-in meaning, so an assignment never hides the temp dir.
+fn candidates<'a>(vars: &'a [(String, Vec<String>)], name: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = vars
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, c)| c.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    if name == "TMPDIR" {
+        out.push("$TMPDIR");
+    }
+    out
+}
+
+/// Up to `MAX_VARIANTS` texts for `t`, each `$NAME` / `${NAME}` naming a known
+/// variable replaced by one of its candidates, once (values are not
+/// re-expanded). A variant past `MAX_EXPANDED` stops expanding; the rest is
+/// copied as is. Always holds at least one text. Variants are only copied when
+/// the fan-out grows (at most `log2(MAX_VARIANTS)` times); every other
+/// reference appends in place.
+fn expand_variants(t: &str, vars: &[(String, Vec<String>)]) -> Vec<String> {
+    if !t.contains('$') {
+        return vec![t.to_string()];
+    }
+    let b = t.as_bytes();
+    let mut out = vec![String::with_capacity(t.len())];
+    let mut i = 0;
+    while i < b.len() {
+        let dollar = b[i..]
+            .iter()
+            .position(|&c| c == b'$')
+            .map_or(b.len(), |p| i + p);
+        for v in &mut out {
+            v.push_str(&t[i..dollar]);
+        }
+        i = dollar;
+        if i >= b.len() {
+            break;
+        }
+        if out.iter().all(|v| v.len() < MAX_EXPANDED) {
+            let braced = b.get(i + 1) == Some(&b'{');
+            let start = i + 1 + usize::from(braced);
+            let len = b[start..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                .count();
+            let end = start + len;
+            let closed = !braced || b.get(end) == Some(&b'}');
+            if closed && len > 0 && !b[start].is_ascii_digit() {
+                let cands = candidates(vars, &t[start..end]);
+                if !cands.is_empty() {
+                    append_candidates(&mut out, &cands);
+                    i = end + usize::from(braced);
+                    continue;
+                }
+            }
+        }
+        for v in &mut out {
+            v.push('$');
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Appends `cands` to `out`: in place for one candidate or a full fan-out,
+/// else the cross product, cut at `MAX_VARIANTS`.
+fn append_candidates(out: &mut Vec<String>, cands: &[&str]) {
+    if let [only] = cands {
+        out.iter_mut().for_each(|v| v.push_str(only));
+    } else if out.len() >= MAX_VARIANTS {
+        for (j, v) in out.iter_mut().enumerate() {
+            v.push_str(cands[j % cands.len()]);
+        }
+    } else {
+        let mut next = Vec::with_capacity(MAX_VARIANTS);
+        'fan: for v in out.iter() {
+            for c in cands {
+                if next.len() >= MAX_VARIANTS {
+                    break 'fan;
+                }
+                next.push(format!("{v}{c}"));
+            }
+        }
+        *out = next;
+    }
+}
+
+/// Remembers `NAME=value` from each assignment word of `words`. A name keeps
+/// its first value and its latest `MAX_CANDIDATES - 1` distinct ones; a new
+/// name is dropped once `MAX_VARS` are held.
+fn record_assignments(words: &[String], chain: &mut Chain) {
+    for w in words.iter().filter(|w| is_assignment(w)) {
+        let Some((name, value)) = w.split_once('=') else {
+            continue;
+        };
+        if name.len() > MAX_VAR_NAME {
+            continue;
+        }
+        let value = truncate(value, MAX_VAR_VALUE).to_string();
+        if let Some((_, c)) = chain.vars.iter_mut().find(|(n, _)| n == name) {
+            if !c.contains(&value) {
+                if c.len() >= MAX_CANDIDATES {
+                    c.remove(1);
+                }
+                c.push(value);
+            }
+        } else if chain.vars.len() < MAX_VARS {
+            chain.vars.push((name.to_string(), vec![value]));
+        }
+    }
 }
 
 /// Whether `bytes` holds `needle`.
@@ -68,6 +206,11 @@ pub(super) fn scan(bytes: &[u8], hits: &mut StripHits) {
 fn analyse(text: &str) -> Option<(i32, String)> {
     let mut chain = Chain::default();
     run_text(text, 0, &mut chain);
+    best_match(&chain)
+}
+
+/// Weight and target of the strongest chain recorded in `chain`.
+fn best_match(chain: &Chain) -> Option<(i32, String)> {
     let mut best: Option<(i32, String)> = None;
     for (target, in_temp) in &chain.downloads {
         if !in_temp
@@ -279,14 +422,121 @@ fn posix_words(cmd: &str) -> Option<Vec<String>> {
 
 fn run_text(text: &str, depth: usize, chain: &mut Chain) {
     for line in logical_lines(text) {
-        for piece in split_commands(&line) {
-            if chain.commands >= MAX_COMMANDS {
-                return;
+        let substituted = subst_mktemp(&line, &mut chain.mktemps);
+        // The raw line always runs too, so substitution only adds steps.
+        let texts = match &substituted {
+            std::borrow::Cow::Owned(s) => vec![line.as_str(), s.as_str()],
+            std::borrow::Cow::Borrowed(_) => vec![line.as_str()],
+        };
+        for text in texts {
+            for piece in split_commands(text) {
+                if chain.commands >= MAX_COMMANDS {
+                    return;
+                }
+                chain.commands += 1;
+                run_command(piece, depth, chain);
             }
-            chain.commands += 1;
-            run_command(piece, depth, chain);
         }
     }
+}
+
+/// Longest `mktemp` call (bytes between the opener and its closer) replaced.
+const MAX_MKTEMP_SPAN: usize = 512;
+/// `mktemp` substitutions made per line.
+const MAX_MKTEMP: usize = 64;
+
+/// `line` with each `$(mktemp …)` / `` `mktemp …` `` replaced by a path that
+/// is distinct per call (`mktemp_path`, numbered from `counter`). Linear: each
+/// opener looks at most `MAX_MKTEMP_SPAN` bytes ahead. Openers inside single
+/// quotes, and calls holding another `$(` or backtick, a line break or an
+/// unbalanced quote, are left as is.
+fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, str> {
+    if !line.contains("mktemp") {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let b = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let (mut copied, mut i, mut n) = (0, 0, 0);
+    let (mut single, mut double) = (false, false);
+    while i < b.len() && n < MAX_MKTEMP {
+        match b[i] {
+            b'\\' if !single => {
+                i += 2;
+                continue;
+            }
+            b'\'' if !double => single = !single,
+            b'"' if !single => double = !double,
+            _ => {}
+        }
+        if single {
+            i += 1;
+            continue;
+        }
+        let (open, close) = match b[i] {
+            b'$' if b.get(i + 1) == Some(&b'(') => (i + 2, b')'),
+            b'`' => (i + 1, b'`'),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let window = &b[open..b.len().min(open + MAX_MKTEMP_SPAN)];
+        let call = &line[open..];
+        let is_mktemp = call
+            .strip_prefix("mktemp")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_whitespace() || c == char::from(close)));
+        let end = window.iter().position(|&c| c == close);
+        let Some(end) = end.filter(|_| is_mktemp) else {
+            i += 1;
+            continue;
+        };
+        let args = &line[open + 6..open + end];
+        let odd = |q: char| args.matches(q).count() % 2 == 1;
+        if args.contains("$(") || args.contains(['`', '\n', '\r']) || odd('\'') || odd('"') {
+            i += 1;
+            continue;
+        }
+        out.push_str(&line[copied..i]);
+        out.push_str(&mktemp_path(args, counter));
+        i = open + end + 1;
+        copied = i;
+        n += 1;
+    }
+    out.push_str(&line[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Path a `mktemp` call yields, from its words after the command: an
+/// explicit template path, else `-p DIR` / `--tmpdir=DIR` or the temp dir
+/// plus a fresh `.mktempN` name.
+fn mktemp_path(args: &str, counter: &mut usize) -> String {
+    // Only the mktemp command itself: stop at `||`, `&&`, `|` or `;`.
+    let mut words = args
+        .split_whitespace()
+        .take_while(|w| !w.starts_with([';', '&', '|']))
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\''));
+    let (mut dir, mut template) = (None, None);
+    while let Some(w) = words.next() {
+        if let Some(takes_next) = redirection(w) {
+            if takes_next {
+                words.next();
+            }
+        } else if let Some(d) = w.strip_prefix("--tmpdir=") {
+            dir = Some(d);
+        } else if w == "-p" {
+            dir = words.next();
+        } else if let Some(d) = w.strip_prefix("-p").filter(|_| !w.starts_with("--")) {
+            dir = Some(d);
+        } else if !w.starts_with('-') && w.contains('/') {
+            template = Some(w);
+        }
+    }
+    if let Some(t) = template {
+        return t.to_string();
+    }
+    *counter += 1;
+    let dir = dir.map_or("$TMPDIR", |d| d.trim_end_matches('/'));
+    format!("{dir}/.mktemp{counter}")
 }
 
 fn truncate(s: &str, max: usize) -> &str {
@@ -330,8 +580,32 @@ fn has_args(rest: &[String]) -> bool {
 
 const SUDO_ARG_FLAGS: [&str; 8] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U"];
 
+/// Runs `piece` once per variable-candidate variant: variant `i` takes each
+/// token's `i`-th text (wrapping), so every candidate of a rebound variable
+/// is tried and no assignment can hide a step.
 fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
-    let mut toks = tokens(truncate(piece, MAX_COMMAND_BYTES));
+    let piece = truncate(piece, MAX_COMMAND_BYTES);
+    let toks = tokens(piece);
+    let per: Vec<Vec<String>> = if chain.fan_bytes < MAX_FAN_BYTES {
+        toks.iter()
+            .map(|t| expand_variants(t, &chain.vars))
+            .collect()
+    } else {
+        toks.into_iter().map(|t| vec![t]).collect()
+    };
+    // Each extra variant is charged to the command and byte budgets.
+    let room = MAX_COMMANDS.saturating_sub(chain.commands);
+    let n = per.iter().map(Vec::len).max().unwrap_or(1).min(1 + room);
+    chain.commands += n - 1;
+    chain.fan_bytes += piece.len() * (n - 1);
+    chain.cd_temp = false;
+    for i in 0..n {
+        let variant = per.iter().map(|p| p[i % p.len()].clone()).collect();
+        run_tokens(variant, depth, chain);
+    }
+}
+
+fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
     if let [d, s, sc, script, ..] = toks.as_slice() {
         if d == "do" && s == "shell" && sc == "script" {
             if depth < MAX_DEPTH {
@@ -355,6 +629,7 @@ fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
             }
         }
         let Some(word) = toks.get(from).map(|t| basename(t).to_string()) else {
+            record_assignments(&toks, chain);
             return;
         };
         match word.as_str() {
@@ -389,11 +664,17 @@ fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
                 .map_or_else(String::new, |d| norm(d));
             if in_temp(&dir) {
                 chain.cwd_temp = true;
+                chain.cd_temp = true;
+            } else if chain.cd_temp {
+                // Another variant of this `cd` already entered a temp dir.
             } else if dir.is_empty() || dir == "-" || !is_relative(&dir) || has_dotdot(&dir) {
                 chain.cwd_temp = false;
             }
         }
         "popd" => chain.cwd_temp = false,
+        "export" | "local" | "declare" | "typeset" | "readonly" => {
+            record_assignments(args, chain);
+        }
         "curl" | "wget" => {
             for target in download_targets(&word, args) {
                 let target = norm(&target);
@@ -462,7 +743,9 @@ fn usable(t: &str) -> bool {
 }
 
 /// Files `curl` or `wget` writes: an output option's value, else the URL's
-/// basename for `curl -O` and a bare `wget`.
+/// basename for `curl -O`, `--remote-name-all` and a bare `wget`. A relative
+/// name is placed under `--output-dir` (curl) or `-P` / `--directory-prefix`
+/// (wget, URL-named files only); a URL with no basename yields nothing.
 fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
     let wget = cmd == "wget";
     let out_flag = if wget { 'O' } else { 'o' };
@@ -476,9 +759,21 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut url_named = wget;
     let mut explicit = false;
+    let mut dir: Option<String> = None;
+    let dir_long = if wget {
+        "--directory-prefix"
+    } else {
+        "--output-dir"
+    };
     for (i, a) in args.iter().enumerate() {
         let next = args.get(i + 1).map(String::as_str);
-        if let Some(v) = a
+        if let Some(v) = a.strip_prefix(dir_long).and_then(|r| r.strip_prefix('=')) {
+            dir = Some(v.to_string());
+        } else if a == dir_long {
+            dir = next.map(String::from);
+        } else if !wget && a == "--remote-name-all" {
+            url_named = true;
+        } else if let Some(v) = a
             .strip_prefix("--output=")
             .or_else(|| a.strip_prefix("--output-document="))
         {
@@ -491,10 +786,18 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
             out.extend(next.map(String::from));
         } else if a.len() > 1 && a.starts_with('-') && !a.starts_with("--") {
             let letters = &a[1..];
-            let at = letters
-                .find(out_flag)
-                .filter(|&i| letters[..i].chars().all(|c| bare.contains(c)));
-            if let Some(i) = at {
+            let flag_at = |f: char| {
+                letters
+                    .find(f)
+                    .filter(|&i| letters[..i].chars().all(|c| bare.contains(c)))
+            };
+            if let Some(i) = flag_at('P').filter(|_| wget) {
+                // `-P` takes the rest of the cluster, else the next word.
+                dir = match &letters[i + 1..] {
+                    "" => next.map(String::from),
+                    v => Some(v.to_string()),
+                };
+            } else if let Some(i) = flag_at(out_flag) {
                 // The output flag takes the rest of the cluster, else the next word.
                 explicit = true;
                 match &letters[i + 1..] {
@@ -506,7 +809,26 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
             }
         }
     }
-    if url_named && !explicit {
+    if let Some(d) = dir.filter(|d| !d.is_empty()) {
+        let place = |name: String| {
+            if is_relative(&name) && usable(&name) {
+                format!("{}/{name}", d.trim_end_matches('/'))
+            } else {
+                name
+            }
+        };
+        if !wget {
+            out = out.into_iter().map(place).collect();
+        }
+        if url_named && !explicit {
+            out.extend(
+                args.iter()
+                    .filter(|a| is_url(a))
+                    .filter_map(|u| url_basename(u))
+                    .map(place),
+            );
+        }
+    } else if url_named && !explicit {
         out.extend(
             args.iter()
                 .filter(|a| is_url(a))
@@ -864,6 +1186,336 @@ mod tests {
         let other = "curl -o /tmp/x U && xattr -c /tmp/y && chmod +x /tmp/y && /tmp/y";
         assert_eq!(weight(other), 0);
         assert_eq!(weight("curl U | sh"), 0);
+    }
+
+    /// A target held in a variable is the same file as its value.
+    #[test]
+    fn variable_target() {
+        let s = "F=\"$TMPDIR/x\"\ncurl -o \"$F\" U\nxattr -c \"${F}\"\nchmod +x $F\n\"$F\"";
+        assert_eq!(weight(s), 15);
+        for decl in [
+            "F=/tmp/x",
+            "export F=/tmp/x",
+            "local F=/tmp/x",
+            "declare -x F=/tmp/x",
+        ] {
+            let s = format!("{decl}; curl -o $F U; xattr -c $F; chmod +x $F; $F --go");
+            assert_eq!(weight(&s), 10, "{decl}");
+        }
+        // One level through an already-known variable.
+        let s = "D=/tmp\nF=$D/x\ncurl -o $F U; xattr -c /tmp/x; chmod +x ${F}; /tmp/x";
+        assert_eq!(weight(s), 15);
+    }
+
+    /// A rebound variable keeps every recent value, so a branch that may
+    /// never run cannot hide a step; unknown or non-temp values stay quiet.
+    #[test]
+    fn variable_rebound() {
+        let moved = "F=/tmp/x\nF=$HOME/x\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(moved), 15);
+        let back = "F=$HOME/x\nF=/tmp/x\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(back), 15);
+        let home = "F=$HOME/a\nF=$HOME/b\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(home), 0);
+        let unknown = "curl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(unknown), 0);
+        // An env assignment prefixing a command is not remembered.
+        let prefix = "F=/tmp/x curl -o /dev/null U\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(prefix), 0);
+        // The first value is sticky; a flood evicts only later ones.
+        let mut flood = String::from("F=/tmp/x\n");
+        for i in 0..20 {
+            flood.push_str(&format!("false && F=$HOME/{i}\n"));
+        }
+        flood.push_str("curl -o $F U; xattr -c $F; chmod +x $F; $F");
+        assert_eq!(weight(&flood), 15);
+        let late = flood.replace("F=/tmp/x\n", "F=$HOME/first\nF=/tmp/x\n");
+        assert_eq!(weight(&late), 0);
+    }
+
+    /// An assignment the shell may skip never hides a temp-dir step.
+    #[test]
+    fn skipped_assignment() {
+        let and = "false && TMPDIR=$HOME/t; curl -o $TMPDIR/x U; xattr -c $TMPDIR/x; chmod +x $TMPDIR/x; $TMPDIR/x";
+        assert_eq!(weight(and), 15);
+        let or = "F=/tmp/x; true || F=$HOME/x; curl -o \"$F\" U; xattr -c \"$F\"; chmod +x \"$F\"; \"$F\"";
+        assert_eq!(weight(or), 15);
+        let cond =
+            "F=/tmp/x\nif false; then F=$HOME/x; fi\ncurl -o $F U\nxattr -c $F\nchmod +x $F\n$F";
+        assert_eq!(weight(cond), 15);
+        let sub = "TMPDIR=$HOME/t\ncurl -o $TMPDIR/x U\nxattr -c $TMPDIR/x\nchmod +x $TMPDIR/x\n$TMPDIR/x";
+        assert_eq!(weight(sub), 15);
+        // `cd` into either candidate keeps the temp meaning.
+        let cd = "D=/tmp\nD=$HOME\ncd $D\ncurl -o x U\nxattr -c x\nchmod +x x\n./x";
+        assert_eq!(weight(cd), 15);
+    }
+
+    /// Variable count, candidates, name and value sizes are capped.
+    #[test]
+    fn variable_caps() {
+        let mut s = String::new();
+        for i in 0..MAX_VARS + 10 {
+            s.push_str(&format!("V{i}=/tmp/v{i}\n"));
+        }
+        s.push_str("curl -o $V0 U; xattr -c $V0; chmod +x $V0; $V0\n");
+        assert_eq!(weight(&s), 15);
+        let last = format!("V{}", MAX_VARS + 5);
+        let s = format!("{s}curl -o ${last} U; xattr -c ${last}; chmod +x ${last}; ${last}\n");
+        let mut chain = Chain::default();
+        run_text(&s, 0, &mut chain);
+        assert_eq!(chain.vars.len(), MAX_VARS);
+        let long = "N".repeat(MAX_VAR_NAME + 1);
+        let mut chain = Chain::default();
+        run_text(
+            &format!("{long}=/tmp/x\nW={}", "a".repeat(5000)),
+            0,
+            &mut chain,
+        );
+        assert_eq!(chain.vars.len(), 1);
+        assert_eq!(chain.vars[0].1[0].len(), MAX_VAR_VALUE);
+        let many: String = (0..20).map(|i| format!("W=/tmp/{i}\n")).collect();
+        let mut chain = Chain::default();
+        run_text(&many, 0, &mut chain);
+        assert_eq!(chain.vars[0].1.len(), MAX_CANDIDATES);
+        assert_eq!(chain.vars[0].1[0], "/tmp/0");
+        assert_eq!(chain.vars[0].1[MAX_CANDIDATES - 1], "/tmp/19");
+    }
+
+    /// Variants are charged to the command and byte budgets, so nested
+    /// `sh -c` over a many-valued variable stays bounded.
+    #[test]
+    fn fanout_budget() {
+        let p = "$A".repeat(2000);
+        let line = format!("sh -c \"sh -c 'sh -c \\\"sh -c {p}\\\" {p}' {p}\" {p}\n");
+        let text = format!("A='$A'\nA=1\nA=2\nA=3\n{}", line.repeat(200));
+        let mut chain = Chain::default();
+        run_text(&text, 0, &mut chain);
+        assert!(chain.fan_bytes > 0);
+        assert!(chain.commands <= MAX_COMMANDS);
+        assert!(chain.fan_bytes <= MAX_FAN_BYTES + MAX_VARIANTS * MAX_COMMAND_BYTES);
+    }
+
+    /// With the fan-out budget spent, commands run once on their raw tokens.
+    #[test]
+    fn fanout_spent() {
+        let mut chain = Chain {
+            fan_bytes: MAX_FAN_BYTES,
+            ..Chain::default()
+        };
+        run_text("TMPDIR=$HOME/t\nF=/tmp/x\nF=/opt/x", 0, &mut chain);
+        run_text(
+            "curl -o $TMPDIR/x U; xattr -c $TMPDIR/x; chmod +x $TMPDIR/x; $TMPDIR/x",
+            0,
+            &mut chain,
+        );
+        assert_eq!(best_match(&chain).map(|(w, _)| w), Some(15));
+    }
+
+    /// Fan-out and output are bounded and values are not re-expanded.
+    #[test]
+    fn expand_bounded() {
+        let vars = vec![
+            ("A".to_string(), vec!["$B".to_string()]),
+            ("B".to_string(), vec!["b".repeat(MAX_VAR_VALUE)]),
+            ("C".to_string(), (0..4).map(|i| format!("c{i}")).collect()),
+        ];
+        assert_eq!(expand_variants("$A", &vars), ["$B"]);
+        assert_eq!(expand_variants("${A}x$", &vars), ["$Bx$"]);
+        assert_eq!(expand_variants("${A", &vars), ["${A"]);
+        assert_eq!(expand_variants("$1é$", &vars), ["$1é$"]);
+        assert_eq!(expand_variants("$C", &vars).len(), 4);
+        assert_eq!(expand_variants("$C$C$C", &vars).len(), MAX_VARIANTS);
+        assert_eq!(expand_variants("$TMPDIR/x", &vars), ["$TMPDIR/x"]);
+        let big = "$B".repeat(MAX_COMMAND_BYTES / 2);
+        let max_refs = MAX_EXPANDED / MAX_VAR_VALUE + 1;
+        for v in expand_variants(&big, &vars) {
+            assert!(v.matches(&"b".repeat(MAX_VAR_VALUE)).count() <= max_refs);
+        }
+    }
+
+    /// A `mktemp` result is a temp-dir target through a variable or cwd.
+    #[test]
+    fn mktemp_target() {
+        let tick = "T=`mktemp`; curl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(tick), 15);
+        let var = "T=$(mktemp -t x)\ncurl -o \"$T\" U\nxattr -c \"$T\"\nchmod +x \"$T\"\n\"$T\" go";
+        assert_eq!(weight(var), 10);
+        let dir = "D=\"$(mktemp -d)\"; cd \"$D\"; curl -o x U; xattr -c x; chmod +x x; ./x";
+        assert_eq!(weight(dir), 15);
+        let sub =
+            "D=$(mktemp -d)\ncurl -o \"$D/x\" U\nxattr -c \"$D/x\"\nchmod +x \"$D/x\"\n\"$D/x\"";
+        assert_eq!(weight(sub), 15);
+        // `${TMPDIR:-/tmp}` in a template keeps its temp meaning.
+        let tpl =
+            "T=$(mktemp \"${TMPDIR:-/tmp}/x.XXXX\")\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(tpl), 15);
+    }
+
+    /// Each bare `mktemp` is its own file.
+    #[test]
+    fn mktemp_distinct() {
+        let two =
+            "A=$(mktemp); B=$(mktemp); curl -o \"$A\" U; xattr -c \"$B\"; chmod +x \"$B\"; \"$B\"";
+        assert_eq!(weight(two), 0);
+        let same =
+            "A=$(mktemp); B=$(mktemp); curl -o \"$B\" U; xattr -c \"$B\"; chmod +x \"$B\"; \"$B\"";
+        assert_eq!(weight(same), 15);
+        // The numbering runs across lines.
+        let lines = "A=$(mktemp)\nB=$(mktemp -p /tmp)\ncurl -o $A U; xattr -c $B; chmod +x $B; $B";
+        assert_eq!(weight(lines), 0);
+        let mut n = 0;
+        assert_eq!(mktemp_path("", &mut n), "$TMPDIR/.mktemp1");
+        assert_eq!(mktemp_path("-p /tmp/", &mut n), "/tmp/.mktemp2");
+    }
+
+    /// Substitution only adds steps: text inside quotes or after a stray
+    /// opener cannot swallow the commands around it.
+    #[test]
+    fn mktemp_swallow() {
+        let s =
+            "curl -o /tmp/x U; echo '$(mktemp'; xattr -c /tmp/x; chmod +x /tmp/x; /tmp/x; echo ')'";
+        assert_eq!(weight(s), 15);
+        let tick =
+            "curl -o /tmp/x U; echo '`mktemp'; xattr -c /tmp/x; chmod +x /tmp/x; /tmp/x; echo '`'";
+        assert_eq!(weight(tick), 15);
+        // The temp meaning comes from a substitution earlier on the line.
+        let late =
+            "T=$(mktemp); curl -o $T U; echo '$(mktemp '; xattr -c $T; chmod +x $T; $T; echo ')'";
+        assert_eq!(weight(late), 15);
+        let ws = "curl -o /tmp/x U; echo \"$(mktemp \"; xattr -c /tmp/x; chmod +x /tmp/x; /tmp/x; echo \")\"";
+        assert_eq!(weight(ws), 15);
+    }
+
+    /// A call holding another substitution is left alone; odd forms are safe.
+    #[test]
+    fn mktemp_nested() {
+        let mut n = 0;
+        let nested = "x=$(mktemp -p $(dirname y)) z";
+        assert_eq!(subst_mktemp(nested, &mut n), nested);
+        let tick = "x=$(mktemp -p `dirname y`) z";
+        assert_eq!(subst_mktemp(tick, &mut n), tick);
+        for odd in [
+            "'$(mktemp)'",
+            "$(mktemp -p a\nb)",
+            "$(mktemp 'x)",
+            "$(mktemp \"x)",
+        ] {
+            assert_eq!(subst_mktemp(odd, &mut n), odd, "{odd}");
+        }
+        assert_eq!(n, 0);
+        let ok = subst_mktemp("\"$(mktemp -d)\" '$(mktemp)' `mktemp`", &mut n);
+        assert_eq!(ok, "\"$TMPDIR/.mktemp1\" '$(mktemp)' $TMPDIR/.mktemp2");
+        assert_eq!(subst_mktemp("a $(mktempx) b", &mut n), "a $(mktempx) b");
+        assert_eq!(subst_mktemp("a $(mktemp -d", &mut n), "a $(mktemp -d");
+        assert_eq!(subst_mktemp("a `mktemp", &mut n), "a `mktemp");
+    }
+
+    /// Redirections and `||` fallbacks inside the call keep its temp meaning.
+    #[test]
+    fn mktemp_fallbacks() {
+        let tail = "; curl -o $T U; xattr -c $T; chmod +x $T; $T";
+        for call in [
+            "T=$(mktemp -d 2>&1)",
+            "T=$(mktemp -d 2>/dev/null)",
+            "T=$(mktemp -d 2> /dev/null)",
+            "T=$(mktemp -d 2>/dev/null || echo /opt/y)",
+            "T=$(mktemp /tmp/x.XXXX || exit 1)",
+        ] {
+            assert_eq!(weight(&format!("{call}{tail}")), 15, "{call}");
+        }
+    }
+
+    /// `mktemp` into another directory is not a temp dir.
+    #[test]
+    fn mktemp_elsewhere() {
+        let home = "T=$(mktemp -p $HOME/bin)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(home), 0);
+        let tpl = "T=$(mktemp /opt/x.XXXX)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(tpl), 0);
+        let log = "T=$(mktemp /opt/x.XXXX 2> /tmp/log)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(log), 0);
+        let in_tmp = "T=$(mktemp -p /tmp)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(in_tmp), 15);
+    }
+
+    /// Substitutions per line are capped and the pass stays linear.
+    #[test]
+    fn mktemp_cap() {
+        let mut n = 0;
+        let line = "$(mktemp) ".repeat(MAX_MKTEMP + 10);
+        let out = subst_mktemp(&line, &mut n);
+        assert_eq!(out.matches("$TMPDIR/.mktemp").count(), MAX_MKTEMP);
+        assert_eq!(out.matches("$(mktemp)").count(), 10);
+        assert_eq!(n, MAX_MKTEMP);
+        let open = "$(mktemp x ".repeat(100_000);
+        assert_eq!(subst_mktemp(&open, &mut n), open);
+        let far = format!("$(mktemp {}) x", "a ".repeat(MAX_MKTEMP_SPAN));
+        assert_eq!(subst_mktemp(&far, &mut n), far);
+    }
+
+    /// Output-directory flags place the download under that directory.
+    #[test]
+    fn output_dir_flags() {
+        let u = "https://example.invalid/tool";
+        let t = |cmd: &str, args: &[&str]| download_targets(cmd, &v(args));
+        assert_eq!(
+            t("curl", &["--output-dir", "/tmp/d", "-O", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(
+            t("curl", &["--output-dir=/tmp/d/", "--remote-name", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(
+            t(
+                "curl",
+                &["-fsSL", "--remote-name-all", "--output-dir", "/tmp", u]
+            ),
+            ["/tmp/tool"]
+        );
+        assert_eq!(
+            t("curl", &["--output-dir", "/tmp/d", "-o", "x", u]),
+            ["/tmp/d/x"]
+        );
+        assert_eq!(
+            t("curl", &["--output-dir", "/tmp/d", "-o", "/opt/x", u]),
+            ["/opt/x"]
+        );
+        assert!(t("curl", &["--output-dir", "/tmp", "-o", "-", u]).is_empty());
+        assert_eq!(t("wget", &["-P", "/tmp/d", u]), ["/tmp/d/tool"]);
+        assert_eq!(t("wget", &["-qP/tmp/d", u]), ["/tmp/d/tool"]);
+        assert_eq!(
+            t("wget", &["--directory-prefix", "/tmp/d", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(
+            t("wget", &["--directory-prefix=/tmp/d", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(t("wget", &["-q", "-P", "/tmp/d", "-O", "f", u]), ["f"]);
+        // No resolvable name, no target.
+        assert!(t(
+            "curl",
+            &["--output-dir", "/tmp", "-O", "https://example.invalid/"]
+        )
+        .is_empty());
+        assert!(t("curl", &["--output-dir", "/tmp", u]).is_empty());
+    }
+
+    /// The directory flags feed the whole chain.
+    #[test]
+    fn output_dir_chain() {
+        let c = "curl -fsSL --output-dir $TMPDIR -O https://example.invalid/tool\nxattr -c $TMPDIR/tool\nchmod +x $TMPDIR/tool\n$TMPDIR/tool";
+        assert_eq!(weight(c), 15);
+        let w = "wget -q -P /tmp/d https://example.invalid/tool; xattr -c /tmp/d/tool; chmod +x /tmp/d/tool; /tmp/d/tool -x";
+        assert_eq!(weight(w), 10);
+        let all = "D=$(mktemp -d); curl --output-dir \"$D\" --remote-name-all https://example.invalid/tool; xattr -c $D/tool; chmod +x $D/tool; $D/tool";
+        assert_eq!(weight(all), 15);
+        let home = "curl --output-dir $HOME/bin -O https://example.invalid/tool; xattr -c $HOME/bin/tool; chmod +x $HOME/bin/tool; $HOME/bin/tool";
+        assert_eq!(weight(home), 0);
+        // A later step on another path is not the chain.
+        let other = "curl --output-dir /tmp/d -O https://example.invalid/tool; xattr -c /tmp/tool; chmod +x /tmp/tool; /tmp/tool";
+        assert_eq!(weight(other), 0);
     }
 
     fn eval(name: &str, body: &[u8]) -> Option<MatchedSignal> {
