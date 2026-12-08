@@ -434,6 +434,14 @@
     "rule_ids": [],
     "completeness": "complete"
   },
+  "benign/terminal_prefs_setup.sh": {
+    "score": 5,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "terminal-kill"
+    ],
+    "completeness": "complete"
+  },
   "benign/tiny_hello_arm64": {
     "score": 0,
     "recommendation": "no-action",
@@ -892,6 +900,15 @@
     "rule_ids": [
       "high-entropy-content",
       "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_terminal_kill.sh": {
+    "score": 24,
+    "recommendation": "notify",
+    "rule_ids": [
+      "suspicious-strings",
+      "terminal-kill"
     ],
     "completeness": "complete"
   },

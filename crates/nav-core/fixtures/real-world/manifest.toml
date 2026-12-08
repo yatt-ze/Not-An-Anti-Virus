@@ -127,7 +127,7 @@ member = "Mac.c/e9a3ed810c5f4411a3978a160391aaf1"
 kind = "macho"
 sha256 = "37364c17e1bedbcf2d6fa4cde5195f00fc5b328383173a931d568ab74b3893ed"
 bytes = 50096
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "macstealer-01"

@@ -228,6 +228,7 @@ pub(crate) struct Hits {
     comment_carry: bool,
     pub(super) phish: super::credential_phish::PhishHits,
     pub(super) strip: super::quarantine_strip::StripHits,
+    pub(super) kill: super::terminal_kill::KillHits,
 }
 
 impl Hits {
@@ -239,6 +240,7 @@ impl Hits {
             comment_carry: false,
             phish: Default::default(),
             strip: Default::default(),
+            kill: Default::default(),
         }
     }
 }
@@ -903,6 +905,7 @@ pub(super) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mu
     scan_patterns(bytes, is_first, is_last, hits);
     super::credential_phish::scan(bytes, &mut hits.phish);
     super::quarantine_strip::scan(bytes, &mut hits.strip);
+    super::terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
 
 /// Whether `ctx` reads as documentation: a Markdown or reStructuredText
