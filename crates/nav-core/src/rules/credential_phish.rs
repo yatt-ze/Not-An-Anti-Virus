@@ -463,6 +463,35 @@ mod tests {
         }
     }
 
+    /// A file marked restricted is skipped by each text rule exactly when SIP
+    /// is on (#482).
+    #[test]
+    fn restricted_gate() {
+        use crate::rules::{CredentialStoresRule, SuspiciousStringsRule, TerminalKillRule};
+        let fx = |n: &str| std::fs::read(format!("fixtures/suspicious/{n}")).unwrap();
+        let phish = format!("with hidden answer\n{TARGETS}\n").into_bytes();
+        let cases: [(&dyn Rule, Vec<u8>); 4] = [
+            (&CredentialPhishRule, phish),
+            (&CredentialStoresRule, fx("stealer_store_upload.sh")),
+            (&TerminalKillRule, fx("dropper_terminal_kill.sh")),
+            (&SuspiciousStringsRule, fx("dropper_curl_pipe_osascript.sh")),
+        ];
+        let sip = super::super::codesign::sip_enabled();
+        for (rule, body) in cases {
+            let path = write_temp_file("phish-gate", &body);
+            for restricted in [false, true] {
+                let ctx = ScanContext {
+                    restricted,
+                    ..ScanContext::load(&path)
+                };
+                ctx.apple_own_cache.set(Some(1)).unwrap();
+                let fired = rule.evaluate(&ctx).unwrap().is_some();
+                assert_eq!(fired, !(restricted && sip), "{} {restricted}", rule.id());
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     /// XProtect's YARA data is SIP-restricted; with SIP on, no text rule
     /// fires on it, and a plain temp file is never restricted (#482).
     #[cfg(target_os = "macos")]

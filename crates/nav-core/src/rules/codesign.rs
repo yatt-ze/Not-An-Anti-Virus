@@ -884,22 +884,29 @@ const APPLE_OWN: &str = "anchor apple";
 /// such a file, so the text rules that misread detection data skip it
 /// (§5.2, #482). False on any doubt, including a custom SIP configuration.
 pub(super) fn sip_protected(ctx: &ScanContext) -> bool {
+    ctx.source == crate::context::ContentSource::File && ctx.restricted && sip_enabled()
+}
+
+/// SIP state from `csrutil status`; only a complete answer is cached, so a
+/// timed-out or failed probe counts as off for this call alone.
+pub(super) fn sip_enabled() -> bool {
     static SIP_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ctx.source == crate::context::ContentSource::File
-        && ctx.restricted
-        && *SIP_ENABLED.get_or_init(sip_enabled)
+    if let Some(on) = SIP_ENABLED.get() {
+        return *on;
+    }
+    probe_sip().is_some_and(|on| *SIP_ENABLED.get_or_init(|| on))
 }
 
 #[cfg(target_os = "macos")]
-fn sip_enabled() -> bool {
-    run_tool("/usr/bin/csrutil", &["status".as_ref()]).is_some_and(|out| {
-        out.success() && out.stdout == b"System Integrity Protection status: enabled.\n"
-    })
+fn probe_sip() -> Option<bool> {
+    let out = run_tool("/usr/bin/csrutil", &["status".as_ref()])?;
+    (out.success() && !out.stdout_cut)
+        .then(|| out.stdout == b"System Integrity Protection status: enabled.\n")
 }
 
 #[cfg(not(target_os = "macos"))]
-fn sip_enabled() -> bool {
-    false
+fn probe_sip() -> Option<bool> {
+    None
 }
 
 /// Whether `codesign --verify --strict --all-architectures -R="anchor apple"`
