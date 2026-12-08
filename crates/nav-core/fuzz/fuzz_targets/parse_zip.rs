@@ -7,6 +7,9 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run parse_zip
 //!
+//! Replay the corpus against unzip/ditto/bsdtar with the ignored
+//! `corpus_extractor_diff` test in `src/zip.rs` (`NAV_ZIP_DIFF_DIR`).
+//!
 //! Seed from `testdata/zip/` (both views disagreeing in each way the
 //! differential tests cover) and the fixture zips.
 

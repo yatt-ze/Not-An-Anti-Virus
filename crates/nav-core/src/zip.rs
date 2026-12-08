@@ -3269,6 +3269,44 @@ mod tests {
         misses
     }
 
+    /// [`extractor_misses`] over every file in `$NAV_ZIP_DIFF_DIR`; fails on
+    /// misses where NAV recorded no gap (§11.8). Run with
+    /// `NAV_ZIP_DIFF_DIR=<dir> cargo test -p nav-core --lib corpus_extractor_diff -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn corpus_extractor_diff() {
+        let Some(dir) = std::env::var_os("NAV_ZIP_DIFF_DIR") else {
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        let (mut silent, mut gapped) = (Vec::new(), 0);
+        for path in &files {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let zip = std::fs::read(path).unwrap();
+            let (seen, r) = read_all(&zip);
+            for miss in extractor_misses(&zip, &seen) {
+                if r.gaps.is_empty() {
+                    silent.push(format!("{name}: {miss}"));
+                } else {
+                    gapped += 1;
+                    println!("gapped {name}: {miss}; gaps {:?}", kinds(&r));
+                }
+            }
+        }
+        assert!(
+            silent.is_empty(),
+            "{} silent misses ({gapped} gapped) over {} files:\n{}",
+            silent.len(),
+            files.len(),
+            silent.join("\n")
+        );
+    }
+
     /// Every file unzip, ditto or bsdtar extracts from a crafted zip is one we
     /// detect and scan (§11.8).
     #[test]
