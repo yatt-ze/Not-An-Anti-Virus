@@ -412,6 +412,14 @@
     ],
     "completeness": "complete"
   },
+  "benign/self_installer_output_dir.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "benign/self_installer_variable.sh": {
     "score": 2,
     "recommendation": "no-action",
@@ -827,12 +835,29 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_quarantine_strip_outdir.sh": {
+    "score": 17,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_quarantine_strip_variable.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
       "quarantine-strip-exec",
       "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_quarantine_strip_wget_prefix.sh": {
+    "score": 15,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec"
     ],
     "completeness": "complete"
   },

@@ -603,7 +603,9 @@ fn usable(t: &str) -> bool {
 }
 
 /// Files `curl` or `wget` writes: an output option's value, else the URL's
-/// basename for `curl -O` and a bare `wget`.
+/// basename for `curl -O`, `--remote-name-all` and a bare `wget`. A relative
+/// name is placed under `--output-dir` (curl) or `-P` / `--directory-prefix`
+/// (wget, URL-named files only); a URL with no basename yields nothing.
 fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
     let wget = cmd == "wget";
     let out_flag = if wget { 'O' } else { 'o' };
@@ -617,9 +619,21 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut url_named = wget;
     let mut explicit = false;
+    let mut dir: Option<String> = None;
+    let dir_long = if wget {
+        "--directory-prefix"
+    } else {
+        "--output-dir"
+    };
     for (i, a) in args.iter().enumerate() {
         let next = args.get(i + 1).map(String::as_str);
-        if let Some(v) = a
+        if let Some(v) = a.strip_prefix(dir_long).and_then(|r| r.strip_prefix('=')) {
+            dir = Some(v.to_string());
+        } else if a == dir_long {
+            dir = next.map(String::from);
+        } else if !wget && a == "--remote-name-all" {
+            url_named = true;
+        } else if let Some(v) = a
             .strip_prefix("--output=")
             .or_else(|| a.strip_prefix("--output-document="))
         {
@@ -632,10 +646,18 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
             out.extend(next.map(String::from));
         } else if a.len() > 1 && a.starts_with('-') && !a.starts_with("--") {
             let letters = &a[1..];
-            let at = letters
-                .find(out_flag)
-                .filter(|&i| letters[..i].chars().all(|c| bare.contains(c)));
-            if let Some(i) = at {
+            let flag_at = |f: char| {
+                letters
+                    .find(f)
+                    .filter(|&i| letters[..i].chars().all(|c| bare.contains(c)))
+            };
+            if let Some(i) = flag_at('P').filter(|_| wget) {
+                // `-P` takes the rest of the cluster, else the next word.
+                dir = match &letters[i + 1..] {
+                    "" => next.map(String::from),
+                    v => Some(v.to_string()),
+                };
+            } else if let Some(i) = flag_at(out_flag) {
                 // The output flag takes the rest of the cluster, else the next word.
                 explicit = true;
                 match &letters[i + 1..] {
@@ -647,7 +669,26 @@ fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
             }
         }
     }
-    if url_named && !explicit {
+    if let Some(d) = dir.filter(|d| !d.is_empty()) {
+        let place = |name: String| {
+            if is_relative(&name) && usable(&name) {
+                format!("{}/{name}", d.trim_end_matches('/'))
+            } else {
+                name
+            }
+        };
+        if !wget {
+            out = out.into_iter().map(place).collect();
+        }
+        if url_named && !explicit {
+            out.extend(
+                args.iter()
+                    .filter(|a| is_url(a))
+                    .filter_map(|u| url_basename(u))
+                    .map(place),
+            );
+        }
+    } else if url_named && !explicit {
         out.extend(
             args.iter()
                 .filter(|a| is_url(a))
@@ -1119,6 +1160,71 @@ mod tests {
         assert_eq!(out.matches("$(mktemp)").count(), 10);
         let open = "$(mktemp x ".repeat(100_000);
         assert_eq!(subst_mktemp(&open), open);
+    }
+
+    /// Output-directory flags place the download under that directory.
+    #[test]
+    fn output_dir_flags() {
+        let u = "https://example.invalid/tool";
+        let t = |cmd: &str, args: &[&str]| download_targets(cmd, &v(args));
+        assert_eq!(
+            t("curl", &["--output-dir", "/tmp/d", "-O", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(
+            t("curl", &["--output-dir=/tmp/d/", "--remote-name", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(
+            t(
+                "curl",
+                &["-fsSL", "--remote-name-all", "--output-dir", "/tmp", u]
+            ),
+            ["/tmp/tool"]
+        );
+        assert_eq!(
+            t("curl", &["--output-dir", "/tmp/d", "-o", "x", u]),
+            ["/tmp/d/x"]
+        );
+        assert_eq!(
+            t("curl", &["--output-dir", "/tmp/d", "-o", "/opt/x", u]),
+            ["/opt/x"]
+        );
+        assert!(t("curl", &["--output-dir", "/tmp", "-o", "-", u]).is_empty());
+        assert_eq!(t("wget", &["-P", "/tmp/d", u]), ["/tmp/d/tool"]);
+        assert_eq!(t("wget", &["-qP/tmp/d", u]), ["/tmp/d/tool"]);
+        assert_eq!(
+            t("wget", &["--directory-prefix", "/tmp/d", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(
+            t("wget", &["--directory-prefix=/tmp/d", u]),
+            ["/tmp/d/tool"]
+        );
+        assert_eq!(t("wget", &["-q", "-P", "/tmp/d", "-O", "f", u]), ["f"]);
+        // No resolvable name, no target.
+        assert!(t(
+            "curl",
+            &["--output-dir", "/tmp", "-O", "https://example.invalid/"]
+        )
+        .is_empty());
+        assert!(t("curl", &["--output-dir", "/tmp", u]).is_empty());
+    }
+
+    /// The directory flags feed the whole chain.
+    #[test]
+    fn output_dir_chain() {
+        let c = "curl -fsSL --output-dir $TMPDIR -O https://example.invalid/tool\nxattr -c $TMPDIR/tool\nchmod +x $TMPDIR/tool\n$TMPDIR/tool";
+        assert_eq!(weight(c), 15);
+        let w = "wget -q -P /tmp/d https://example.invalid/tool; xattr -c /tmp/d/tool; chmod +x /tmp/d/tool; /tmp/d/tool -x";
+        assert_eq!(weight(w), 10);
+        let all = "D=$(mktemp -d); curl --output-dir \"$D\" --remote-name-all https://example.invalid/tool; xattr -c $D/tool; chmod +x $D/tool; $D/tool";
+        assert_eq!(weight(all), 15);
+        let home = "curl --output-dir $HOME/bin -O https://example.invalid/tool; xattr -c $HOME/bin/tool; chmod +x $HOME/bin/tool; $HOME/bin/tool";
+        assert_eq!(weight(home), 0);
+        // A later step on another path is not the chain.
+        let other = "curl --output-dir /tmp/d -O https://example.invalid/tool; xattr -c /tmp/tool; chmod +x /tmp/tool; /tmp/tool";
+        assert_eq!(weight(other), 0);
     }
 
     fn eval(name: &str, body: &[u8]) -> Option<MatchedSignal> {
