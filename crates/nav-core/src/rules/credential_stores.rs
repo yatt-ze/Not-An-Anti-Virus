@@ -10,6 +10,8 @@ use crate::model::{MatchedSignal, SignalCategory};
 
 const WEIGHT: i32 = 10;
 const MIN_GROUPS: usize = 3;
+// Corroboration only (§5.2): never Notify alone.
+const _: () = assert!(WEIGHT < crate::scan::MEDIUM_SCORE_THRESHOLD);
 
 pub struct CredentialStoresRule;
 
@@ -42,7 +44,7 @@ impl Rule for CredentialStoresRule {
             id: self.id().to_string(),
             weight: WEIGHT,
             description: format!(
-                "names credential stores from {} groups ({}) without asking for a password",
+                "names credential stores from {} groups ({}), with no password-phish trait",
                 hits.group_count(),
                 hits.group_names().join(", ")
             ),
