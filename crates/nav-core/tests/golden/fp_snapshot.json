@@ -390,6 +390,14 @@
     ],
     "completeness": "complete"
   },
+  "benign/privacy_cleaner.sh": {
+    "score": 10,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "credential-stores"
+    ],
+    "completeness": "complete"
+  },
   "benign/protobuf_model_header.onnx": {
     "score": 5,
     "recommendation": "no-action",
@@ -1553,6 +1561,15 @@
     "recommendation": "notify",
     "rule_ids": [
       "credential-phish"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/stealer_store_upload.sh": {
+    "score": 22,
+    "recommendation": "notify",
+    "rule_ids": [
+      "credential-stores",
+      "suspicious-strings"
     ],
     "completeness": "complete"
   },

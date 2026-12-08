@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.104 (2026-12-08):** §5.2: new rule `credential-stores` (`StaticSuspicion`, weight 10, #481). A file that names credential-store targets from at least three of `credential-phish`'s five groups (same needles) without a phish trait fires it; when `credential-phish` fires, this rule stays silent. 11 benchmark samples reach three groups, 4 of them with no phish trait (Mac.c/MacSync, AtomicStealer, BeaverTail, PureLand), and no benign file reached two (survey set of 148,981 files, plus /Applications, Homebrew, /System and /usr on a developer Mac). Names alone also fit DFIR collectors, privacy cleaners and browser importers, so it is corroboration only. It reads the `suspicious-strings` windows and has no Apple-signature exclusion; XProtect's YARA files also match and are tracked in #482.
+
+---
+
 **Changelog from v1.103 (2026-12-08):** §5.2: new rule `terminal-kill` (`StaticSuspicion`, weight 5, #478). `killall Terminal` / `pkill Terminal` (optional `-9`/`-KILL` style options, optional quotes, case-sensitive, `Terminal` as a whole word) closes the window a stealer was launched from; AMOS, Mac.c, Poseidon and Shlayer do it (7 benchmark samples, 4 lineages, 0 hits in 317,825 benign survey files). Legitimate Terminal-preferences scripts also end with `killall Terminal`, so the maintainer's decision is weight 5: corroboration only, never Notify alone. It is a separate rule so it adds on top of the `suspicious-strings` Mach-O intent cap (#191), lifting the Mac.c benchmark sample from 14 to 19. It reads the `suspicious-strings` windows (one read per file) and has no Apple-signature exclusion.
 
 ---
