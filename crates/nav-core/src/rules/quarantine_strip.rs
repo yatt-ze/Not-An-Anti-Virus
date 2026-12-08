@@ -448,8 +448,8 @@ const MAX_MKTEMP: usize = 64;
 /// `line` with each `$(mktemp …)` / `` `mktemp …` `` replaced by a path that
 /// is distinct per call (`mktemp_path`, numbered from `counter`). Linear: each
 /// opener looks at most `MAX_MKTEMP_SPAN` bytes ahead. Openers inside single
-/// quotes, and calls holding another `$(` or backtick, a command separator or
-/// an unbalanced quote, are left as is.
+/// quotes, and calls holding another `$(` or backtick, a line break or an
+/// unbalanced quote, are left as is.
 fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, str> {
     if !line.contains("mktemp") {
         return std::borrow::Cow::Borrowed(line);
@@ -492,11 +492,7 @@ fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, 
         };
         let args = &line[open + 6..open + end];
         let odd = |q: char| args.matches(q).count() % 2 == 1;
-        if args.contains("$(")
-            || args.contains(['`', ';', '&', '|', '\n', '\r'])
-            || odd('\'')
-            || odd('"')
-        {
+        if args.contains("$(") || args.contains(['`', '\n', '\r']) || odd('\'') || odd('"') {
             i += 1;
             continue;
         }
@@ -514,12 +510,16 @@ fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, 
 /// explicit template path, else `-p DIR` / `--tmpdir=DIR` or the temp dir
 /// plus a fresh `.mktempN` name.
 fn mktemp_path(args: &str, counter: &mut usize) -> String {
+    // Only the mktemp command itself: stop at `||`, `&&`, `|` or `;`.
     let mut words = args
         .split_whitespace()
+        .take_while(|w| !w.starts_with([';', '&', '|']))
         .map(|w| w.trim_matches(|c| c == '"' || c == '\''));
     let (mut dir, mut template) = (None, None);
     while let Some(w) = words.next() {
-        if let Some(d) = w.strip_prefix("--tmpdir=") {
+        if w.contains(['<', '>']) {
+            continue;
+        } else if let Some(d) = w.strip_prefix("--tmpdir=") {
             dir = Some(d);
         } else if w == "-p" {
             dir = words.next();
@@ -1394,9 +1394,7 @@ mod tests {
         assert_eq!(subst_mktemp(tick, &mut n), tick);
         for odd in [
             "'$(mktemp)'",
-            "$(mktemp -p a;b)",
-            "$(mktemp -p a&b)",
-            "$(mktemp -p a|b)",
+            "$(mktemp -p a\nb)",
             "$(mktemp 'x)",
             "$(mktemp \"x)",
         ] {
@@ -1408,6 +1406,20 @@ mod tests {
         assert_eq!(subst_mktemp("a $(mktempx) b", &mut n), "a $(mktempx) b");
         assert_eq!(subst_mktemp("a $(mktemp -d", &mut n), "a $(mktemp -d");
         assert_eq!(subst_mktemp("a `mktemp", &mut n), "a `mktemp");
+    }
+
+    /// Redirections and `||` fallbacks inside the call keep its temp meaning.
+    #[test]
+    fn mktemp_fallbacks() {
+        let tail = "; curl -o $T U; xattr -c $T; chmod +x $T; $T";
+        for call in [
+            "T=$(mktemp -d 2>&1)",
+            "T=$(mktemp -d 2>/dev/null)",
+            "T=$(mktemp -d 2>/dev/null || echo /opt/y)",
+            "T=$(mktemp /tmp/x.XXXX || exit 1)",
+        ] {
+            assert_eq!(weight(&format!("{call}{tail}")), 15, "{call}");
+        }
     }
 
     /// `mktemp` into another directory is not a temp dir.
