@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.106 (2026-12-09):** §5.2: `launchd-persistence-plist` no longer scores "job plist staged inside an .app bundle / on a mounted volume" (10) for a SIP-protected file, using the same test as #482's text-rule skip. macOS keeps 12 job plists in its own app bundles under `/System/Library/CoreServices` and `/Library/Apple`; FolderActionsDispatcher and PreloginSystemBannerRenderer scored 18 (Notify) with `RunAtLoad`+`KeepAlive`, and the other 10 scored 10. With SIP on they score 8 and 0. Only the location finding is dropped: the content findings (hidden or unusual program path, inline loader, beaconing interval, differing repeats) still score, since SIP bypasses exist (#485).
+
+---
+
 **Changelog from v1.105 (2026-12-08):** §5.2: `suspicious-strings`, `credential-phish`, `credential-stores` and `terminal-kill` skip SIP-protected files (#482): the opened file carries `SF_RESTRICTED`, sits on the boot volume, and `csrutil status` reports SIP fully enabled. Apple's XProtect.bundle YARA files (`XPScripts.yr`, `XProtect.yara`) scored Notify on these rules; `codesign --verify` rejects that bundle's seal as obsolete, so the bundle-seal option from the issue would have needed NAV's own seal verifier. Only the text rules skip: other rules still judge these files, since SIP bypasses exist. A scan of `/Library/Apple` (1,148 files) goes from 2 Notify to 0.
 
 ---

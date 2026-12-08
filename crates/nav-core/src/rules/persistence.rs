@@ -125,8 +125,9 @@ impl Rule for LaunchdPersistenceRule {
             ));
         }
         // Location heuristics need a real path — container-extracted content's
-        // "path" is a label this crate invented.
-        if ctx.is_file_backed() {
+        // "path" is a label this crate invented. A SIP-protected file was not
+        // staged by a dropper (§5.2, #485).
+        if ctx.is_file_backed() && !super::codesign::sip_protected(ctx) {
             if let Some(place) = staged_location(&ctx.path) {
                 findings.push((10, format!("launchd job plist staged {place}")));
             }
@@ -869,6 +870,29 @@ mod tests {
         .unwrap()
         .expect("fires");
         assert!(sig.description.contains("staged inside an .app bundle"));
+    }
+
+    /// With SIP on, a restricted plist loses only the "staged" finding (#485).
+    #[test]
+    fn sip_restricted_not_staged() {
+        let body = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.apple.x</string>
+            <key>Program</key><string>/System/Library/CoreServices/X.app/Contents/MacOS/X</string>
+            <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+        </dict></plist>"#;
+        let path = "/System/Library/CoreServices/X.app/Contents/Resources/com.apple.x.plist";
+        let sip = super::super::codesign::sip_enabled();
+        for restricted in [false, true] {
+            let sig = LaunchdPersistenceRule
+                .evaluate(&ScanContext {
+                    restricted,
+                    ..ctx(path, body)
+                })
+                .unwrap()
+                .expect("RunAtLoad + KeepAlive still scores");
+            let staged = sig.description.contains("staged");
+            assert_eq!(staged, !(restricted && sip), "restricted={restricted}");
+        }
     }
 
     #[test]
