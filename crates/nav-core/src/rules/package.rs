@@ -300,7 +300,7 @@ impl InstallerScriptRule {
 
 /// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
 /// work charged to `ctx`.
-fn parse_within(
+pub(super) fn parse_within(
     ctx: &ScanContext,
     content: &[u8],
     limits: &xar::XarLimits,

@@ -678,6 +678,9 @@ impl Rule for RevokedSignatureRule {
         }
         let content = ctx.content.as_deref().ok_or(RuleOutcome::NotApplicable)?;
         if crate::xar::has_xar_magic(content) {
+            if pkg_is_unsigned(ctx, content) {
+                return Ok(None);
+            }
             return Ok(run_pkg_check(ctx)?
                 .then(|| revoked_signal("installer signing certificate has been revoked")));
         }
@@ -710,9 +713,23 @@ fn revoked_signal(description: &str) -> MatchedSignal {
     }
 }
 
+/// True iff `content` parses completely as a xar with no plausible
+/// signature, so there is no certificate to revoke and no spawn is needed.
+/// Any doubt (unparsed, incomplete, signature present) is `false`.
+fn pkg_is_unsigned(ctx: &ScanContext, content: &[u8]) -> bool {
+    let Some(archive) =
+        super::package::parse_within(ctx, content, &crate::xar::XarLimits::default())
+    else {
+        return false;
+    };
+    let source_len = ctx.file_len.unwrap_or(content.len() as u64);
+    archive.is_complete() && !archive.has_plausible_signature(source_len)
+}
+
 /// Runs `pkgutil --check-signature` on a flat package and reports whether it
 /// says the signature is revoked. Bound to the scanned object like
-/// [`run_codesign_verify`]; `NotApplicable` if the tool could not report.
+/// [`run_codesign_verify`]; `NotApplicable` if the tool could not report or
+/// its output had no `Status:` line.
 fn run_pkg_check(ctx: &ScanContext) -> Result<bool, RuleOutcome> {
     if !path_is_line_safe(&ctx.path) {
         return Err(RuleOutcome::NotApplicable);
@@ -720,17 +737,21 @@ fn run_pkg_check(ctx: &ScanContext) -> Result<bool, RuleOutcome> {
     let stdout = ctx
         .run_object_bound(|| spawn_pkg_check(&ctx.path).ok())
         .ok_or(RuleOutcome::NotApplicable)?;
-    Ok(indicates_pkg_revocation(&stdout))
+    pkg_revocation(&stdout).ok_or(RuleOutcome::NotApplicable)
 }
 
-/// True iff a line of `pkgutil --check-signature` output is exactly
-/// `Status: revoked signature`.
-fn indicates_pkg_revocation(stdout: &str) -> bool {
+/// `Some(true)` iff a line of `pkgutil --check-signature` output is exactly
+/// `Status: revoked signature`; `None` if there is no `Status:` line at all.
+fn pkg_revocation(stdout: &str) -> Option<bool> {
     // The only line echoing sample-controlled text is `Package "<name>":`,
     // which a line-safe path can't turn into a Status line.
-    stdout
+    let mut statuses = stdout
         .lines()
-        .any(|line| line.trim() == "Status: revoked signature")
+        .map(str::trim)
+        .filter(|line| line.starts_with("Status:"))
+        .peekable();
+    statuses.peek()?;
+    Some(statuses.any(|line| line == "Status: revoked signature"))
 }
 
 /// `pkgutil` exits non-zero for unsigned and revoked packages alike, so only
@@ -1970,22 +1991,49 @@ mod tests {
     #[test]
     fn pkg_revoked_status() {
         let out = "Package \"FileRipple.pkg\":\n   Status: revoked signature\n   Signed with a trusted timestamp on: 2025-07-27 12:16:42 +0000\n   Certificate Chain:\n    1. Developer ID Installer: X\n";
-        assert!(indicates_pkg_revocation(out));
+        assert_eq!(pkg_revocation(out), Some(true));
     }
 
     /// Unsigned, validly signed, and a package named to mimic the status
-    /// text must not match.
+    /// text are clean; output with no `Status:` line is not a verdict.
     #[test]
     fn pkg_other_status() {
-        assert!(!indicates_pkg_revocation(
-            "Package \"a.pkg\":\n   Status: no signature\n"
-        ));
-        assert!(!indicates_pkg_revocation(
-            "Package \"a.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n"
-        ));
-        assert!(!indicates_pkg_revocation(
-            "Package \"x Status: revoked signature\":\n   Status: no signature\n"
-        ));
+        assert_eq!(
+            pkg_revocation("Package \"a.pkg\":\n   Status: no signature\n"),
+            Some(false)
+        );
+        assert_eq!(
+            pkg_revocation(
+                "Package \"a.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            pkg_revocation("Package \"x Status: revoked signature\":\n   Status: no signature\n"),
+            Some(false)
+        );
+        assert_eq!(pkg_revocation(""), None);
+        assert_eq!(pkg_revocation("garbage\nStatus-ish\n"), None);
+    }
+
+    /// A path with a line break could forge report lines, so it is not checked.
+    #[test]
+    fn pkg_newline_path() {
+        let c = ctx("a\nb.pkg", b"xar!\x00\x1c\x00\x01");
+        assert!(matches!(run_pkg_check(&c), Err(RuleOutcome::NotApplicable)));
+    }
+
+    /// A complete unsigned xar skips the spawn; a truncated header does not.
+    #[test]
+    fn pkg_unsigned_skips() {
+        let body = std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/xar/benign.pkg"),
+        )
+        .unwrap();
+        let c = ctx("a.pkg", &body);
+        assert!(pkg_is_unsigned(&c, &body));
+        let c = ctx("b.pkg", b"xar!\x00\x1c\x00\x01");
+        assert!(!pkg_is_unsigned(&c, b"xar!\x00\x1c\x00\x01"));
     }
 
     /// An unsigned package is checked for real and reports nothing.
