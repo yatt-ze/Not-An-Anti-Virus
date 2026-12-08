@@ -20,7 +20,7 @@ const HIDDEN_ANSWER: usize = 0;
 const DSCL_AUTHONLY: usize = 1;
 const ECHO_SUDO: usize = 2;
 
-const GROUP_NAMES: [&str; 5] = ["keychain", "browser", "wallet", "messaging", "notes"];
+pub(super) const GROUP_NAMES: [&str; 5] = ["keychain", "browser", "wallet", "messaging", "notes"];
 
 struct Needle {
     text: &'static [u8],
@@ -116,8 +116,23 @@ pub(super) struct PhishHits {
 }
 
 impl PhishHits {
-    fn matched(&self) -> bool {
-        self.traits.iter().any(|&t| t) && self.groups.iter().filter(|&&g| g).count() >= MIN_GROUPS
+    pub(super) fn matched(&self) -> bool {
+        self.traits.iter().any(|&t| t) && self.group_count() >= MIN_GROUPS
+    }
+
+    /// Distinct target groups seen so far.
+    pub(super) fn group_count(&self) -> usize {
+        self.groups.iter().filter(|&&g| g).count()
+    }
+
+    /// Names of the target groups seen so far.
+    pub(super) fn group_names(&self) -> Vec<&'static str> {
+        GROUP_NAMES
+            .iter()
+            .zip(&self.groups)
+            .filter(|(_, &g)| g)
+            .map(|(n, _)| *n)
+            .collect()
     }
 }
 

@@ -9,6 +9,7 @@ use crate::model::{MatchedSignal, SignalCategory};
 mod codesign;
 mod container;
 mod credential_phish;
+mod credential_stores;
 mod entropy;
 mod image_root;
 mod macho_structure;
@@ -31,6 +32,7 @@ pub use container::{
     UNINSPECTED_CONTAINER_ID,
 };
 pub use credential_phish::CredentialPhishRule;
+pub use credential_stores::CredentialStoresRule;
 pub use entropy::HighEntropyRule;
 pub use image_root::DiskImageRootRule;
 pub use macho_structure::MachOStructureRule;
@@ -158,6 +160,7 @@ pub fn default_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(HighEntropyRule),
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
+        Box::new(CredentialStoresRule),
         Box::new(QuarantineStripRule),
         Box::new(TerminalKillRule),
         Box::new(UnsignedBinaryRule),
@@ -187,6 +190,7 @@ pub fn embedded_content_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(HighEntropyRule),
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
+        Box::new(CredentialStoresRule),
         Box::new(QuarantineStripRule),
         Box::new(TerminalKillRule),
         Box::new(LaunchdPersistenceRule),
