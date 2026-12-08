@@ -29,8 +29,9 @@ pub const MAX_STREAM_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
 /// A best-effort stable identity for a file on disk, captured at load so an
 /// external check (codesign/spctl), which must run by path, can confirm the
 /// path still names the object read (§11.7). The re-check runs *after* the
-/// tool, so it narrows, not closes, that window: a swap reverted before it, or
-/// a same-size, same-mtime swap into a reused inode, goes unseen.
+/// tool, so it narrows, not closes, that window. ctime catches an in-place
+/// rewrite with mtime restored and a rename swap-and-back (#380), down to the
+/// filesystem's timestamp granularity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectIdentity {
     pub dev: u64,
@@ -38,6 +39,8 @@ pub struct ObjectIdentity {
     pub size: u64,
     pub mtime_secs: i64,
     pub mtime_nanos: i64,
+    pub ctime_secs: i64,
+    pub ctime_nanos: i64,
 }
 
 impl ObjectIdentity {
@@ -55,6 +58,8 @@ impl ObjectIdentity {
             size: md.size(),
             mtime_secs: md.mtime(),
             mtime_nanos: md.mtime_nsec(),
+            ctime_secs: md.ctime(),
+            ctime_nanos: md.ctime_nsec(),
         }
     }
 }
@@ -834,6 +839,47 @@ mod tests {
         assert_eq!(ctx.run_object_bound(|| Some(())), None);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&aside);
+    }
+
+    /// A same-size rewrite during the tool run that restores mtime exactly
+    /// still changes ctime, so the result drops (#380).
+    #[test]
+    fn recheck_refuses_mtime_restore() {
+        let path = write_temp_file("recheck-mtime", b"original bytes");
+        let ctx = ScanContext::load(&path);
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let rewrite = || {
+            past_timestamp_tick();
+            std::fs::write(&path, b"attacker bytes").unwrap();
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(mtime).unwrap();
+            Some(())
+        };
+        assert_eq!(ctx.run_object_bound(rewrite), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Renaming the original aside and back during the tool run keeps its
+    /// inode, size and mtime but changes ctime, so the result drops (#380).
+    #[test]
+    fn recheck_refuses_swap_back() {
+        let path = write_temp_file("recheck-swap", b"original bytes");
+        let ctx = ScanContext::load(&path);
+        let aside = path.with_extension("aside");
+        let swap = || {
+            past_timestamp_tick();
+            std::fs::rename(&path, &aside).unwrap();
+            std::fs::write(&path, b"attacker bytes").unwrap();
+            std::fs::rename(&aside, &path).unwrap();
+            Some(())
+        };
+        assert_eq!(ctx.run_object_bound(swap), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Linux takes ctime from a coarse clock; step past a tick so it moves.
+    fn past_timestamp_tick() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
     /// The held root still reaches the original file after its directory is
