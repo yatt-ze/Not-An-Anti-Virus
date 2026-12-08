@@ -565,6 +565,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_curl_pipe_osascript.sh": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_exec_curl.js": {
     "score": 19,
     "recommendation": "notify",
