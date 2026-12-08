@@ -30,6 +30,9 @@ const MAX_VARS: usize = 64;
 const MAX_CANDIDATES: usize = 4;
 /// Texts one token fans out to through variable candidates.
 const MAX_VARIANTS: usize = 8;
+/// Command bytes re-run for extra variants per scan; past it commands run once
+/// on their raw tokens.
+const MAX_FAN_BYTES: usize = 8 * 1024 * 1024;
 /// Bytes of a variable name; longer names are never tracked.
 const MAX_VAR_NAME: usize = 64;
 /// Bytes of a variable's value kept.
@@ -57,9 +60,12 @@ struct Chain {
     runs: Vec<(String, bool)>,
     cwd_temp: bool,
     commands: usize,
-    /// Shell assignments: per name the last `MAX_CANDIDATES` distinct values,
-    /// since a branch may never have run. Values are already expanded.
+    /// Shell assignments: per name its first value and latest distinct ones
+    /// (`MAX_CANDIDATES` in all), since a branch may never have run. Values
+    /// are already expanded.
     vars: Vec<(String, Vec<String>)>,
+    /// Bytes of command text re-run for extra variants so far.
+    fan_bytes: usize,
     /// `mktemp` stand-ins handed out so far; each call is its own file.
     mktemps: usize,
     /// The current command's `cd` reached a temp dir in some variant.
@@ -83,7 +89,9 @@ fn candidates<'a>(vars: &'a [(String, Vec<String>)], name: &str) -> Vec<&'a str>
 /// Up to `MAX_VARIANTS` texts for `t`, each `$NAME` / `${NAME}` naming a known
 /// variable replaced by one of its candidates, once (values are not
 /// re-expanded). A variant past `MAX_EXPANDED` stops expanding; the rest is
-/// copied as is. Always holds at least one text.
+/// copied as is. Always holds at least one text. Variants are only copied when
+/// the fan-out grows (at most `log2(MAX_VARIANTS)` times); every other
+/// reference appends in place.
 fn expand_variants(t: &str, vars: &[(String, Vec<String>)]) -> Vec<String> {
     if !t.contains('$') {
         return vec![t.to_string()];
@@ -92,7 +100,18 @@ fn expand_variants(t: &str, vars: &[(String, Vec<String>)]) -> Vec<String> {
     let mut out = vec![String::with_capacity(t.len())];
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'$' && out.iter().all(|v| v.len() < MAX_EXPANDED) {
+        let dollar = b[i..]
+            .iter()
+            .position(|&c| c == b'$')
+            .map_or(b.len(), |p| i + p);
+        for v in &mut out {
+            v.push_str(&t[i..dollar]);
+        }
+        i = dollar;
+        if i >= b.len() {
+            break;
+        }
+        if out.iter().all(|v| v.len() < MAX_EXPANDED) {
             let braced = b.get(i + 1) == Some(&b'{');
             let start = i + 1 + usize::from(braced);
             let len = b[start..]
@@ -104,33 +123,46 @@ fn expand_variants(t: &str, vars: &[(String, Vec<String>)]) -> Vec<String> {
             if closed && len > 0 && !b[start].is_ascii_digit() {
                 let cands = candidates(vars, &t[start..end]);
                 if !cands.is_empty() {
-                    let mut next = Vec::new();
-                    'fan: for v in &out {
-                        for c in &cands {
-                            if next.len() >= MAX_VARIANTS {
-                                break 'fan;
-                            }
-                            next.push(format!("{v}{c}"));
-                        }
-                    }
-                    out = next;
+                    append_candidates(&mut out, &cands);
                     i = end + usize::from(braced);
                     continue;
                 }
             }
         }
-        let ch = t[i..].chars().next().unwrap_or('\u{fffd}');
         for v in &mut out {
-            v.push(ch);
+            v.push('$');
         }
-        i += ch.len_utf8();
+        i += 1;
     }
     out
 }
 
+/// Appends `cands` to `out`: in place for one candidate or a full fan-out,
+/// else the cross product, cut at `MAX_VARIANTS`.
+fn append_candidates(out: &mut Vec<String>, cands: &[&str]) {
+    if let [only] = cands {
+        out.iter_mut().for_each(|v| v.push_str(only));
+    } else if out.len() >= MAX_VARIANTS {
+        for (j, v) in out.iter_mut().enumerate() {
+            v.push_str(cands[j % cands.len()]);
+        }
+    } else {
+        let mut next = Vec::with_capacity(MAX_VARIANTS);
+        'fan: for v in out.iter() {
+            for c in cands {
+                if next.len() >= MAX_VARIANTS {
+                    break 'fan;
+                }
+                next.push(format!("{v}{c}"));
+            }
+        }
+        *out = next;
+    }
+}
+
 /// Remembers `NAME=value` from each assignment word of `words`. A name keeps
-/// its last `MAX_CANDIDATES` distinct values; a new name is dropped once
-/// `MAX_VARS` are held.
+/// its first value and its latest `MAX_CANDIDATES - 1` distinct ones; a new
+/// name is dropped once `MAX_VARS` are held.
 fn record_assignments(words: &[String], chain: &mut Chain) {
     for w in words.iter().filter(|w| is_assignment(w)) {
         let Some((name, value)) = w.split_once('=') else {
@@ -143,7 +175,7 @@ fn record_assignments(words: &[String], chain: &mut Chain) {
         if let Some((_, c)) = chain.vars.iter_mut().find(|(n, _)| n == name) {
             if !c.contains(&value) {
                 if c.len() >= MAX_CANDIDATES {
-                    c.remove(0);
+                    c.remove(1);
                 }
                 c.push(value);
             }
@@ -174,6 +206,11 @@ pub(super) fn scan(bytes: &[u8], hits: &mut StripHits) {
 fn analyse(text: &str) -> Option<(i32, String)> {
     let mut chain = Chain::default();
     run_text(text, 0, &mut chain);
+    best_match(&chain)
+}
+
+/// Weight and target of the strongest chain recorded in `chain`.
+fn best_match(chain: &Chain) -> Option<(i32, String)> {
     let mut best: Option<(i32, String)> = None;
     for (target, in_temp) in &chain.downloads {
         if !in_temp
@@ -410,8 +447,9 @@ const MAX_MKTEMP: usize = 64;
 
 /// `line` with each `$(mktemp …)` / `` `mktemp …` `` replaced by a path that
 /// is distinct per call (`mktemp_path`, numbered from `counter`). Linear: each
-/// opener looks at most `MAX_MKTEMP_SPAN` bytes ahead. A call holding another
-/// `$(` or backtick is left as is.
+/// opener looks at most `MAX_MKTEMP_SPAN` bytes ahead. Openers inside single
+/// quotes, and calls holding another `$(` or backtick, a command separator or
+/// an unbalanced quote, are left as is.
 fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, str> {
     if !line.contains("mktemp") {
         return std::borrow::Cow::Borrowed(line);
@@ -419,7 +457,21 @@ fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, 
     let b = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let (mut copied, mut i, mut n) = (0, 0, 0);
+    let (mut single, mut double) = (false, false);
     while i < b.len() && n < MAX_MKTEMP {
+        match b[i] {
+            b'\\' if !single => {
+                i += 2;
+                continue;
+            }
+            b'\'' if !double => single = !single,
+            b'"' if !single => double = !double,
+            _ => {}
+        }
+        if single {
+            i += 1;
+            continue;
+        }
         let (open, close) = match b[i] {
             b'$' if b.get(i + 1) == Some(&b'(') => (i + 2, b')'),
             b'`' => (i + 1, b'`'),
@@ -439,7 +491,12 @@ fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, 
             continue;
         };
         let args = &line[open + 6..open + end];
-        if args.contains("$(") || args.contains('`') {
+        let odd = |q: char| args.matches(q).count() % 2 == 1;
+        if args.contains("$(")
+            || args.contains(['`', ';', '&', '|', '\n', '\r'])
+            || odd('\'')
+            || odd('"')
+        {
             i += 1;
             continue;
         }
@@ -525,12 +582,20 @@ const SUDO_ARG_FLAGS: [&str; 8] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U
 /// token's `i`-th text (wrapping), so every candidate of a rebound variable
 /// is tried and no assignment can hide a step.
 fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
-    let toks = tokens(truncate(piece, MAX_COMMAND_BYTES));
-    let per: Vec<Vec<String>> = toks
-        .iter()
-        .map(|t| expand_variants(t, &chain.vars))
-        .collect();
-    let n = per.iter().map(Vec::len).max().unwrap_or(1);
+    let piece = truncate(piece, MAX_COMMAND_BYTES);
+    let toks = tokens(piece);
+    let per: Vec<Vec<String>> = if chain.fan_bytes < MAX_FAN_BYTES {
+        toks.iter()
+            .map(|t| expand_variants(t, &chain.vars))
+            .collect()
+    } else {
+        toks.into_iter().map(|t| vec![t]).collect()
+    };
+    // Each extra variant is charged to the command and byte budgets.
+    let room = MAX_COMMANDS.saturating_sub(chain.commands);
+    let n = per.iter().map(Vec::len).max().unwrap_or(1).min(1 + room);
+    chain.commands += n - 1;
+    chain.fan_bytes += piece.len() * (n - 1);
     chain.cd_temp = false;
     for i in 0..n {
         let variant = per.iter().map(|p| p[i % p.len()].clone()).collect();
@@ -1155,13 +1220,15 @@ mod tests {
         // An env assignment prefixing a command is not remembered.
         let prefix = "F=/tmp/x curl -o /dev/null U\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
         assert_eq!(weight(prefix), 0);
-        // Only the last MAX_CANDIDATES values are kept.
+        // The first value is sticky; a flood evicts only later ones.
         let mut flood = String::from("F=/tmp/x\n");
-        for i in 0..MAX_CANDIDATES {
-            flood.push_str(&format!("F=$HOME/{i}\n"));
+        for i in 0..20 {
+            flood.push_str(&format!("false && F=$HOME/{i}\n"));
         }
         flood.push_str("curl -o $F U; xattr -c $F; chmod +x $F; $F");
-        assert_eq!(weight(&flood), 0);
+        assert_eq!(weight(&flood), 15);
+        let late = flood.replace("F=/tmp/x\n", "F=$HOME/first\nF=/tmp/x\n");
+        assert_eq!(weight(&late), 0);
     }
 
     /// An assignment the shell may skip never hides a temp-dir step.
@@ -1208,7 +1275,38 @@ mod tests {
         let mut chain = Chain::default();
         run_text(&many, 0, &mut chain);
         assert_eq!(chain.vars[0].1.len(), MAX_CANDIDATES);
+        assert_eq!(chain.vars[0].1[0], "/tmp/0");
         assert_eq!(chain.vars[0].1[MAX_CANDIDATES - 1], "/tmp/19");
+    }
+
+    /// Variants are charged to the command and byte budgets, so nested
+    /// `sh -c` over a many-valued variable stays bounded.
+    #[test]
+    fn fanout_budget() {
+        let p = "$A".repeat(2000);
+        let line = format!("sh -c \"sh -c 'sh -c \\\"sh -c {p}\\\" {p}' {p}\" {p}\n");
+        let text = format!("A='$A'\nA=1\nA=2\nA=3\n{}", line.repeat(200));
+        let mut chain = Chain::default();
+        run_text(&text, 0, &mut chain);
+        assert!(chain.fan_bytes > 0);
+        assert!(chain.commands <= MAX_COMMANDS);
+        assert!(chain.fan_bytes <= MAX_FAN_BYTES + MAX_VARIANTS * MAX_COMMAND_BYTES);
+    }
+
+    /// With the fan-out budget spent, commands run once on their raw tokens.
+    #[test]
+    fn fanout_spent() {
+        let mut chain = Chain {
+            fan_bytes: MAX_FAN_BYTES,
+            ..Chain::default()
+        };
+        run_text("TMPDIR=$HOME/t\nF=/tmp/x\nF=/opt/x", 0, &mut chain);
+        run_text(
+            "curl -o $TMPDIR/x U; xattr -c $TMPDIR/x; chmod +x $TMPDIR/x; $TMPDIR/x",
+            0,
+            &mut chain,
+        );
+        assert_eq!(best_match(&chain).map(|(w, _)| w), Some(15));
     }
 
     /// Fan-out and output are bounded and values are not re-expanded.
@@ -1278,6 +1376,10 @@ mod tests {
         let tick =
             "curl -o /tmp/x U; echo '`mktemp'; xattr -c /tmp/x; chmod +x /tmp/x; /tmp/x; echo '`'";
         assert_eq!(weight(tick), 15);
+        // The temp meaning comes from a substitution earlier on the line.
+        let late =
+            "T=$(mktemp); curl -o $T U; echo '$(mktemp '; xattr -c $T; chmod +x $T; $T; echo ')'";
+        assert_eq!(weight(late), 15);
         let ws = "curl -o /tmp/x U; echo \"$(mktemp \"; xattr -c /tmp/x; chmod +x /tmp/x; /tmp/x; echo \")\"";
         assert_eq!(weight(ws), 15);
     }
@@ -1290,7 +1392,19 @@ mod tests {
         assert_eq!(subst_mktemp(nested, &mut n), nested);
         let tick = "x=$(mktemp -p `dirname y`) z";
         assert_eq!(subst_mktemp(tick, &mut n), tick);
+        for odd in [
+            "'$(mktemp)'",
+            "$(mktemp -p a;b)",
+            "$(mktemp -p a&b)",
+            "$(mktemp -p a|b)",
+            "$(mktemp 'x)",
+            "$(mktemp \"x)",
+        ] {
+            assert_eq!(subst_mktemp(odd, &mut n), odd, "{odd}");
+        }
         assert_eq!(n, 0);
+        let ok = subst_mktemp("\"$(mktemp -d)\" '$(mktemp)' `mktemp`", &mut n);
+        assert_eq!(ok, "\"$TMPDIR/.mktemp1\" '$(mktemp)' $TMPDIR/.mktemp2");
         assert_eq!(subst_mktemp("a $(mktempx) b", &mut n), "a $(mktempx) b");
         assert_eq!(subst_mktemp("a $(mktemp -d", &mut n), "a $(mktemp -d");
         assert_eq!(subst_mktemp("a `mktemp", &mut n), "a `mktemp");
