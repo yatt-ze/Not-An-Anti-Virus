@@ -480,6 +480,10 @@ fn osascript_reads_stdin(line: &[u8], mut i: usize) -> bool {
         let Some((token, end)) = shell_token(line, i) else {
             return true;
         };
+        // `2>/dev/null`: the digits name a descriptor, the redirection ends the words.
+        if matches!(line.get(end), Some(b'<' | b'>')) && token.iter().all(u8::is_ascii_digit) {
+            return true;
+        }
         i = skip_blanks(line, end);
         match token {
             b"-e" => return false,
@@ -1477,7 +1481,14 @@ mod tests {
             "curl x | osascript -l JavaScript -",
             OSASCRIPT_DOWNLOAD
         ));
-        assert!(fires("curl x | osascript; echo done", OSASCRIPT_DOWNLOAD));
+        for t in [
+            "curl x | osascript; echo done",
+            "curl x | osascript 2>/dev/null",
+            "curl x | osascript >/dev/null 2>&1",
+            "curl x | osascript | tee log",
+        ] {
+            assert!(fires(t, OSASCRIPT_DOWNLOAD), "{t}");
+        }
         assert!(fires("echo x | base64 -d | osascript", DECODE_TO_SHELL));
         // osascript ignores stdin when given -e or a script file.
         for t in [
