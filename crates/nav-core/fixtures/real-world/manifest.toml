@@ -1313,6 +1313,396 @@ bytes = 675840
 expected = "no-action/complete"
 
 [[sample]]
+id = "shlayer-02"
+category = "adware"
+scope = "in"
+family = "Shlayer"
+archive = "Shlayer.zip"
+archive_sha256 = "0bea02b1531a9814c89bbb8185a615379e44514c68294024675ff071ed886912"
+member = "Shlayer/Install.dmg"
+kind = "dmg"
+sha256 = "f5e6b93eb5979518df4bb5e9edadd2630317da0986da771c085b653a52f8fcd8"
+bytes = 196022
+expected = "no-action/complete"
+
+[[sample]]
+id = "shlayer-03"
+category = "adware"
+scope = "in"
+family = "Shlayer"
+archive = "Shlayer.zip"
+archive_sha256 = "0bea02b1531a9814c89bbb8185a615379e44514c68294024675ff071ed886912"
+member = "Shlayer/notarized/AdobeFlashPlayerInstaller.dmg"
+kind = "dmg"
+sha256 = "97b11ae80b8d4de5c6875de2cc7c164d837f94f8ae313a57fb45cee6c6a1fef8"
+bytes = 253834
+expected = "no-action/complete"
+
+[[sample]]
+id = "shlayer-04"
+category = "adware"
+scope = "in"
+family = "Shlayer"
+archive = "Shlayer.zip"
+archive_sha256 = "0bea02b1531a9814c89bbb8185a615379e44514c68294024675ff071ed886912"
+member = "Shlayer/notarized/MediaPlayer.dmg"
+kind = "dmg"
+sha256 = "b274f9f28fe11e14f5f3d4724e2396d206965714527929502102f1d10c2259f6"
+bytes = 254026
+expected = "no-action/complete"
+
+[[sample]]
+id = "genieo-02"
+category = "adware"
+scope = "in"
+family = "Genieo (InstallMac)"
+archive = "Genieo (InstallMac).zip"
+archive_sha256 = "1e9cae56f295c79cc4f6e10960337d02b6c582e1309aa5f8eb1ad500cf124741"
+member = "Genieo (InstallMac)/Genieo"
+kind = "macho"
+sha256 = "67279cc27e12309766cf045c2e499a92fe31017acec7586912275f3933cad366"
+bytes = 1175440
+expected = "no-action/complete"
+
+[[sample]]
+id = "conduit-02"
+category = "adware"
+scope = "in"
+family = "Conduit (Trovi, VSearch)"
+archive = "Conduit (Trovi, VSearch).zip"
+archive_sha256 = "8754c04e4848d2f37c90f24d30f1cda1329baaeb0d8c281fa80b648bd7b92076"
+member = "Conduit (Trovi, VSearch)/ConduitNPAPIPlugin.plugin"
+kind = "bundle"
+tree_sha256 = "89c06ee06735f3ba1e7716607fd1c57b5d35b51bdf1356b3782f223db7a7092e"
+bytes = 51156
+expected = "no-action/complete"
+
+[[sample]]
+id = "mughthesec-02"
+category = "adware"
+scope = "in"
+family = "Mughthesec"
+archive = "Mughthesec.zip"
+archive_sha256 = "e845b3e63dde6d47b37dd0c91fd1ad67f7b01e4e08956ee5759d7fbdbc97055a"
+member = "Mughthesec/Mughthesec"
+kind = "macho"
+sha256 = "939bba329de7b21b04704bd6832951f94ef98116cb46c72dbf6d2053d892d6ba"
+bytes = 2700424
+expected = "no-action/complete"
+
+[[sample]]
+id = "mughthesec-03"
+category = "adware"
+scope = "in"
+family = "Mughthesec"
+archive = "Mughthesec.zip"
+archive_sha256 = "e845b3e63dde6d47b37dd0c91fd1ad67f7b01e4e08956ee5759d7fbdbc97055a"
+member = "Mughthesec/Installer.app"
+kind = "app"
+tree_sha256 = "6f7e04e02de7da51c5cff91acd289d9a6e72c8124d0dbd79e70bbe8b9bcda44d"
+bytes = 1096992
+expected = "notify/partial"
+
+[[sample]]
+id = "digitstealer-03"
+category = "stealer"
+scope = "in"
+family = "DigitStealer"
+archive = "DigitStealer.zip"
+archive_sha256 = "9e50bc286877d27523438ce6e077d818f5a5123922036016e41030bb9c7fab50"
+member = "DigitStealer/installerScript"
+kind = "script"
+sha256 = "fb237b161fe39322440f5e7e5f8cce5f969ebe179a81342aec94c0697a0bd364"
+bytes = 2551
+expected = "notify/complete"
+
+[[sample]]
+id = "digitstealer-04"
+category = "stealer"
+scope = "in"
+family = "DigitStealer"
+archive = "DigitStealer.zip"
+archive_sha256 = "9e50bc286877d27523438ce6e077d818f5a5123922036016e41030bb9c7fab50"
+member = "DigitStealer/launchAgentInstaller"
+kind = "plist"
+sha256 = "5420a25fdd6cb6484ab3687c6bba750b40007730eb4232088b668eff0de2c072"
+bytes = 834
+expected = "no-action/complete"
+
+[[sample]]
+id = "keysteal-02"
+category = "stealer"
+scope = "in"
+family = "KeySteal"
+archive = "KeySteal.zip"
+archive_sha256 = "88e38541f497f413ea5f89b14811b35a490adcaa1fffe0529e985682bed4c40e"
+member = "KeySteal/Google Chrome"
+kind = "macho"
+sha256 = "f5b4a388fee4183dfa46908000c5c50dceb4bf8025c4cfcb4d478c5d03833202"
+bytes = 230464
+expected = "no-action/complete"
+
+[[sample]]
+id = "keysteal-03"
+category = "stealer"
+scope = "in"
+family = "KeySteal"
+archive = "KeySteal.zip"
+archive_sha256 = "88e38541f497f413ea5f89b14811b35a490adcaa1fffe0529e985682bed4c40e"
+member = "KeySteal/ResignTool"
+kind = "macho"
+sha256 = "410da3923ea30d5fdd69b9ae69716b094d276cc609f76590369ff254f71c65da"
+bytes = 474832
+expected = "no-action/complete"
+
+[[sample]]
+id = "jscorerunner-02"
+category = "trojanized"
+scope = "in"
+family = "JSCoreRunner"
+archive = "JSCoreRunner.zip"
+archive_sha256 = "33acf49d12ef79692884623903192393fc970ee76063fc7d8a3430fa900115be"
+member = "JSCoreRunner/ManualFinder.pkg"
+kind = "pkg"
+sha256 = "9fe25221834537c56e3514460f2c42ae0415ca40449ca7b71cebd8bd0445eefd"
+bytes = 1226504
+expected = "notify/complete"
+
+[[sample]]
+id = "jscorerunner-03"
+category = "trojanized"
+scope = "in"
+family = "JSCoreRunner"
+archive = "JSCoreRunner.zip"
+archive_sha256 = "33acf49d12ef79692884623903192393fc970ee76063fc7d8a3430fa900115be"
+member = "JSCoreRunner/RosettaUpdateAuto.pkg"
+kind = "pkg"
+sha256 = "35082b383cfc0d54631bfd5cc6dc8b1dab6bbada47b28323d22aeee9e3bbabed"
+bytes = 47289
+expected = "no-action/complete"
+
+[[sample]]
+id = "proton-02"
+category = "trojanized"
+scope = "in"
+family = "Proton"
+archive = "Proton.zip"
+archive_sha256 = "73983011a961fcbdff5682986a3f871b6c1638fdc088edd21e368ba16912c7f5"
+member = "Proton/Proton.C/Elmedia Player.dmg"
+kind = "dmg"
+sha256 = "c9140c869123e0c7a4d064a9e82bb1549c3e382cdcf2c119bcbe78911915208b"
+bytes = 40571874
+expected = "notify/complete"
+
+[[sample]]
+id = "proton-03"
+category = "trojanized"
+scope = "in"
+family = "Proton"
+archive = "Proton.zip"
+archive_sha256 = "73983011a961fcbdff5682986a3f871b6c1638fdc088edd21e368ba16912c7f5"
+member = "Proton/Proton.C/Updater.app"
+kind = "app"
+tree_sha256 = "4ce3e914fc018b7fa14df73b686ecf5fa59233e55ca1030851645225d7003ef2"
+bytes = 2581913
+expected = "notify/complete"
+
+[[sample]]
+id = "proton-04"
+category = "trojanized"
+scope = "in"
+family = "Proton"
+archive = "Proton.zip"
+archive_sha256 = "73983011a961fcbdff5682986a3f871b6c1638fdc088edd21e368ba16912c7f5"
+member = "Proton/Proton.D/Symantec_Malware_Detector_4.7_mac.zip"
+kind = "zip"
+sha256 = "dcde7462b0029ed8d85334affa51187f76f7dcc023386703e691acbdcf908999"
+bytes = 2603642
+expected = "notify/partial"
+
+[[sample]]
+id = "xcsset-02"
+category = "trojanized"
+scope = "in"
+family = "XCSSET"
+archive = "XCSSET.zip"
+archive_sha256 = "68359cf878364d6f372d6e9cc302f546491abe992ed3ef60e61b5a39ec27f97b"
+member = "XCSSET/A/main.scpt"
+kind = "source"
+sha256 = "6fa938770e83ef2e177e8adf4a2ea3d2d5b26107c30f9d85c3d1a557db2aed41"
+bytes = 2394
+expected = "no-action/complete"
+
+[[sample]]
+id = "xcsset-03"
+category = "trojanized"
+scope = "in"
+family = "XCSSET"
+archive = "XCSSET.zip"
+archive_sha256 = "68359cf878364d6f372d6e9cc302f546491abe992ed3ef60e61b5a39ec27f97b"
+member = "XCSSET/B/b.sh"
+kind = "script"
+sha256 = "5a212c5ce1e0f41e721ce0940afb381b694a2e32a6d19c1d2210f703636362df"
+bytes = 47504
+expected = "no-action/complete"
+
+[[sample]]
+id = "zuru-02"
+category = "trojanized"
+scope = "in"
+family = "ZuRu"
+archive = "ZuRu.zip"
+archive_sha256 = "8426b7aa21823bd63203c1a84c8ce7effab2a1a60efaa8f0fca7e38a0e1f08d2"
+member = "ZuRu/B/ultraedit.dmg"
+kind = "dmg"
+sha256 = "9eb7bda5ffbb1a7549b1e481b1a6ed6efe2e28d0463370c87630fed74eee6228"
+bytes = 32948640
+expected = "no-action/complete"
+
+[[sample]]
+id = "zuru-03"
+category = "trojanized"
+scope = "in"
+family = "ZuRu"
+archive = "ZuRu.zip"
+archive_sha256 = "8426b7aa21823bd63203c1a84c8ce7effab2a1a60efaa8f0fca7e38a0e1f08d2"
+member = "ZuRu/B/libConfigurer64.dylib"
+kind = "macho"
+sha256 = "ce40829673687b48d68defa3176c8ab59a2a50ee9c658fe46a5de7692fbc112d"
+bytes = 71296
+expected = "no-action/complete"
+
+[[sample]]
+id = "xcodespy-02"
+category = "trojanized"
+scope = "in"
+family = "XcodeSpy"
+archive = "XcodeSpy.zip"
+archive_sha256 = "e0318520361451dd23ea4bf682e2784711a86fdfbed11c0fb31c187c1c6ab103"
+member = "XcodeSpy/update_556a2174398890e3d628aec0163a42a7b7fb8ffd"
+kind = "macho"
+sha256 = "6d93a714dd008746569c0fbd00fadccbd5f15eef06b200a4e831df0dc8f3d05b"
+bytes = 333904
+expected = "no-action/complete"
+
+[[sample]]
+id = "xcodespy-03"
+category = "trojanized"
+scope = "in"
+family = "XcodeSpy"
+archive = "XcodeSpy.zip"
+archive_sha256 = "e0318520361451dd23ea4bf682e2784711a86fdfbed11c0fb31c187c1c6ab103"
+member = "XcodeSpy/Xcode_RunScript"
+kind = "script"
+sha256 = "ce254af270e5457168dc017efdf48f7c164ab4ecea792851787751ec3926def4"
+bytes = 406
+expected = "no-action/complete"
+
+[[sample]]
+id = "poseidon-02"
+category = "stealer"
+scope = "in"
+family = "Poseidon"
+archive = "Poseidon.zip"
+archive_sha256 = "124fa60e18f83c998e49eb2ad356b34a3ffa2dcad698b5e9e7d3900f9083be1c"
+member = "Poseidon/rodrigo_HexEncoded"
+kind = "macho"
+sha256 = "ed1a3acea43f61d1badb437bc27392da5dd773967af6560d4998c17ee36b0aef"
+bytes = 291360
+expected = "no-action/complete"
+
+[[sample]]
+id = "poseidon-03"
+category = "stealer"
+scope = "in"
+family = "Poseidon"
+archive = "Poseidon.zip"
+archive_sha256 = "124fa60e18f83c998e49eb2ad356b34a3ffa2dcad698b5e9e7d3900f9083be1c"
+member = "Poseidon/xib2Storyboard_SignedNotarized"
+kind = "macho"
+sha256 = "60ad28afc1b3bd1cfd671c8f5fad7398e1cb7bd811498ef8a371007c4c32e75e"
+bytes = 202480
+expected = "no-action/complete"
+
+[[sample]]
+id = "atomicstealer-03"
+category = "stealer"
+scope = "in"
+family = "AtomicStealer"
+archive = "AtomicStealer.zip"
+archive_sha256 = "957a4433d057ddfac7861e2fdedde7bcffdc8e2d887720528ce6bf8a1c0a644d"
+member = "AtomicStealer/TradingView.dmg"
+kind = "dmg"
+sha256 = "6b0bde56810f7c0295d57c41ffa746544a5370cedbe514e874cf2cd04582f4b0"
+bytes = 1325338
+expected = "notify/complete"
+
+[[sample]]
+id = "iworm-02"
+category = "trojanized"
+scope = "in"
+family = "iWorm"
+archive = "iWorm.zip"
+archive_sha256 = "ad8f82ff0012aabbd6e31f41cc828c4499130506240cc1a209d7e8356619359c"
+member = "iWorm/JavaW"
+kind = "macho"
+sha256 = "ee947ac9547de141285f62b740355bacf0f4cde4a060bc051c2294f781f195f0"
+bytes = 167936
+expected = "notify/complete"
+
+[[sample]]
+id = "birdminer-02"
+category = "other"
+scope = "in"
+family = "BirdMiner"
+archive = "BirdMiner.zip"
+archive_sha256 = "8b66c31cc54ba92477bd59abb5a9ec2a2ec22afb8851b6a3aabe3d61849b6b76"
+member = "BirdMiner/tonsillith"
+kind = "script"
+sha256 = "9f8dba1cea7c8a4d7701a6a3e2d826202ba7e00e30e9c836c734ad6842b8cb5e"
+bytes = 276
+expected = "no-action/complete"
+
+[[sample]]
+id = "birdminer-03"
+category = "other"
+scope = "in"
+family = "BirdMiner"
+archive = "BirdMiner.zip"
+archive_sha256 = "8b66c31cc54ba92477bd59abb5a9ec2a2ec22afb8851b6a3aabe3d61849b6b76"
+member = "BirdMiner/tormina"
+kind = "script"
+sha256 = "4179cdef4de0eef44039e9d03d42b3aeca06df533be74fc65f5235b21c9f0fb1"
+bytes = 240
+expected = "no-action/complete"
+
+[[sample]]
+id = "coinminer-02"
+category = "other"
+scope = "in"
+family = "CoinMiner"
+archive = "CoinMiner.zip"
+archive_sha256 = "d3822e317c383afde363394eaf98527cb520985903713f5ac705a9197495e3da"
+member = "CoinMiner/lauth"
+kind = "macho"
+sha256 = "fe3700a52e86e250a9f38b7a5a48397196e7832fd848a7da3cc02fe52f49cdcf"
+bytes = 13646960
+expected = "no-action/complete"
+
+[[sample]]
+id = "coinminer-03"
+category = "other"
+scope = "in"
+family = "CoinMiner"
+archive = "CoinMiner.zip"
+archive_sha256 = "d3822e317c383afde363394eaf98527cb520985903713f5ac705a9197495e3da"
+member = "CoinMiner/com.adobe.acc.network"
+kind = "macho"
+sha256 = "a2909754783bb5c4fd6955bcebc356e9d6eda94f298ed3e66c7e13511275fbc4"
+bytes = 12402432
+expected = "no-action/complete"
+
+[[sample]]
 id = "atomicstealer-mb-01"
 source = "malwarebazaar"
 category = "stealer"
@@ -1941,3 +2331,242 @@ kind = "macho"
 sha256 = "30141fbec808b3c3b61a017a49399c574f2aed65802a9ac4df7a57af483884c4"
 bytes = 34627
 expected = "no-action/complete"
+
+[[sample]]
+id = "odyssey-mb-07"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Odyssey"
+lineage = "Poseidon"
+member = "dac02091690c8a3388369804163dde2bb4bdad7f31c7b99effea82c526dac8a1.macho"
+kind = "macho"
+sha256 = "dac02091690c8a3388369804163dde2bb4bdad7f31c7b99effea82c526dac8a1"
+bytes = 362624
+expected = "no-action/complete"
+
+[[sample]]
+id = "odyssey-mb-08"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Odyssey"
+lineage = "Poseidon"
+member = "86234b8413d292a79170d8c5f9e227d90cc89e5760093ebb5f282f64b1f3f34f.macho"
+kind = "macho"
+sha256 = "86234b8413d292a79170d8c5f9e227d90cc89e5760093ebb5f282f64b1f3f34f"
+bytes = 259296
+expected = "no-action/complete"
+
+[[sample]]
+id = "odyssey-mb-09"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Odyssey"
+lineage = "Poseidon"
+member = "3f3fde29afb52716eca81b05f99f10fc8a4abc054d543038ccc3ec35b44c79d5.macho"
+kind = "macho"
+sha256 = "3f3fde29afb52716eca81b05f99f10fc8a4abc054d543038ccc3ec35b44c79d5"
+bytes = 295312
+expected = "no-action/complete"
+
+[[sample]]
+id = "atomicstealer-mb-17"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "AtomicStealer"
+member = "cd36e81a9e0d087894e7224db2ae2e1b862a52ebe5b12e33e414890aa21d5b99.macho"
+kind = "macho"
+sha256 = "cd36e81a9e0d087894e7224db2ae2e1b862a52ebe5b12e33e414890aa21d5b99"
+bytes = 118704
+expected = "no-action/complete"
+
+[[sample]]
+id = "macsync-mb-08"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MacSync"
+lineage = "Mac.c"
+member = "a5575cb7318bc50ec9116d95bb48037683c6657bcde2287b7c74ecfb27d40649.macho"
+kind = "macho"
+sha256 = "a5575cb7318bc50ec9116d95bb48037683c6657bcde2287b7c74ecfb27d40649"
+bytes = 69152
+expected = "no-action/complete"
+
+[[sample]]
+id = "macsync-mb-09"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MacSync"
+lineage = "Mac.c"
+member = "c9a1617e4c75002c1709991c2df9e005054352f325099c9be4e027f59be62075.macho"
+kind = "macho"
+sha256 = "c9a1617e4c75002c1709991c2df9e005054352f325099c9be4e027f59be62075"
+bytes = 71792
+expected = "no-action/complete"
+
+[[sample]]
+id = "macsync-mb-10"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MacSync"
+lineage = "Mac.c"
+member = "661ba98f207e7bc58c946f803538e37a0e97a91a56c64e2d3b7170e3745a5265.macho"
+kind = "macho"
+sha256 = "661ba98f207e7bc58c946f803538e37a0e97a91a56c64e2d3b7170e3745a5265"
+bytes = 68576
+expected = "no-action/complete"
+
+[[sample]]
+id = "macsync-mb-11"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MacSync"
+lineage = "Mac.c"
+member = "4e2698b61750624535ba607d27d1ef1f177057bc13f8901dac4855a84254dd2a.zsh"
+kind = "script"
+sha256 = "4e2698b61750624535ba607d27d1ef1f177057bc13f8901dac4855a84254dd2a"
+bytes = 1442
+expected = "no-action/complete"
+
+[[sample]]
+id = "macsync-mb-12"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MacSync"
+lineage = "Mac.c"
+member = "93f095b96d962f0ace7fe7327f849a9a9d8d401ba63ff3df79b5e4a0c238a7cd.applescript"
+kind = "source"
+sha256 = "93f095b96d962f0ace7fe7327f849a9a9d8d401ba63ff3df79b5e4a0c238a7cd"
+bytes = 106016
+expected = "notify/complete"
+
+[[sample]]
+id = "miolab-mb-03"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MioLab"
+lineage = "AtomicStealer"
+member = "6cbcd5c5b3c1bdef8d23f019fce29221ffc0f6ea32c79e2d1a1b57f40571bca5.macho"
+kind = "macho"
+sha256 = "6cbcd5c5b3c1bdef8d23f019fce29221ffc0f6ea32c79e2d1a1b57f40571bca5"
+bytes = 723072
+expected = "no-action/complete"
+
+[[sample]]
+id = "miolab-mb-04"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MioLab"
+lineage = "AtomicStealer"
+member = "4e2c0396e96e3e5d763fdcba313ace876ca45333c7683a087698768ff2ea277f.macho"
+kind = "macho"
+sha256 = "4e2c0396e96e3e5d763fdcba313ace876ca45333c7683a087698768ff2ea277f"
+bytes = 330032
+expected = "no-action/complete"
+
+[[sample]]
+id = "miolab-mb-05"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "MioLab"
+lineage = "AtomicStealer"
+member = "6bb01878ea61187c9810aba9c0c0e1a0003d5071a89fdddb46ad0348e5f3ee05.dmg"
+kind = "dmg"
+sha256 = "6bb01878ea61187c9810aba9c0c0e1a0003d5071a89fdddb46ad0348e5f3ee05"
+bytes = 619832
+expected = "no-action/complete"
+
+[[sample]]
+id = "banshee-mb-02"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Banshee"
+member = "dea72cdd7c9dfc49f0a19581086c8e6e99b000dc33f461ece8b9f37c1bd7068d.macho"
+kind = "macho"
+sha256 = "dea72cdd7c9dfc49f0a19581086c8e6e99b000dc33f461ece8b9f37c1bd7068d"
+bytes = 576192
+expected = "no-action/complete"
+
+[[sample]]
+id = "banshee-mb-03"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Banshee"
+member = "dfcde82765410940257c7fe074d8a0d1f51f97bb185c843562b5403c39662385.dmg"
+kind = "dmg"
+sha256 = "dfcde82765410940257c7fe074d8a0d1f51f97bb185c843562b5403c39662385"
+bytes = 22974313
+expected = "notify/complete"
+
+[[sample]]
+id = "poseidon-mb-05"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Poseidon"
+member = "f9260b6f0bca776f70b7a1dd544b1cc29e80c40f8c04a679b25e3cdfbd47f630.macho"
+kind = "macho"
+sha256 = "f9260b6f0bca776f70b7a1dd544b1cc29e80c40f8c04a679b25e3cdfbd47f630"
+bytes = 3613824
+expected = "no-action/complete"
+
+[[sample]]
+id = "poseidon-mb-06"
+source = "malwarebazaar"
+category = "stealer"
+scope = "in"
+family = "Poseidon"
+member = "9c8fe453db81eca17ba4638f516fc11f712e42ba72b1fd005d3391b4b4baaa5e.dmg"
+kind = "dmg"
+sha256 = "9c8fe453db81eca17ba4638f516fc11f712e42ba72b1fd005d3391b4b4baaa5e"
+bytes = 349569
+expected = "notify/complete"
+
+[[sample]]
+id = "mach-o-man-mb-01"
+source = "malwarebazaar"
+category = "apt"
+scope = "out"
+family = "Mach-O Man"
+member = "85bed283ba95d40d99e79437e6a3161336c94ec0acbc0cd38599d0fc9b2e393c.macho"
+kind = "macho"
+sha256 = "85bed283ba95d40d99e79437e6a3161336c94ec0acbc0cd38599d0fc9b2e393c"
+bytes = 6522672
+expected = "no-action/complete"
+
+[[sample]]
+id = "mach-o-man-mb-02"
+source = "malwarebazaar"
+category = "apt"
+scope = "out"
+family = "Mach-O Man"
+member = "4b08a9e221a20b8024cf778d113732b3e12d363250231e78bae13b1f1dc1495b.macho"
+kind = "macho"
+sha256 = "4b08a9e221a20b8024cf778d113732b3e12d363250231e78bae13b1f1dc1495b"
+bytes = 140184
+expected = "no-action/complete"
+
+[[sample]]
+id = "mach-o-man-mb-03"
+source = "malwarebazaar"
+category = "apt"
+scope = "out"
+family = "Mach-O Man"
+member = "0f41fd82cac71e27c36eb90c0bf305d6006b4f3d59e8ba55faeacbe62aadef90.macho"
+kind = "macho"
+sha256 = "0f41fd82cac71e27c36eb90c0bf305d6006b4f3d59e8ba55faeacbe62aadef90"
+bytes = 4096160
+expected = "notify/complete"
