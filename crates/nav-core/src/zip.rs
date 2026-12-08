@@ -3236,39 +3236,85 @@ mod tests {
         files
     }
 
+    /// What unzip, ditto or bsdtar extract from `zip` that `seen` lacks: an
+    /// undetected zip, an unscanned member, or an unmatched name. Each tool
+    /// is skipped where it is missing.
+    fn extractor_misses(zip: &[u8], seen: &Seen) -> Vec<String> {
+        let mut misses = Vec::new();
+        for tool in ["/usr/bin/unzip", "/usr/bin/ditto", "/usr/bin/bsdtar"] {
+            let Some(files) = extract_with(tool, zip) else {
+                continue;
+            };
+            if !files.is_empty() && !is_zip(zip) {
+                misses.push(format!("{tool} extracts it, not detected"));
+            }
+            for (path, bytes) in &files {
+                let scanned = seen
+                    .iter()
+                    .any(|(_, b, cut)| b == bytes || (*cut && bytes.starts_with(b)));
+                // bsdtar writes zeros for a member it cannot decrypt.
+                let placeholder = bytes.iter().all(|&b| b == 0);
+                if !scanned && !placeholder {
+                    misses.push(format!(
+                        "{tool} extracted {path} ({} bytes), not scanned",
+                        bytes.len()
+                    ));
+                }
+                let named = seen.iter().any(|(n, _, _)| n == path);
+                if !named && !placeholder {
+                    misses.push(format!("{tool} named it {path}, we did not"));
+                }
+            }
+        }
+        misses
+    }
+
+    /// [`extractor_misses`] over every file in `$NAV_ZIP_DIFF_DIR`; fails on
+    /// misses where NAV recorded no gap (§11.8). Run with
+    /// `NAV_ZIP_DIFF_DIR=<dir> cargo test -p nav-core --lib corpus_extractor_diff -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn corpus_extractor_diff() {
+        let Some(dir) = std::env::var_os("NAV_ZIP_DIFF_DIR") else {
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        let (mut silent, mut gapped) = (Vec::new(), 0);
+        for path in &files {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let zip = std::fs::read(path).unwrap();
+            let (seen, r) = read_all(&zip);
+            for miss in extractor_misses(&zip, &seen) {
+                if r.gaps.is_empty() {
+                    silent.push(format!("{name}: {miss}"));
+                } else {
+                    gapped += 1;
+                    println!("gapped {name}: {miss}; gaps {:?}", kinds(&r));
+                }
+            }
+        }
+        assert!(
+            silent.is_empty(),
+            "{} silent misses ({gapped} gapped) over {} files:\n{}",
+            silent.len(),
+            files.len(),
+            silent.join("\n")
+        );
+    }
+
     /// Every file unzip, ditto or bsdtar extracts from a crafted zip is one we
-    /// detect and scan (§11.8). Each tool is skipped where it is missing.
+    /// detect and scan (§11.8).
     #[test]
     fn every_member_a_tool_extracts_is_scanned() {
         for (case, zip) in disagreement_cases() {
             let (seen, r) = read_all(&zip);
-            for tool in ["/usr/bin/unzip", "/usr/bin/ditto", "/usr/bin/bsdtar"] {
-                let Some(files) = extract_with(tool, &zip) else {
-                    continue;
-                };
-                let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-                println!("{case:<34} {tool:<15} {names:?}");
-                if !files.is_empty() {
-                    assert!(is_zip(&zip), "{case}: {tool} extracts it, not detected");
-                }
-                for (path, bytes) in &files {
-                    let scanned = seen
-                        .iter()
-                        .any(|(_, b, cut)| b == bytes || (*cut && bytes.starts_with(b)));
-                    // bsdtar writes zeros for a member it cannot decrypt.
-                    let placeholder = bytes.iter().all(|&b| b == 0);
-                    assert!(
-                        scanned || placeholder,
-                        "{case}: {tool} extracted {path} ({bytes:?}), not scanned; gaps {:?}",
-                        r.gaps
-                    );
-                    let named = seen.iter().any(|(n, _, _)| n == path);
-                    assert!(
-                        named || placeholder,
-                        "{case}: {tool} named it {path}, we did not"
-                    );
-                }
-            }
+            let misses = extractor_misses(&zip, &seen);
+            assert!(misses.is_empty(), "{case}: {misses:?}; gaps {:?}", r.gaps);
             println!("{case:<34} {:<15} gaps {:?}", "ours", kinds(&r));
         }
     }
