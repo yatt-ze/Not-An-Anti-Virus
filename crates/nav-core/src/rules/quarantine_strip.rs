@@ -344,6 +344,7 @@ fn posix_words(cmd: &str) -> Option<Vec<String>> {
 
 fn run_text(text: &str, depth: usize, chain: &mut Chain) {
     for line in logical_lines(text) {
+        let line = subst_mktemp(&line);
         for piece in split_commands(&line) {
             if chain.commands >= MAX_COMMANDS {
                 return;
@@ -351,6 +352,74 @@ fn run_text(text: &str, depth: usize, chain: &mut Chain) {
             chain.commands += 1;
             run_command(piece, depth, chain);
         }
+    }
+}
+
+/// Stand-in path for a `mktemp` result with no explicit directory.
+const MKTEMP_PATH: &str = "$TMPDIR/.mktemp";
+/// `mktemp` substitutions made per line.
+const MAX_MKTEMP: usize = 64;
+
+/// `line` with each `$(mktemp …)` / `` `mktemp …` `` replaced by the path it
+/// stands for (`mktemp_path`). One linear pass; an unclosed substitution
+/// ends it.
+fn subst_mktemp(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains("mktemp") {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let b = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let (mut copied, mut i, mut n) = (0, 0, 0);
+    while i < b.len() && n < MAX_MKTEMP {
+        let (open, close) = match b[i] {
+            b'$' if b.get(i + 1) == Some(&b'(') => (i + 2, ')'),
+            b'`' => (i + 1, '`'),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let body = &line[open..];
+        let is_mktemp = body
+            .strip_prefix("mktemp")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_whitespace() || c == close));
+        if !is_mktemp {
+            i += 1;
+            continue;
+        }
+        let Some(end) = body.find(close) else { break };
+        out.push_str(&line[copied..i]);
+        out.push_str(&mktemp_path(&body[6..end]));
+        i = open + end + 1;
+        copied = i;
+        n += 1;
+    }
+    out.push_str(&line[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Path a `mktemp` call yields, from its words after the command: an
+/// explicit template path or `-p DIR` / `--tmpdir=DIR`, else the temp dir.
+fn mktemp_path(args: &str) -> String {
+    let mut words = args
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\''));
+    let (mut dir, mut template) = (None, None);
+    while let Some(w) = words.next() {
+        if let Some(d) = w.strip_prefix("--tmpdir=") {
+            dir = Some(d);
+        } else if w == "-p" {
+            dir = words.next();
+        } else if let Some(d) = w.strip_prefix("-p").filter(|_| !w.starts_with("--")) {
+            dir = Some(d);
+        } else if !w.starts_with('-') && w.contains('/') {
+            template = Some(w);
+        }
+    }
+    match (template, dir) {
+        (Some(t), _) => t.to_string(),
+        (None, Some(d)) => format!("{}/.mktemp", d.trim_end_matches('/')),
+        _ => MKTEMP_PATH.to_string(),
     }
 }
 
@@ -1012,6 +1081,44 @@ mod tests {
         assert_eq!(expand("$1é$", &vars), "$1é$");
         let big = "$B".repeat(MAX_COMMAND_BYTES / 2);
         assert!(expand(&big, &vars).len() <= MAX_EXPANDED + MAX_VAR_VALUE + big.len());
+    }
+
+    /// A `mktemp` result is a temp-dir target, inline or through a variable.
+    #[test]
+    fn mktemp_target() {
+        let direct = "curl -o $(mktemp -d)/x U; xattr -c $(mktemp -d)/x; chmod +x $(mktemp -d)/x; $(mktemp -d)/x";
+        assert_eq!(weight(direct), 15);
+        let tick = "curl -o `mktemp` U; xattr -c `mktemp`; chmod +x `mktemp`; `mktemp`";
+        assert_eq!(weight(tick), 15);
+        let var = "T=$(mktemp -t x)\ncurl -o \"$T\" U\nxattr -c \"$T\"\nchmod +x \"$T\"\n\"$T\" go";
+        assert_eq!(weight(var), 10);
+        let dir = "D=\"$(mktemp -d)\"; cd \"$D\"; curl -o x U; xattr -c x; chmod +x x; ./x";
+        assert_eq!(weight(dir), 15);
+    }
+
+    /// `mktemp` into another directory is not a temp dir; odd forms are safe.
+    #[test]
+    fn mktemp_elsewhere() {
+        let home = "T=$(mktemp -p $HOME/bin)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(home), 0);
+        let tpl = "T=$(mktemp /opt/x.XXXX)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(tpl), 0);
+        let in_tmp = "T=$(mktemp -p /tmp)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(in_tmp), 15);
+        assert_eq!(subst_mktemp("a $(mktempx) b"), "a $(mktempx) b");
+        assert_eq!(subst_mktemp("a $(mktemp -d"), "a $(mktemp -d");
+        assert_eq!(subst_mktemp("a `mktemp"), "a `mktemp");
+    }
+
+    /// Substitutions per line are capped and the pass stays linear.
+    #[test]
+    fn mktemp_cap() {
+        let line = "$(mktemp) ".repeat(MAX_MKTEMP + 10);
+        let out = subst_mktemp(&line);
+        assert_eq!(out.matches(MKTEMP_PATH).count(), MAX_MKTEMP);
+        assert_eq!(out.matches("$(mktemp)").count(), 10);
+        let open = "$(mktemp x ".repeat(100_000);
+        assert_eq!(subst_mktemp(&open), open);
     }
 
     fn eval(name: &str, body: &[u8]) -> Option<MatchedSignal> {
