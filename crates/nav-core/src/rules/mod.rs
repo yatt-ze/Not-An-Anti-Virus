@@ -18,6 +18,7 @@ mod quarantine_strip;
 mod quarantine_xattr;
 mod shared_stream;
 mod strings;
+mod terminal_kill;
 mod zip_member;
 
 pub(crate) use codesign::signing_summary;
@@ -40,6 +41,7 @@ pub use quarantine_xattr::QuarantineXattrRule;
 pub(crate) use shared_stream::SharedStream;
 pub(crate) use strings::Hits as StringHits;
 pub use strings::SuspiciousStringsRule;
+pub use terminal_kill::TerminalKillRule;
 pub(crate) use zip_member::ZipInspection;
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 
@@ -157,6 +159,7 @@ pub fn default_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
         Box::new(QuarantineStripRule),
+        Box::new(TerminalKillRule),
         Box::new(UnsignedBinaryRule),
         Box::new(AdHocSignedRule),
         Box::new(UnanchoredIdentityRule),
@@ -185,6 +188,7 @@ pub fn embedded_content_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(SuspiciousStringsRule),
         Box::new(CredentialPhishRule),
         Box::new(QuarantineStripRule),
+        Box::new(TerminalKillRule),
         Box::new(LaunchdPersistenceRule),
     ]
 }

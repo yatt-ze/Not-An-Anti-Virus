@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.103 (2026-12-08):** §5.2: new rule `terminal-kill` (`StaticSuspicion`, weight 5, #478). `killall Terminal` / `pkill Terminal` (optional `-9`/`-KILL` style options, optional quotes, case-sensitive, `Terminal` as a whole word) closes the window a stealer was launched from; AMOS, Mac.c, Poseidon and Shlayer do it (7 benchmark samples, 4 lineages, 0 hits in 317,825 benign survey files). Legitimate Terminal-preferences scripts also end with `killall Terminal`, so the maintainer's decision is weight 5: corroboration only, never Notify alone. It is a separate rule so it adds on top of the `suspicious-strings` Mach-O intent cap (#191), lifting the Mac.c benchmark sample from 14 to 19. It reads the `suspicious-strings` windows (one read per file) and has no Apple-signature exclusion.
+
+---
+
 **Changelog from v1.102 (2026-12-08):** §11.1a: the malware benchmark grows from 151 to 200 samples (#312, second pass). MalwareBazaar adds 19: arm64-only Odyssey, AMOS, MacSync and Banshee builds, MioLab and Poseidon variants, and three Mach-O Man (DPRK) builds as APT controls. Objective-See adds 30 unused members of the pinned archives, so 16 in-scope lineages now have three or more samples (was 5), and Shlayer, Genieo, Conduit and Mughthesec add adware variants. Adload is in neither source; the maintainer accepted that gap instead of a third source, since adware's share of Mac detections fell to about 5% in 2025 and stealers took its place. Baseline: in scope 53/174 Notify, 20 partial; gate PASS against staging.
 
 ---
