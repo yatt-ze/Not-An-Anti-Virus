@@ -36,7 +36,7 @@ member = "AtomicStealer/BrewApp.dmg"
 kind = "dmg"
 sha256 = "2958dfe9251c6bf997ceb94f2eea1b808a8e53bd5e79b7152f79379f441ede83"
 bytes = 558096
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "banshee-01"
@@ -49,7 +49,7 @@ member = "Banshee/install_setup_v1.2.0.dmg"
 kind = "dmg"
 sha256 = "1dcf3b607d2c9e181643dd6bf1fd85e39d3dc4f95b6992e5a435d0d900333416"
 bytes = 471953
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "crashstealer-01"
@@ -192,7 +192,7 @@ member = "Odyssey/Launcher.dmg"
 kind = "dmg"
 sha256 = "21c072e2aa9037295f656dc0a5d2d6daa64cae4f7c71b91cf1facd78ef9ef012"
 bytes = 296619
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "pamstealer-01"
@@ -322,7 +322,7 @@ member = "KeySteal/archive.pkg"
 kind = "pkg"
 sha256 = "7593ec1357315431b04a17a55f01bd1295ca4b00ce8b910f8854a7e414e8f2cc"
 bytes = 262487
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "shaihulud-01"
@@ -465,7 +465,7 @@ member = "Shlayer/notarized/Player.pkg"
 kind = "pkg"
 sha256 = "e530ea35295e9b990e536297637c532e98f32a2de58514cbce0fee625ccc8da6"
 bytes = 18427
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "vsearch-01"
@@ -712,7 +712,7 @@ member = "SilverSparrow/update.pkg"
 kind = "pkg"
 sha256 = "c7dd06b20b64b64d3b155b6b77c2778a08ef6a6c0396d7537af411258e57af1e"
 bytes = 73805
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "amcleaner-01"
@@ -894,7 +894,7 @@ member = "JSCoreRunner/FileRipple.pkg"
 kind = "pkg"
 sha256 = "3634d1333e958412814806a5d65f1d82536d94cac21ec44b8aba137921ae3709"
 bytes = 154914
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "todoswift-01"
@@ -1430,7 +1430,7 @@ member = "75a80931c7922dc9be151361cd27f5caf2d1bcc345838b27e8b7df126d300358.sh"
 kind = "script"
 sha256 = "75a80931c7922dc9be151361cd27f5caf2d1bcc345838b27e8b7df126d300358"
 bytes = 157
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "atomicstealer-mb-11"
@@ -1466,7 +1466,7 @@ member = "a2bb73fce8620f520cf19b356df5a00fd1543ddba0ea4aa31c85072fb88e9047.sh"
 kind = "script"
 sha256 = "a2bb73fce8620f520cf19b356df5a00fd1543ddba0ea4aa31c85072fb88e9047"
 bytes = 117
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "atomicstealer-mb-14"
@@ -1478,7 +1478,7 @@ member = "581d825f60e370b18385a53be0766c55b916cb5a60a432de433025446010b2eb.dmg"
 kind = "dmg"
 sha256 = "581d825f60e370b18385a53be0766c55b916cb5a60a432de433025446010b2eb"
 bytes = 3050234
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "atomicstealer-mb-15"
@@ -1502,7 +1502,7 @@ member = "3a470541c1f806b9a3ad1e62baa9d270b32559d2f9a82de20e37b64541f28595.dmg"
 kind = "dmg"
 sha256 = "3a470541c1f806b9a3ad1e62baa9d270b32559d2f9a82de20e37b64541f28595"
 bytes = 1147881
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "macsync-mb-01"
@@ -1580,7 +1580,7 @@ member = "e0e5925b48de691c187baa7dc6f98ff2c3c8d622272397eb88e3af96c48c6eaf.zsh"
 kind = "script"
 sha256 = "e0e5925b48de691c187baa7dc6f98ff2c3c8d622272397eb88e3af96c48c6eaf"
 bytes = 18651
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "macsync-mb-07"
@@ -1606,7 +1606,7 @@ member = "e4ff0fb1d1d90d766ccf0ba98c7875787bd97370fe800583a125fac080e5359b.dmg"
 kind = "dmg"
 sha256 = "e4ff0fb1d1d90d766ccf0ba98c7875787bd97370fe800583a125fac080e5359b"
 bytes = 284217
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "odyssey-mb-02"
@@ -1619,7 +1619,7 @@ member = "4670b878a89813d21a235ff5ecf77b65a515efeeac0ce091aab52efc953f4ebe.dmg"
 kind = "dmg"
 sha256 = "4670b878a89813d21a235ff5ecf77b65a515efeeac0ce091aab52efc953f4ebe"
 bytes = 276703
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "odyssey-mb-03"
@@ -1683,7 +1683,7 @@ member = "474ee78c6636ee478ea7f4521559679fbc468bb326357737bfc465e63ed153fa.dmg"
 kind = "dmg"
 sha256 = "474ee78c6636ee478ea7f4521559679fbc468bb326357737bfc465e63ed153fa"
 bytes = 171970
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "poseidon-mb-02"
@@ -1695,7 +1695,7 @@ member = "d1ef64c3be316b244b32106ded0a87b56b8e9d16db4923491f31d9d35b225a46.dmg"
 kind = "dmg"
 sha256 = "d1ef64c3be316b244b32106ded0a87b56b8e9d16db4923491f31d9d35b225a46"
 bytes = 1130280
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "poseidon-mb-03"
@@ -1707,7 +1707,7 @@ member = "82bda195fd4b7dffab8543433b5feff47d5ed1c04e3c53c89f9f58fd47123393.dmg"
 kind = "dmg"
 sha256 = "82bda195fd4b7dffab8543433b5feff47d5ed1c04e3c53c89f9f58fd47123393"
 bytes = 324761
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "poseidon-mb-04"
@@ -1868,7 +1868,7 @@ member = "acee1beb7514962948a85ee7fd203977c79e737fe50774ad2a6b115b4c0b1573.dmg"
 kind = "dmg"
 sha256 = "acee1beb7514962948a85ee7fd203977c79e737fe50774ad2a6b115b4c0b1573"
 bytes = 1472876
-expected = "no-action/complete"
+expected = "notify/complete"
 
 [[sample]]
 id = "unnamed-xor-stealer-mb-01"
