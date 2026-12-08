@@ -517,8 +517,10 @@ fn mktemp_path(args: &str, counter: &mut usize) -> String {
         .map(|w| w.trim_matches(|c| c == '"' || c == '\''));
     let (mut dir, mut template) = (None, None);
     while let Some(w) = words.next() {
-        if w.contains(['<', '>']) {
-            continue;
+        if let Some(takes_next) = redirection(w) {
+            if takes_next {
+                words.next();
+            }
         } else if let Some(d) = w.strip_prefix("--tmpdir=") {
             dir = Some(d);
         } else if w == "-p" {
@@ -1415,6 +1417,7 @@ mod tests {
         for call in [
             "T=$(mktemp -d 2>&1)",
             "T=$(mktemp -d 2>/dev/null)",
+            "T=$(mktemp -d 2> /dev/null)",
             "T=$(mktemp -d 2>/dev/null || echo /opt/y)",
             "T=$(mktemp /tmp/x.XXXX || exit 1)",
         ] {
@@ -1429,6 +1432,8 @@ mod tests {
         assert_eq!(weight(home), 0);
         let tpl = "T=$(mktemp /opt/x.XXXX)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
         assert_eq!(weight(tpl), 0);
+        let log = "T=$(mktemp /opt/x.XXXX 2> /tmp/log)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
+        assert_eq!(weight(log), 0);
         let in_tmp = "T=$(mktemp -p /tmp)\ncurl -o $T U; xattr -c $T; chmod +x $T; $T";
         assert_eq!(weight(in_tmp), 15);
     }
