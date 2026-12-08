@@ -3236,39 +3236,47 @@ mod tests {
         files
     }
 
+    /// What unzip, ditto or bsdtar extract from `zip` that `seen` lacks: an
+    /// undetected zip, an unscanned member, or an unmatched name. Each tool
+    /// is skipped where it is missing.
+    fn extractor_misses(zip: &[u8], seen: &Seen) -> Vec<String> {
+        let mut misses = Vec::new();
+        for tool in ["/usr/bin/unzip", "/usr/bin/ditto", "/usr/bin/bsdtar"] {
+            let Some(files) = extract_with(tool, zip) else {
+                continue;
+            };
+            if !files.is_empty() && !is_zip(zip) {
+                misses.push(format!("{tool} extracts it, not detected"));
+            }
+            for (path, bytes) in &files {
+                let scanned = seen
+                    .iter()
+                    .any(|(_, b, cut)| b == bytes || (*cut && bytes.starts_with(b)));
+                // bsdtar writes zeros for a member it cannot decrypt.
+                let placeholder = bytes.iter().all(|&b| b == 0);
+                if !scanned && !placeholder {
+                    misses.push(format!(
+                        "{tool} extracted {path} ({} bytes), not scanned",
+                        bytes.len()
+                    ));
+                }
+                let named = seen.iter().any(|(n, _, _)| n == path);
+                if !named && !placeholder {
+                    misses.push(format!("{tool} named it {path}, we did not"));
+                }
+            }
+        }
+        misses
+    }
+
     /// Every file unzip, ditto or bsdtar extracts from a crafted zip is one we
-    /// detect and scan (§11.8). Each tool is skipped where it is missing.
+    /// detect and scan (§11.8).
     #[test]
     fn every_member_a_tool_extracts_is_scanned() {
         for (case, zip) in disagreement_cases() {
             let (seen, r) = read_all(&zip);
-            for tool in ["/usr/bin/unzip", "/usr/bin/ditto", "/usr/bin/bsdtar"] {
-                let Some(files) = extract_with(tool, &zip) else {
-                    continue;
-                };
-                let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-                println!("{case:<34} {tool:<15} {names:?}");
-                if !files.is_empty() {
-                    assert!(is_zip(&zip), "{case}: {tool} extracts it, not detected");
-                }
-                for (path, bytes) in &files {
-                    let scanned = seen
-                        .iter()
-                        .any(|(_, b, cut)| b == bytes || (*cut && bytes.starts_with(b)));
-                    // bsdtar writes zeros for a member it cannot decrypt.
-                    let placeholder = bytes.iter().all(|&b| b == 0);
-                    assert!(
-                        scanned || placeholder,
-                        "{case}: {tool} extracted {path} ({bytes:?}), not scanned; gaps {:?}",
-                        r.gaps
-                    );
-                    let named = seen.iter().any(|(n, _, _)| n == path);
-                    assert!(
-                        named || placeholder,
-                        "{case}: {tool} named it {path}, we did not"
-                    );
-                }
-            }
+            let misses = extractor_misses(&zip, &seen);
+            assert!(misses.is_empty(), "{case}: {misses:?}; gaps {:?}", r.gaps);
             println!("{case:<34} {:<15} gaps {:?}", "ours", kinds(&r));
         }
     }
