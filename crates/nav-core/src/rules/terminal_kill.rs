@@ -41,8 +41,8 @@ fn blanks(b: &[u8], i: usize) -> Option<usize> {
 }
 
 /// `[options] ['"]Terminal` and its right boundary, in the text after the
-/// command word.
-fn terminal_target(rest: &[u8]) -> bool {
+/// command word. End of buffer is a boundary only when `end_ok`.
+fn terminal_target(rest: &[u8], end_ok: bool) -> bool {
     let Some(mut i) = blanks(rest, 0) else {
         return false;
     };
@@ -69,17 +69,21 @@ fn terminal_target(rest: &[u8]) -> bool {
     let Some(tail) = rest[i..].strip_prefix(b"Terminal") else {
         return false;
     };
-    tail.first()
-        .is_none_or(|&c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')))
+    match tail.first() {
+        None => end_ok,
+        Some(&c) => !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')),
+    }
 }
 
-/// Records whether `bytes` holds the command. A match cut by a window edge
-/// is found whole in the next window's overlap.
-pub(super) fn scan(bytes: &[u8], hits: &mut KillHits) {
+/// Records whether the stream window `bytes` holds the command. Window
+/// edges are not word boundaries: a match touching one is judged whole in
+/// the neighbouring window, which shares more than `MAX_MATCH` bytes.
+pub(super) fn scan(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut KillHits) {
     if hits.found {
         return;
     }
-    for i in 0..bytes.len() {
+    let start = usize::from(!is_first);
+    for i in start..bytes.len() {
         let word = match bytes[i] {
             b'k' => &b"killall"[..],
             b'p' => &b"pkill"[..],
@@ -90,7 +94,7 @@ pub(super) fn scan(bytes: &[u8], hits: &mut KillHits) {
             let p = bytes[i - 1];
             !(p.is_ascii_alphanumeric() || p == b'_' || p == b'-')
         };
-        if bounded && rest.starts_with(word) && terminal_target(&rest[word.len()..]) {
+        if bounded && rest.starts_with(word) && terminal_target(&rest[word.len()..], is_last) {
             hits.found = true;
             return;
         }
@@ -180,16 +184,31 @@ mod tests {
         assert!(!hit("Terminal"));
     }
 
-    /// The match is found when it straddles a stream-window edge.
+    /// Scans `text` as two overlapping windows split at `cut`.
+    fn split_hit(text: &[u8], cut: usize) -> bool {
+        let mut hits = KillHits::default();
+        scan(&text[..cut], true, false, &mut hits);
+        scan(
+            &text[cut.saturating_sub(MAX_MATCH)..],
+            false,
+            true,
+            &mut hits,
+        );
+        hits.found
+    }
+
+    /// A match straddling a window edge is found; a near miss cut at the
+    /// edge is not.
     #[test]
     fn across_windows() {
-        let mut hits = KillHits::default();
         let text = b"xx killall Terminal";
         for cut in 1..text.len() {
-            hits.found = false;
-            scan(&text[..cut], &mut hits);
-            scan(&text[cut.saturating_sub(MAX_MATCH)..], &mut hits);
-            assert!(hits.found, "cut {cut}");
+            assert!(split_hit(text, cut), "cut {cut}");
+        }
+        for text in [&b"xx killall TerminalHelper"[..], b"mykillall Terminal x"] {
+            for cut in 1..text.len() {
+                assert!(!split_hit(text, cut), "cut {cut}");
+            }
         }
     }
 }

@@ -905,7 +905,7 @@ pub(super) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mu
     scan_patterns(bytes, is_first, is_last, hits);
     super::credential_phish::scan(bytes, &mut hits.phish);
     super::quarantine_strip::scan(bytes, &mut hits.strip);
-    super::terminal_kill::scan(bytes, &mut hits.kill);
+    super::terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
 
 /// Whether `ctx` reads as documentation: a Markdown or reStructuredText
