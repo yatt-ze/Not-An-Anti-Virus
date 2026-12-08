@@ -24,6 +24,14 @@ const MAX_DEPTH: usize = 3;
 const MAX_TRACKED: usize = 256;
 /// Wrapper commands (`sudo`, `env`, …) peeled off one command.
 const MAX_PREFIXES: usize = 8;
+/// Shell variables remembered; further new names are ignored.
+const MAX_VARS: usize = 64;
+/// Bytes of a variable name; longer names are never tracked.
+const MAX_VAR_NAME: usize = 64;
+/// Bytes of a variable's value kept.
+const MAX_VAR_VALUE: usize = 1024;
+/// Bytes one token may grow to while variables are substituted.
+const MAX_EXPANDED: usize = 4096;
 
 /// Directory prefixes a legitimate installer's own binary is never run from.
 const TEMP_PREFIXES: [&str; 3] = ["/tmp/", "/private/tmp/", "/var/tmp/"];
@@ -45,6 +53,63 @@ struct Chain {
     runs: Vec<(String, bool)>,
     cwd_temp: bool,
     commands: usize,
+    /// Simple shell assignments, last one wins; values are already expanded.
+    vars: Vec<(String, String)>,
+}
+
+/// `t` with each `$NAME` / `${NAME}` naming a known variable replaced by its
+/// value, once (values are not re-expanded). Output stops growing past
+/// `MAX_EXPANDED`; the rest is copied as is.
+fn expand(t: &str, vars: &[(String, String)]) -> String {
+    if vars.is_empty() || !t.contains('$') {
+        return t.to_string();
+    }
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'$' && out.len() < MAX_EXPANDED {
+            let braced = b.get(i + 1) == Some(&b'{');
+            let start = i + 1 + usize::from(braced);
+            let len = b[start..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                .count();
+            let end = start + len;
+            let name = &t[start..end];
+            let closed = !braced || b.get(end) == Some(&b'}');
+            if closed && len > 0 && !b[start].is_ascii_digit() {
+                if let Some((_, value)) = vars.iter().find(|(n, _)| n == name) {
+                    out.push_str(value);
+                    i = end + usize::from(braced);
+                    continue;
+                }
+            }
+        }
+        let ch = t[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Remembers `NAME=value` from each assignment word of `words`. A known name
+/// is overwritten; a new one is dropped once `MAX_VARS` are held.
+fn record_assignments(words: &[String], chain: &mut Chain) {
+    for w in words.iter().filter(|w| is_assignment(w)) {
+        let Some((name, value)) = w.split_once('=') else {
+            continue;
+        };
+        if name.len() > MAX_VAR_NAME {
+            continue;
+        }
+        let value = truncate(value, MAX_VAR_VALUE).to_string();
+        if let Some(slot) = chain.vars.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = value;
+        } else if chain.vars.len() < MAX_VARS {
+            chain.vars.push((name.to_string(), value));
+        }
+    }
 }
 
 /// Whether `bytes` holds `needle`.
@@ -332,6 +397,9 @@ const SUDO_ARG_FLAGS: [&str; 8] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U
 
 fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
     let mut toks = tokens(truncate(piece, MAX_COMMAND_BYTES));
+    for t in &mut toks {
+        *t = expand(t, &chain.vars);
+    }
     if let [d, s, sc, script, ..] = toks.as_slice() {
         if d == "do" && s == "shell" && sc == "script" {
             if depth < MAX_DEPTH {
@@ -355,6 +423,7 @@ fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
             }
         }
         let Some(word) = toks.get(from).map(|t| basename(t).to_string()) else {
+            record_assignments(&toks, chain);
             return;
         };
         match word.as_str() {
@@ -394,6 +463,9 @@ fn run_command(piece: &str, depth: usize, chain: &mut Chain) {
             }
         }
         "popd" => chain.cwd_temp = false,
+        "export" | "local" | "declare" | "typeset" | "readonly" => {
+            record_assignments(args, chain);
+        }
         "curl" | "wget" => {
             for target in download_targets(&word, args) {
                 let target = norm(&target);
@@ -864,6 +936,82 @@ mod tests {
         let other = "curl -o /tmp/x U && xattr -c /tmp/y && chmod +x /tmp/y && /tmp/y";
         assert_eq!(weight(other), 0);
         assert_eq!(weight("curl U | sh"), 0);
+    }
+
+    /// A target held in a variable is the same file as its value.
+    #[test]
+    fn variable_target() {
+        let s = "F=\"$TMPDIR/x\"\ncurl -o \"$F\" U\nxattr -c \"${F}\"\nchmod +x $F\n\"$F\"";
+        assert_eq!(weight(s), 15);
+        for decl in [
+            "F=/tmp/x",
+            "export F=/tmp/x",
+            "local F=/tmp/x",
+            "declare -x F=/tmp/x",
+        ] {
+            let s = format!("{decl}; curl -o $F U; xattr -c $F; chmod +x $F; $F --go");
+            assert_eq!(weight(&s), 10, "{decl}");
+        }
+        // One level through an already-known variable.
+        let s = "D=/tmp\nF=$D/x\ncurl -o $F U; xattr -c /tmp/x; chmod +x ${F}; /tmp/x";
+        assert_eq!(weight(s), 15);
+    }
+
+    /// The last assignment wins; unknown or non-temp values stay quiet.
+    #[test]
+    fn variable_rebound() {
+        let moved = "F=/tmp/x\nF=$HOME/x\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(moved), 0);
+        let back = "F=$HOME/x\nF=/tmp/x\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(back), 15);
+        let unknown = "curl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(unknown), 0);
+        // An env assignment prefixing a command is not remembered.
+        let prefix = "F=/tmp/x curl -o /dev/null U\ncurl -o $F U; xattr -c $F; chmod +x $F; $F";
+        assert_eq!(weight(prefix), 0);
+        // A user-set TMPDIR is no longer a temp dir.
+        let own = "TMPDIR=$HOME/t\ncurl -o $TMPDIR/x U; xattr -c $TMPDIR/x; chmod +x $TMPDIR/x; $TMPDIR/x";
+        assert_eq!(weight(own), 0);
+    }
+
+    /// Variable count, name and value sizes are capped.
+    #[test]
+    fn variable_caps() {
+        let mut s = String::new();
+        for i in 0..MAX_VARS + 10 {
+            s.push_str(&format!("V{i}=/tmp/v{i}\n"));
+        }
+        s.push_str("curl -o $V0 U; xattr -c $V0; chmod +x $V0; $V0\n");
+        assert_eq!(weight(&s), 15);
+        let last = format!("V{}", MAX_VARS + 5);
+        let s = format!("{s}curl -o ${last} U; xattr -c ${last}; chmod +x ${last}; ${last}\n");
+        let mut chain = Chain::default();
+        run_text(&s, 0, &mut chain);
+        assert_eq!(chain.vars.len(), MAX_VARS);
+        let long = "N".repeat(MAX_VAR_NAME + 1);
+        let mut chain = Chain::default();
+        run_text(
+            &format!("{long}=/tmp/x\nW={}", "a".repeat(5000)),
+            0,
+            &mut chain,
+        );
+        assert_eq!(chain.vars.len(), 1);
+        assert_eq!(chain.vars[0].1.len(), MAX_VAR_VALUE);
+    }
+
+    /// Substitution output is bounded and values are not re-expanded.
+    #[test]
+    fn expand_bounded() {
+        let vars = vec![
+            ("A".to_string(), "$B".to_string()),
+            ("B".to_string(), "b".repeat(MAX_VAR_VALUE)),
+        ];
+        assert_eq!(expand("$A", &vars), "$B");
+        assert_eq!(expand("${A}x$", &vars), "$Bx$");
+        assert_eq!(expand("${A", &vars), "${A");
+        assert_eq!(expand("$1é$", &vars), "$1é$");
+        let big = "$B".repeat(MAX_COMMAND_BYTES / 2);
+        assert!(expand(&big, &vars).len() <= MAX_EXPANDED + MAX_VAR_VALUE + big.len());
     }
 
     fn eval(name: &str, body: &[u8]) -> Option<MatchedSignal> {

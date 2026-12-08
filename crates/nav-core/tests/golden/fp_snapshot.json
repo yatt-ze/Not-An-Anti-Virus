@@ -404,6 +404,14 @@
     ],
     "completeness": "complete"
   },
+  "benign/self_installer_variable.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "benign/shell_word_list.js": {
     "score": 0,
     "recommendation": "no-action",
@@ -794,6 +802,15 @@
     "completeness": "complete"
   },
   "suspicious/dropper_quarantine_strip_noargs.sh": {
+    "score": 17,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/dropper_quarantine_strip_variable.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
