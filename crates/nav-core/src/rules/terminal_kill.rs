@@ -113,7 +113,8 @@ impl Rule for TerminalKillRule {
     }
 
     /// Fires on `killall`/`pkill Terminal`. No Apple-signature exclusion: at
-    /// weight 5 it cannot reach Notify alone.
+    /// weight 5 it cannot reach Notify alone. Skips SIP-protected files
+    /// (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
@@ -125,6 +126,9 @@ impl Rule for TerminalKillRule {
             } else {
                 Err(RuleOutcome::NotApplicable)
             };
+        }
+        if super::codesign::sip_protected(ctx) {
+            return Ok(None);
         }
         Ok(Some(MatchedSignal {
             id: self.id().to_string(),

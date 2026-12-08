@@ -20,6 +20,7 @@ fn default_roots() -> Vec<PathBuf> {
         .unwrap_or_default();
     vec![
         "/usr/bin".into(),
+        "/Library/Apple".into(),
         "/Applications".into(),
         "/opt/homebrew/Cellar".into(),
         home.join(".cargo/bin"),

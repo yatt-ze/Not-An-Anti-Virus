@@ -1004,6 +1004,8 @@ impl Rule for SuspiciousStringsRule {
         SignalCategory::StaticSuspicion
     }
 
+    /// Scores intent patterns and name markers. Skips SIP-protected files
+    /// (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
@@ -1018,7 +1020,7 @@ impl Rule for SuspiciousStringsRule {
         }
 
         let (weight, notes) = score(hits, ctx);
-        if weight == 0 {
+        if weight == 0 || super::codesign::sip_protected(ctx) {
             return Ok(None);
         }
 

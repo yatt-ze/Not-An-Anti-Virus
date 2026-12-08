@@ -59,6 +59,23 @@ impl ObjectIdentity {
     }
 }
 
+/// Whether an opened file carries `SF_RESTRICTED` (SIP-protected) and lives
+/// on the same volume as `/`: a foreign volume's flags prove nothing.
+#[cfg(target_os = "macos")]
+fn restricted_on_boot_volume(md: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_RESTRICTED: u32 = 0x0008_0000;
+    static ROOT_DEV: OnceLock<Option<u64>> = OnceLock::new();
+    md.st_flags() & SF_RESTRICTED != 0
+        && *ROOT_DEV.get_or_init(|| std::fs::metadata("/").ok().map(|m| m.st_dev()))
+            == Some(md.st_dev())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn restricted_on_boot_volume(_md: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Where a [`ScanContext`]'s bytes came from. Rules must consult this before
 /// reading meaning into `path`: container-extracted content has no file behind
 /// it, so a filesystem check would be testing a label this crate invented.
@@ -130,6 +147,9 @@ pub struct ScanContext {
     /// True when the file sits directly in the top level of a mounted disk
     /// image volume, set by [`crate::scan_volumes`] (§6.2).
     pub(crate) image_root: bool,
+    /// The opened file carries `SF_RESTRICTED` and is on the boot volume;
+    /// see `rules::codesign::sip_protected` (§5.2, #482).
+    pub(crate) restricted: bool,
     /// A member's name inside its container, set by
     /// [`ScanContext::from_member`]; `None` otherwise.
     pub(crate) member_name: Option<PathBuf>,
@@ -257,6 +277,7 @@ impl ScanContext {
             content: Some(buf),
             file_len: Some(file_len),
             identity: Some(ObjectIdentity::from_metadata(&md)),
+            restricted: restricted_on_boot_volume(&md),
             file: Some(f),
             origin: Some(Origin {
                 root: Arc::clone(root),
@@ -305,6 +326,7 @@ impl ScanContext {
             identity: None,
             source,
             image_root: false,
+            restricted: false,
             member_name: None,
             file: None,
             origin: None,

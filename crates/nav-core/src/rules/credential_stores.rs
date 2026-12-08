@@ -26,7 +26,7 @@ impl Rule for CredentialStoresRule {
 
     /// Fires on three or more target groups when `credential-phish` did not
     /// fire. No Apple-signature exclusion: at weight 10 it is not worth the
-    /// codesign spawn.
+    /// codesign spawn. Skips SIP-protected files (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
@@ -39,6 +39,9 @@ impl Rule for CredentialStoresRule {
             } else {
                 Err(RuleOutcome::NotApplicable)
             };
+        }
+        if super::codesign::sip_protected(ctx) {
+            return Ok(None);
         }
         Ok(Some(MatchedSignal {
             id: self.id().to_string(),
