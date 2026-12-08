@@ -879,6 +879,29 @@ const APPLE_GENERIC: &str = "anchor apple generic";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const APPLE_OWN: &str = "anchor apple";
 
+/// Whether the scanned file is SIP-protected: `SF_RESTRICTED` on the boot
+/// volume, with SIP fully enabled. Only Apple-entitled processes can write
+/// such a file, so the text rules that misread detection data skip it
+/// (§5.2, #482). False on any doubt, including a custom SIP configuration.
+pub(super) fn sip_protected(ctx: &ScanContext) -> bool {
+    static SIP_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ctx.source == crate::context::ContentSource::File
+        && ctx.restricted
+        && *SIP_ENABLED.get_or_init(sip_enabled)
+}
+
+#[cfg(target_os = "macos")]
+fn sip_enabled() -> bool {
+    run_tool("/usr/bin/csrutil", &["status".as_ref()]).is_some_and(|out| {
+        out.success() && out.stdout == b"System Integrity Protection status: enabled.\n"
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sip_enabled() -> bool {
+    false
+}
+
 /// Whether `codesign --verify --strict --all-architectures -R="anchor apple"`
 /// accepts the scanned file: every slice is signed by Apple itself, not a
 /// Developer ID. Memoized per scan. `NotVerified` for embedded content, off

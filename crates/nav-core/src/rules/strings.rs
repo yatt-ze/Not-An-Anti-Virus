@@ -1018,7 +1018,7 @@ impl Rule for SuspiciousStringsRule {
         }
 
         let (weight, notes) = score(hits, ctx);
-        if weight == 0 {
+        if weight == 0 || super::codesign::sip_protected(ctx) {
             return Ok(None);
         }
 

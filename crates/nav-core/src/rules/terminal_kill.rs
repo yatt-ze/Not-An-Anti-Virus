@@ -126,6 +126,9 @@ impl Rule for TerminalKillRule {
                 Err(RuleOutcome::NotApplicable)
             };
         }
+        if super::codesign::sip_protected(ctx) {
+            return Ok(None);
+        }
         Ok(Some(MatchedSignal {
             id: self.id().to_string(),
             weight: WEIGHT,
