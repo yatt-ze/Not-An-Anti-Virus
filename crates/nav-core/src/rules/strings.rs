@@ -1088,20 +1088,25 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
         // input — a bounded marker ending exactly at that cut is
         // inconclusive, not a real end-of-input match (§10/§11.8).
         scan_window(content, true, !ctx.truncated, &mut hits);
-        if let (Some(_), Some(read)) = (&masked, super::zip_member::inspection(ctx)) {
-            scan_cut_lines(ctx.content.as_deref()?, &read.data_spans, &mut hits);
+        let mut covered = true;
+        if let (Some(raw), Some(read)) = (&ctx.content, super::zip_member::inspection(ctx)) {
+            covered = masked.is_none() || scan_cut_lines(raw, &read.data_spans, &mut hits);
         }
-        Some((hits, true))
+        Some((hits, covered))
     }
 }
 
 /// Most bytes [`scan_cut_lines`] reads on each side of a span edge.
 const CUT_LINE_MAX: usize = 4096;
+/// Most bytes [`scan_cut_lines`] scans in all, about 2,000 full-width edges.
+const CUT_LINE_BUDGET: usize = 64 << 20;
 
 /// Adds the patterns a line crossing an edge of `spans` in `raw` matches only
 /// whole: masked member data can finish a shell line its name starts, or start
 /// one the next bytes finish (§6.2, #464). NULs are dropped, as bash and zsh do.
-fn scan_cut_lines(raw: &[u8], spans: &[Range<usize>], hits: &mut Hits) {
+/// Returns false if it stopped at [`CUT_LINE_BUDGET`].
+fn scan_cut_lines(raw: &[u8], spans: &[Range<usize>], hits: &mut Hits) -> bool {
+    let mut budget = CUT_LINE_BUDGET;
     let edges = spans.iter().flat_map(|s| [s.start, s.end]);
     for edge in edges.filter(|&e| e > 0 && e < raw.len()) {
         let from = edge.saturating_sub(CUT_LINE_MAX);
@@ -1112,6 +1117,10 @@ fn scan_cut_lines(raw: &[u8], spans: &[Range<usize>], hits: &mut Hits) {
             .rposition(nl)
             .map_or(from, |i| from + i + 1);
         let end = raw[edge..to].iter().position(nl).map_or(to, |i| edge + i);
+        let Some(left) = budget.checked_sub(2 * (end - start)) else {
+            return false;
+        };
+        budget = left;
         let [line, head, tail] = [start..end, start..edge, edge..end].map(|r| {
             let text: Vec<u8> = raw[r].iter().copied().filter(|&b| b != 0).collect();
             let mut found = Hits::new();
@@ -1124,6 +1133,7 @@ fn scan_cut_lines(raw: &[u8], spans: &[Range<usize>], hits: &mut Hits) {
             hits.comment_patterns[i] |= line.comment_patterns[i];
         }
     }
+    true
 }
 
 /// Whether `evaluate` can stream `ctx` past the prefix at all: ranged reads
@@ -2199,5 +2209,14 @@ mod tests {
         for name in ["a.txt", "md", "a.md.sh", "a"] {
             assert!(!has_doc_extension(Path::new(name)), "{name}");
         }
+    }
+
+    /// Dense edges on one newline-free stretch stop at the budget (#464).
+    #[test]
+    fn cut_line_budget() {
+        let raw = vec![b'a'; 1 << 20];
+        let spans: Vec<_> = (0..raw.len()).step_by(64).map(|s| s..s + 32).collect();
+        assert!(!scan_cut_lines(&raw, &spans, &mut Hits::new()));
+        assert!(scan_cut_lines(&raw, &spans[..100], &mut Hits::new()));
     }
 }
