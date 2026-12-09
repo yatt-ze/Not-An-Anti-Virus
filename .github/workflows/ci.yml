@@ -11,7 +11,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # staging too: PRs that pass alone can still break once merged together.
+    branches: [main, staging]
   pull_request:
   # Drives fuzz-run and audit (see their `if`s) — bounded fuzzing stays off
   # the PR path so it doesn't slow every push. workflow_dispatch allows an ad
