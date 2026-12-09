@@ -56,9 +56,20 @@ pub(super) struct StripHits {
     weight: i32,
     target: String,
     state: Chain,
+    /// The file is not script text, so `evaluate` ignores the result and
+    /// `scan` does nothing.
+    off: bool,
 }
 
 impl StripHits {
+    /// Hits that scan only if `evaluate` can use the result for `ctx`.
+    pub(super) fn for_ctx(ctx: &ScanContext) -> Self {
+        StripHits {
+            off: is_documentation(ctx) || !is_script_text(ctx),
+            ..Default::default()
+        }
+    }
+
     /// Whether tracked state was dropped for a cap, so a missing match is
     /// "could not check", not "clean".
     fn lost(&self) -> bool {
@@ -210,6 +221,9 @@ fn record_assignments(words: &[String], chain: &mut Chain) {
 /// Analyses one window for the chain, carrying state in `hits` so steps in
 /// different windows pair up, and keeps the strongest match.
 pub(super) fn scan(bytes: &[u8], hits: &mut StripHits) {
+    if hits.off {
+        return;
+    }
     let state = &mut hits.state;
     // The command and fan-out budgets are per window.
     state.commands = 0;
@@ -1628,6 +1642,22 @@ mod tests {
         assert_eq!(seen.len(), picks.len());
         assert_eq!(combos(&[]).len(), 1);
         assert_eq!(combos(&[v(&["a"]), v(&["b"])]).len(), 1);
+    }
+
+    /// A binary or documentation file never runs the strip scan.
+    #[test]
+    fn binary_not_scanned() {
+        let mut body = vec![0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0];
+        body.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
+        let ctx = ScanContext::from_embedded_bytes("x.bin", body, false);
+        let (hits, _) = scan_hits(&ctx).expect("scanned");
+        assert!(hits.strip.off);
+        assert!(hits.strip.state.downloads.is_empty());
+        assert_eq!(hits.strip.weight, 0);
+        let text = format!("#!/bin/sh\n{CHAIN}/tmp/x\n").into_bytes();
+        let ctx = ScanContext::from_embedded_bytes("x.sh", text, false);
+        let (hits, _) = scan_hits(&ctx).expect("scanned");
+        assert_eq!(hits.strip.weight, 15);
     }
 
     /// Filler a window carries between steps: no `curl`, `xattr` or `=`.
