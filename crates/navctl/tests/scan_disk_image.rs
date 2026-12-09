@@ -26,7 +26,9 @@ const DROPPER_SH: &str = concat!(
 /// tests are off (see the module doc).
 macro_rules! sandbox {
     ($tag:expr) => {
-        if std::env::var_os("CI").is_some() || std::env::var_os("NAV_DISK_IMAGE_TESTS").is_some() {
+        if std::env::var_os("CI").is_some()
+            || std::env::var_os("NAV_DISK_IMAGE_TESTS").is_some_and(|v| v == "1")
+        {
             Sandbox::new($tag)
         } else {
             let _ = writeln!(
