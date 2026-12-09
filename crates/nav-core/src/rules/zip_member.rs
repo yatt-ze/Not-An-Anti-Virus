@@ -7,8 +7,9 @@ use super::codesign::member_signature;
 use super::container::{is_zip, unread_container_reasons};
 use super::persistence::looks_like_plist_target;
 use super::strings::has_doc_extension;
+use super::strings::CUT_LINE_BUDGET;
 use super::{embedded_content_ruleset, shown_text, Rule, RuleOutcome};
-use crate::context::{MemberLabel, ScanContext};
+use crate::context::{MemberLabel, NestedZip, ScanContext};
 use crate::model::{MatchedSignal, ScanCompleteness, SignalCategory};
 use crate::scan::scan_context;
 use crate::textclass::has_script_extension;
@@ -16,6 +17,8 @@ use crate::zip::{self, Member, ZipLimits};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
 
 /// Ceiling on what the member rule contributes; Phase 0a scoring is a plain
 /// sum (§12), and many members with weak hits must not add up to an alert.
@@ -157,6 +160,7 @@ fn inspect_with_rules(
         max_read_back_bytes,
         ..*limits
     };
+    let cut_budget = Arc::new(AtomicUsize::new(CUT_LINE_BUDGET));
     let read = zip::read(content, limits, &mut |m: Member| {
         // The bytes are scanned once per name class and reported under each
         // name; a class's first name is the one scanned.
@@ -166,18 +170,23 @@ fn inspect_with_rules(
             .collect();
         let mut unscanned = names.iter().map(|n| n.1).collect::<HashSet<_>>().len();
         let mut bytes = m.bytes;
+        let mut unmasked = m.unmasked;
         let mut scanned: [Option<_>; NAME_CLASSES] = std::array::from_fn(|_| None);
         // Directory order, so the bounded lists show the same names as before.
         for &(name, class) in &names {
             let (reasons, signature, result) = &*scanned[class].get_or_insert_with(|| {
                 unscanned -= 1;
-                let bytes = if unscanned == 0 {
-                    std::mem::take(&mut bytes)
+                let (bytes, unmasked) = if unscanned == 0 {
+                    (std::mem::take(&mut bytes), unmasked.take())
                 } else {
-                    bytes.clone()
+                    (bytes.clone(), unmasked.clone())
                 };
-                let member =
+                let mut member =
                     ScanContext::from_member(MemberLabel::new(&ctx.path, name), bytes, m.cut);
+                member.nested_zip = unmasked.map(|unmasked| NestedZip {
+                    unmasked,
+                    cut_budget: Arc::clone(&cut_budget),
+                });
                 let macho = member.macho();
                 let signature = macho.is_macho.then(|| member_signature(macho));
                 (
@@ -507,6 +516,16 @@ mod tests {
         let result = scan_file(&plain(&[Spec::stored("in.zip", &inner)]));
         assert!(fired(&result, "zip-member-suspicious"), "{result:?}");
         assert!(!fired(&result, "suspicious-strings"), "{result:?}");
+    }
+
+    /// A line crossing a data edge inside a nested zip is scored through its
+    /// masked visit (#492).
+    #[test]
+    fn nested_cut_line() {
+        let split = Spec::stored(&format!("x;{CURL_PIPE}"), b"bash\n");
+        let inner = build(&[split], &Layout::default());
+        let result = scan_file(&plain(&[Spec::stored("in.zip", &inner)]));
+        assert!(fired(&result, "zip-member-suspicious"), "{result:?}");
     }
 
     /// Phish needles in a zip's comment and names fire `credential-phish`

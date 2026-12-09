@@ -637,6 +637,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_in_nested_zip_split_line.zip": {
+    "score": 15,
+    "recommendation": "notify",
+    "rule_ids": [
+      "zip-member-suspicious"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_in_padded_zip_zero_count.zip": {
     "score": 20,
     "recommendation": "notify",

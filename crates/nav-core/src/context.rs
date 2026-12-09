@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::beneath::ScanRoot;
@@ -132,6 +132,13 @@ fn anchor(path: &Path) -> Option<Origin> {
     Some(Origin { root, rel })
 }
 
+/// A nested zip's masked copy before masking, and the cut-line budget every
+/// nested copy in one zip read shares (§6.2, #492).
+pub(crate) struct NestedZip {
+    pub(crate) unmasked: crate::zip::Unmasked,
+    pub(crate) cut_budget: Arc<AtomicUsize>,
+}
+
 pub struct ScanContext {
     /// The file this content came from, or — when `source` is
     /// [`ContentSource::Embedded`] — a display label that names nothing on
@@ -158,6 +165,8 @@ pub struct ScanContext {
     /// A member's name inside its container, set by
     /// [`ScanContext::from_member`]; `None` otherwise.
     pub(crate) member_name: Option<PathBuf>,
+    /// Set for a nested zip's masked copy.
+    pub(crate) nested_zip: Option<NestedZip>,
     /// The handle `content` was read through, for a real file — kept so
     /// [`ScanContext::read_at`] and [`ScanContext::for_each_window`] read the
     /// same object `identity` describes, never a fresh open by path (§11.7).
@@ -333,6 +342,7 @@ impl ScanContext {
             image_root: false,
             restricted: false,
             member_name: None,
+            nested_zip: None,
             file: None,
             origin: None,
             codesign_dv_cache: OnceLock::new(),

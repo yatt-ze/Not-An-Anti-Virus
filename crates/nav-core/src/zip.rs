@@ -192,6 +192,17 @@ pub struct Member<'a> {
     pub bytes: Vec<u8>,
     /// `bytes` stops short of the whole member.
     pub cut: bool,
+    /// For a nested zip's masked copy, its bytes before masking.
+    pub unmasked: Option<Unmasked>,
+}
+
+/// A nested zip before [`mask`], so a line crossing an edge of its member
+/// data can still be read whole (§6.2, #492).
+#[derive(Debug, Clone)]
+pub struct Unmasked {
+    pub bytes: Vec<u8>,
+    /// The spans `mask` blanked.
+    pub data_spans: Vec<Range<usize>>,
 }
 
 /// What [`read`] could not inspect, and how many members it visited.
@@ -1570,7 +1581,7 @@ impl Reader<'_> {
         &mut self,
         label: &str,
         aliases: &[String],
-        mut bytes: Vec<u8>,
+        bytes: Vec<u8>,
         cut: bool,
         depth: usize,
         shares: &mut ShareBudget,
@@ -1597,8 +1608,10 @@ impl Reader<'_> {
         let data_spans = self.archive(&bytes, depth + 1, &format!("{label}!"), &mut inner);
         shares.charge(before - inner.remaining());
         if at_start {
-            mask(&mut bytes, &data_spans);
-            self.visit_once(label, &names, bytes, cut);
+            let mut masked = bytes.clone();
+            mask(&mut masked, &data_spans);
+            let unmasked = Unmasked { bytes, data_spans };
+            self.visit_masked(label, &names, masked, cut, Some(unmasked));
         }
     }
 
@@ -1619,12 +1632,25 @@ impl Reader<'_> {
 
     /// Hands `bytes` to the visitor once, under `label` and `names`.
     fn visit_once(&mut self, label: &str, names: &[String], bytes: Vec<u8>, cut: bool) {
+        self.visit_masked(label, names, bytes, cut, None);
+    }
+
+    /// [`Self::visit_once`] with the member's [`Unmasked`] bytes.
+    fn visit_masked(
+        &mut self,
+        label: &str,
+        names: &[String],
+        bytes: Vec<u8>,
+        cut: bool,
+        unmasked: Option<Unmasked>,
+    ) {
         self.members += 1 + names.len();
         (self.visit)(Member {
             path: label,
             aliases: names,
             bytes,
             cut,
+            unmasked,
         });
     }
 }
