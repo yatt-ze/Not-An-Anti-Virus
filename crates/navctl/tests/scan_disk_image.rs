@@ -60,7 +60,6 @@ impl Sandbox {
         let src = self.src();
         let created = hdiutil(&[
             os("create"),
-            os("-quiet"),
             os("-volname"),
             os("NavTest"),
             os("-format"),
@@ -90,7 +89,7 @@ impl Sandbox {
 
     fn detach_all(&self) {
         for (device, _) in self.mounts() {
-            hdiutil(&[os("detach"), os(&device), os("-force"), os("-quiet")]);
+            hdiutil(&[os("detach"), os(&device), os("-force")]);
         }
     }
 
@@ -130,7 +129,8 @@ impl Drop for Sandbox {
 }
 
 /// Runs `/usr/bin/hdiutil args`, retrying while concurrent runs make it
-/// fail with EAGAIN.
+/// fail with EAGAIN. Never pass `-quiet`: it closes stderr, which hides
+/// the error and disables the retry (#243).
 fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
     for attempt in 1..=10 {
         let out = Command::new("/usr/bin/hdiutil")
@@ -450,20 +450,18 @@ fn an_unreadable_directory_is_a_gap() {
     let run = |a: &str| assert!(hdiutil(&a.split(' ').map(os).collect::<Vec<_>>()), "{a}");
     let (rw_s, mnt_s) = (rw.to_str().unwrap(), mnt.to_str().unwrap());
     std::fs::create_dir(&mnt).unwrap();
+    run(&format!("create -size 2m -fs HFS+ -volname NavTest {rw_s}"));
     run(&format!(
-        "create -quiet -size 2m -fs HFS+ -volname NavTest {rw_s}"
-    ));
-    run(&format!(
-        "attach -quiet -nobrowse -owners on -mountpoint {mnt_s} {rw_s}"
+        "attach -nobrowse -owners on -mountpoint {mnt_s} {rw_s}"
     ));
     std::fs::write(mnt.join("ok.txt"), "ok\n").unwrap();
     std::fs::create_dir(mnt.join("locked")).unwrap();
     std::fs::copy(DROPPER_SH, mnt.join("locked/dropper.sh")).unwrap();
     std::fs::set_permissions(mnt.join("locked"), PermissionsExt::from_mode(0o000)).unwrap();
-    run(&format!("detach -quiet {mnt_s}"));
+    run(&format!("detach {mnt_s}"));
     sb.wait_released();
     run(&format!(
-        "convert -quiet -format UDZO -o {} {rw_s}",
+        "convert -format UDZO -o {} {rw_s}",
         image.display()
     ));
 
@@ -494,7 +492,6 @@ fn an_image_over_the_size_caps_is_not_mounted() {
     let wide = sb.root.join("wide");
     assert!(hdiutil(&[
         os("create"),
-        os("-quiet"),
         os("-size"),
         os("65g"),
         os("-type"),
@@ -568,7 +565,7 @@ fn stale_mounts_from_a_dead_run_are_swept() {
     for (dir, mount) in [(&mounted, true), (&unmounted, false), (&locked, false)] {
         let copy = dir.join("image.dmg");
         std::fs::copy(&image, &copy).unwrap();
-        let mut args = vec![os("attach"), os("-readonly"), os("-nobrowse"), os("-quiet")];
+        let mut args = vec![os("attach"), os("-readonly"), os("-nobrowse")];
         if mount {
             args.extend([os("-mountrandom"), os(dir)]);
         } else {
@@ -650,7 +647,6 @@ fn an_image_attached_elsewhere_stays_attached() {
         os("attach"),
         os("-nomount"),
         os("-readonly"),
-        os("-quiet"),
         os(&image)
     ]));
     let held = sb.mounts();
@@ -684,7 +680,6 @@ fn an_image_on_another_volume_is_not_copied() {
     let outer = sb.root.join("outer.dmg");
     assert!(hdiutil(&[
         os("create"),
-        os("-quiet"),
         os("-format"),
         os("UDZO"),
         os("-srcfolder"),
@@ -698,7 +693,6 @@ fn an_image_on_another_volume_is_not_copied() {
         os("attach"),
         os("-readonly"),
         os("-nobrowse"),
-        os("-quiet"),
         os("-mountpoint"),
         os(&vol),
         os(&outer),
@@ -878,7 +872,7 @@ fn a_volume_unmounted_during_the_scan_is_a_gap() {
     for attempt in 1..=3 {
         let (child, mounted) = stop_when_mounted(&sb, &["rules", "test", "--json"], &image);
         if let Some(mp) = &mounted {
-            assert!(hdiutil(&[os("detach"), os(mp), os("-force"), os("-quiet")]));
+            assert!(hdiutil(&[os("detach"), os(mp), os("-force")]));
         }
         // SAFETY: plain kill(2) on our own child.
         unsafe { libc::kill(child.id() as i32, libc::SIGCONT) };
