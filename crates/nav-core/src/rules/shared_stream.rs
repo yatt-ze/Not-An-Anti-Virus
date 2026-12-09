@@ -63,7 +63,7 @@ fn run(ctx: &ScanContext) -> Option<SharedStream> {
         return None;
     }
 
-    let mut hits = Hits::new();
+    let mut hits = Hits::for_ctx(ctx);
     let mut first = true;
     let mut prev_end = 0u64;
     let delivered = ctx.for_each_window_at(
