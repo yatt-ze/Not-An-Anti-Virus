@@ -720,7 +720,9 @@ fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
         };
         match word.as_str() {
             "sudo" | "exec" | "nohup" | "command" | "env" | "time" | "nice" | "caffeinate" => {
-                record_run(&toks[from], &toks[from + 1..], chain);
+                if record_run(&toks[from], &toks[from + 1..], chain) {
+                    return;
+                }
                 from += 1;
                 while let Some(t) = toks.get(from) {
                     if !t.starts_with('-') && !(word == "env" && is_assignment(t)) {
@@ -735,7 +737,9 @@ fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
     let Some(first) = toks.get(from) else { return };
     let word = basename(first).to_string();
     let args = &toks[from + 1..];
-    record_run(first, args, chain);
+    if record_run(first, args, chain) {
+        return;
+    }
     match word.as_str() {
         "sh" | "bash" | "zsh" | "dash" => run_shell(args, depth, chain),
         "osascript" => {
@@ -802,15 +806,20 @@ fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
 
 /// Records `first` as a run when it is a path (or `$VAR`) that could pair
 /// with a download, whatever its basename: `/tmp/env` runs the payload.
-fn record_run(first: &str, args: &[String], chain: &mut Chain) {
-    if first.contains('/') || first.starts_with('$') {
-        let path = norm(first);
-        if pairable(&path) {
-            let size = path.len();
-            let run = (path, has_args(args));
-            push_capped(&mut chain.runs, run, size, &mut chain.overflow_other);
-        }
+/// Returns true when it is in a temp dir, so is a payload, not a builtin.
+fn record_run(first: &str, args: &[String], chain: &mut Chain) -> bool {
+    if !first.contains('/') && !first.starts_with('$') {
+        return false;
     }
+    let path = norm(first);
+    if !pairable(&path) {
+        return false;
+    }
+    let temp = in_temp(&path);
+    let size = path.len();
+    let run = (path, has_args(args));
+    push_capped(&mut chain.runs, run, size, &mut chain.overflow_other);
+    temp
 }
 
 /// Whether a step on normalised `p` could pair with a tracked download: it
@@ -1188,6 +1197,10 @@ mod tests {
             assert_eq!(weight(&s), 15, "{name}");
         }
         assert_eq!(weight(&format!("{CHAIN}sudo /tmp/x")), 15);
+        let payload_chmod = "curl -o /tmp/y U; xattr -c /tmp/y; /tmp/chmod +x /tmp/y; /tmp/y";
+        assert_eq!(weight(payload_chmod), 0);
+        let wrapped = "curl -o /tmp/env U; xattr -c /tmp/env; chmod +x /tmp/env; /tmp/env /tmp/x";
+        assert_eq!(weight(wrapped), 10);
         let system = "curl -o /tmp/x U; xattr -c /tmp/x; chmod +x /tmp/x; /usr/bin/env /tmp/x";
         assert_eq!(weight(system), 15);
     }
