@@ -170,21 +170,21 @@ fn inspect_with_rules(
             .collect();
         let mut unscanned = names.iter().map(|n| n.1).collect::<HashSet<_>>().len();
         let mut bytes = m.bytes;
-        let mut unmasked = m.unmasked;
+        let unmasked = m.unmasked.map(Arc::new);
         let mut scanned: [Option<_>; NAME_CLASSES] = std::array::from_fn(|_| None);
         // Directory order, so the bounded lists show the same names as before.
         for &(name, class) in &names {
             let (reasons, signature, result) = &*scanned[class].get_or_insert_with(|| {
                 unscanned -= 1;
-                let (bytes, unmasked) = if unscanned == 0 {
-                    (std::mem::take(&mut bytes), unmasked.take())
+                let bytes = if unscanned == 0 {
+                    std::mem::take(&mut bytes)
                 } else {
-                    (bytes.clone(), unmasked.clone())
+                    bytes.clone()
                 };
                 let mut member =
                     ScanContext::from_member(MemberLabel::new(&ctx.path, name), bytes, m.cut);
-                member.nested_zip = unmasked.map(|unmasked| NestedZip {
-                    unmasked,
+                member.nested_zip = unmasked.as_ref().map(|unmasked| NestedZip {
+                    unmasked: Arc::clone(unmasked),
                     cut_budget: Arc::clone(&cut_budget),
                 });
                 let macho = member.macho();

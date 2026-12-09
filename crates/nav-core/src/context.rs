@@ -135,7 +135,9 @@ fn anchor(path: &Path) -> Option<Origin> {
 /// A nested zip's masked copy before masking, and the cut-line budget every
 /// nested copy in one zip read shares (§6.2, #492).
 pub(crate) struct NestedZip {
-    pub(crate) unmasked: crate::zip::Unmasked,
+    pub(crate) unmasked: Arc<crate::zip::Unmasked>,
+    /// Read then written back, not atomically: the members of one zip read
+    /// are scanned in turn by its visitor.
     pub(crate) cut_budget: Arc<AtomicUsize>,
 }
 
