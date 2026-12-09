@@ -1,0 +1,43 @@
+# When a PR merges into staging, mark each issue its body says it fixes
+# ("Fixes #n", "Closes #n", "Resolves #n") with the fixed-in-staging label
+# and a "Fixed in staging by #PR" comment. Merges into staging close
+# nothing; the release PR lists one `Fixes #n` per labelled issue (§13).
+name: staging issues
+
+on:
+  # _target so fork PRs get a token that can label; no PR code is checked out.
+  pull_request_target:
+    types: [closed]
+    branches: [staging]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -eu
+          nums=$(printf '%s\n' "$BODY" \
+            | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+' \
+            | grep -oE '[0-9]+$' | sort -un || true)
+          for n in $nums; do
+            info=$(gh api "repos/$GH_REPO/issues/$n" \
+              --jq '[(.pull_request != null), .state, ([.labels[].name] | index("fixed-in-staging") != null)] | @tsv' \
+              2>/dev/null) || { echo "#$n: not found"; continue; }
+            read -r is_pr state labelled <<<"$info"
+            if [ "$is_pr" = true ] || [ "$state" != open ] || [ "$labelled" = true ]; then
+              echo "#$n: skipped (pr=$is_pr state=$state labelled=$labelled)"
+              continue
+            fi
+            gh issue edit "$n" --add-label fixed-in-staging
+            gh issue comment "$n" --body "Fixed in staging by #$PR"
+            echo "#$n: labelled"
+          done
