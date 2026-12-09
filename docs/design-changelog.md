@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.114 (2026-12-10):** §5.2: `quarantine-strip-exec` now skips SIP-protected files like the other text rules (#482), which it predated (#507). With SIP on only Apple-entitled processes can write such a file, and XProtect's own rules quote dropper commands, so the rule had the same false-positive exposure the others were gated for.
+
+---
+
 **Changelog from v1.113 (2026-12-10):** §5.2: `quarantine-strip-exec` no longer misses two dropper spellings found in the 0.26.0 release review (#508). A payload saved as a command's name (`/tmp/env`, `/tmp/sudo`, `/tmp/sh`) was matched on its basename and taken for the builtin, so its run was never recorded; a path word is now recorded as a run before that dispatch, and one in a temp dir is not then handled as the builtin. A UTF-8 comment (CJK, emoji, accented text) near the top pushed the 512-byte prefix under 85% printable ASCII, which switched the rule off and reported the file clean; non-control characters in valid UTF-8 runs now count as printable, and a stray invalid byte only costs itself. `$TMPDIR/..` paths also no longer count as a temp dir (an operator-precedence slip). A benign-corpus compare over 16,427 shell scripts and non-ASCII-headed text files showed no change.
 
 ---

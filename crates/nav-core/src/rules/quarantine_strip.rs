@@ -1060,7 +1060,7 @@ impl Rule for QuarantineStripRule {
     /// Fires when one script downloads a file into a temp dir, strips its
     /// quarantine, makes it executable and runs that path: 15 with no
     /// arguments, 10 with. Nothing outside a temp dir, nor in a binary or
-    /// documentation.
+    /// documentation. Skips SIP-protected files (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
@@ -1081,6 +1081,9 @@ impl Rule for QuarantineStripRule {
             } else {
                 Err(RuleOutcome::NotApplicable)
             };
+        }
+        if super::codesign::sip_protected(ctx) {
+            return Ok(None);
         }
         let run = if hits.weight == WEIGHT_NO_ARGS {
             "with no arguments"
