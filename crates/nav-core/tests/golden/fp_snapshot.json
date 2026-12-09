@@ -749,6 +749,14 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_in_zip_split_line.zip": {
+    "score": 15,
+    "recommendation": "notify",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_in_zip_trailing_bytes.zip": {
     "score": 20,
     "recommendation": "notify",

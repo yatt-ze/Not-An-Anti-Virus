@@ -3,6 +3,7 @@
 //! cross-platform substring scan, streamed past the 8 MiB prefix through the
 //! scan's own file handle when truncation and file size allow it.
 
+use std::ops::Range;
 use std::path::Path;
 
 use super::{Rule, RuleOutcome};
@@ -1087,7 +1088,41 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
         // input — a bounded marker ending exactly at that cut is
         // inconclusive, not a real end-of-input match (§10/§11.8).
         scan_window(content, true, !ctx.truncated, &mut hits);
+        if let (Some(_), Some(read)) = (&masked, super::zip_member::inspection(ctx)) {
+            scan_cut_lines(ctx.content.as_deref()?, &read.data_spans, &mut hits);
+        }
         Some((hits, true))
+    }
+}
+
+/// Most bytes [`scan_cut_lines`] reads on each side of a span edge.
+const CUT_LINE_MAX: usize = 4096;
+
+/// Adds the patterns a line crossing an edge of `spans` in `raw` matches only
+/// whole: masked member data can finish a shell line its name starts, or start
+/// one the next bytes finish (§6.2, #464). NULs are dropped, as bash and zsh do.
+fn scan_cut_lines(raw: &[u8], spans: &[Range<usize>], hits: &mut Hits) {
+    let edges = spans.iter().flat_map(|s| [s.start, s.end]);
+    for edge in edges.filter(|&e| e > 0 && e < raw.len()) {
+        let from = edge.saturating_sub(CUT_LINE_MAX);
+        let to = (edge + CUT_LINE_MAX).min(raw.len());
+        let nl = |b: &u8| *b == b'\n';
+        let start = raw[from..edge]
+            .iter()
+            .rposition(nl)
+            .map_or(from, |i| from + i + 1);
+        let end = raw[edge..to].iter().position(nl).map_or(to, |i| edge + i);
+        let [line, head, tail] = [start..end, start..edge, edge..end].map(|r| {
+            let text: Vec<u8> = raw[r].iter().copied().filter(|&b| b != 0).collect();
+            let mut found = Hits::new();
+            scan_patterns(&text, true, true, &mut found);
+            found
+        });
+        let seen = |h: &Hits, i: usize| h.patterns[i] || h.comment_patterns[i];
+        for i in (0..PATTERNS.len()).filter(|&i| !seen(&head, i) && !seen(&tail, i)) {
+            hits.patterns[i] |= line.patterns[i];
+            hits.comment_patterns[i] |= line.comment_patterns[i];
+        }
     }
 }
 
