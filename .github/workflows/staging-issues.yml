@@ -37,7 +37,13 @@ jobs:
               echo "#$n: skipped (pr=$is_pr state=$state labelled=$labelled)"
               continue
             fi
-            gh issue edit "$n" --add-label fixed-in-staging
-            gh issue comment "$n" --body "Fixed in staging by #$PR"
-            echo "#$n: labelled"
+            # One failure mustn't skip the rest; the job still fails at the end.
+            if gh issue edit "$n" --add-label fixed-in-staging \
+              && gh issue comment "$n" --body "Fixed in staging by #$PR"; then
+              echo "#$n: labelled"
+            else
+              echo "::error::#$n: labelling failed"
+              failed=1
+            fi
           done
+          exit "${failed:-0}"
