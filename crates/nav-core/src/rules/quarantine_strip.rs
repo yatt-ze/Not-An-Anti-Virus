@@ -297,14 +297,39 @@ fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// `t` without quotes, `./` and a trailing `/`, `${X}` as `$X`.
+/// `t` without quotes, `./` and a trailing `/`, `${X}` as `$X` when no name
+/// character follows.
 fn norm(t: &str) -> String {
     let t = t.trim_matches(|c| c == '"' || c == '\'');
-    let mut s = default_tmpdir(t).replace("${", "$").replace('}', "");
+    let mut s = unbrace(&default_tmpdir(t));
     while let Some(rest) = s.strip_prefix("./") {
         s = rest.to_string();
     }
     s.trim_end_matches('/').to_string()
+}
+
+/// `t` with each `${NAME}` written `$NAME`, unless a name character follows
+/// (`${D}file` is not `$Dfile`).
+fn unbrace(t: &str) -> String {
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    while let Some(p) = t[i..].find("${") {
+        let start = i + p + 2;
+        let end = start + b[start..].iter().take_while(|&&c| is_name(c)).count();
+        out.push_str(&t[i..start]);
+        i = start;
+        let whole = end > start && b.get(end) == Some(&b'}');
+        if whole && !b.get(end + 1).is_some_and(|&c| is_name(c)) {
+            out.truncate(out.len() - 2);
+            out.push('$');
+            out.push_str(&t[start..end]);
+            i = end + 1;
+        }
+    }
+    out.push_str(&t[i..]);
+    out
 }
 
 /// `t` with each `${TMPDIR:-default}` / `${TMPDIR-default}` read as `${TMPDIR}`.
@@ -1189,6 +1214,25 @@ mod tests {
         let up =
             "curl -o $TMPDIR/../x U; xattr -c $TMPDIR/../x; chmod +x $TMPDIR/../x; $TMPDIR/../x";
         assert_eq!(weight(up), 0);
+    }
+
+    /// Only a whole `${NAME}` loses its braces, and only when no name
+    /// character follows (#507).
+    #[test]
+    fn unbrace_names() {
+        for (t, want) in [
+            ("${D}/x", "$D/x"),
+            ("${D}", "$D"),
+            ("${D}file", "${D}file"),
+            ("${D}_x", "${D}_x"),
+            ("a}b", "a}b"),
+            ("${D:-y}/x", "${D:-y}/x"),
+            ("${}", "${}"),
+            ("${D", "${D"),
+            ("${TMPDIR:-/tmp}/x", "$TMPDIR/x"),
+        ] {
+            assert_eq!(norm(t), want, "{t}");
+        }
     }
 
     /// A payload named like a command or wrapper still runs (#508).
