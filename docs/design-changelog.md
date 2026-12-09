@@ -5,6 +5,14 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.112 (2026-12-09):** §11.1: `cargo xtask corpus compare` now runs one discarded warm-up pass with the base navctl before the measured scans, as `malware compare` and `benign vm compare` already did (#502). `codesign`'s revocation answer depends on its cache, so without it a revoked binary could read `Complete` in the cold base scan and `Partial` in the new one (#150). The warm-up adds one more pass over the roots; its results go to `warmup.jsonl` and are not compared.
+
+---
+
+**Changelog from v1.111 (2026-12-09):** §11.1a: `malware vm` now copies its results out of the VM through the same capped helper as `benign vm compare` (#502). It read each guest file with `cat` and kept all of it, so a huge or binary result file from the VM that runs the samples could fill host memory or disk. Each of `report.txt`, `base.jsonl` and `new.jsonl` must now be valid UTF-8 and at most 256 MiB, or it is discarded and the run exits 1.
+
+---
+
 **Changelog from v1.110 (2026-12-09):** §6.2: shell lines crossing an edge of masked member data are now joined inside nested zips too (#492). A nested zip read from its first byte is visited as a masked copy, so a stored member named `x;curl … | ` with data `bash\n` inside it was missed by both that copy and the member scan. The masked copy now carries the nested zip's bytes before masking and its data spans, and `suspicious-strings` joins its edge lines exactly as for the outer zip (#464). All nested copies under one outer zip draw on one shared 64 MiB of edge scanning, on top of the outer zip's own 64 MiB, so many sibling nested zips cannot each take a full budget; past it the strings-scan rules on that copy are marked incomplete.
 
 ---

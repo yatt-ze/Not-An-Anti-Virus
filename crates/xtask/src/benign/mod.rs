@@ -6,7 +6,7 @@ mod compare;
 mod fetch;
 mod manifest;
 mod prepare;
-mod vm;
+pub(crate) mod vm;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

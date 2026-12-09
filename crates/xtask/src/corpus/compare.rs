@@ -23,6 +23,14 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
     let base_jsonl = out_dir.join("base.jsonl");
     let new_jsonl = out_dir.join("new.jsonl");
     let planned = scan::plan_roots(&args.tuning)?;
+    // codesign's revocation answer depends on its cache; warm it first so
+    // base and new do not disagree on revoked binaries (§11.1a, #150).
+    println!("warm-up pass (results discarded)");
+    let warm = [scan::Target {
+        navctl: &navctl_base,
+        out: &out_dir.join("warmup.jsonl"),
+    }];
+    scan::run(&warm, &planned, args.tuning.jobs)?;
     let targets = [
         scan::Target {
             navctl: &navctl_base,

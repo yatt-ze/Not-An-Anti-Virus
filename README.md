@@ -294,9 +294,10 @@ add coverage, drop a file (or a `.app` directory) into `fixtures/benign/` or
 Before merging a change that can move scores, compare it against real
 software on your machine. This builds `origin/main` and your working tree,
 scans `/usr/bin`, `/Library/Apple`, `/System/Library/CoreServices`,
-`/Applications`, Homebrew's Cellar, `~/.cargo/bin` and Steam with both,
-and exits 2 if any file's verdict or coverage got worse, or a file went
-missing:
+`/Applications`, Homebrew's Cellar, `~/.cargo/bin` and Steam with both
+(after one discarded warm-up pass, so `codesign`'s revocation cache is
+warm for both), and exits 2 if any file's verdict or coverage got worse,
+or a file went missing:
 
 ```sh
 cargo xtask corpus compare            # or pass your own roots
