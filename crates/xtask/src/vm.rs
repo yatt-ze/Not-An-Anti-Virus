@@ -264,33 +264,6 @@ pub fn copy_in(name: &str, src: &Path, dest: &str) -> Result<()> {
     Ok(())
 }
 
-/// Copies one result file out of the guest's `$HOME/out/`; a failure is only a warning.
-pub fn copy_out(name: &str, file: &str, out_dir: &Path) {
-    let res = (|| -> Result<()> {
-        let dest = File::create(out_dir.join(file))?;
-        let st = tart()
-            .args([
-                "exec",
-                name,
-                "/bin/sh",
-                "-c",
-                "cat \"$HOME/out/$1\"",
-                "sh",
-                file,
-            ])
-            .stdout(dest)
-            .status()?;
-        if !st.success() {
-            bail!("{st}");
-        }
-        Ok(())
-    })();
-    if let Err(e) = res {
-        eprintln!("warning: could not copy {file} out of the VM: {e}");
-        let _ = std::fs::remove_file(out_dir.join(file));
-    }
-}
-
 /// Fails unless `tart` is installed and answers `--version`.
 pub fn check_tart() -> Result<()> {
     match tart_ok(&["--version"]) {

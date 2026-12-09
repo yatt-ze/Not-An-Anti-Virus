@@ -23,7 +23,7 @@ const REF_NS: &str = "xtask-benign-vm";
 /// Largest survey output accepted from the guest.
 const MAX_OUTPUT: u64 = 16 << 20;
 /// Largest compare result file accepted; JSONL over the large items is big.
-const MAX_RESULT: u64 = 256 << 20;
+pub(crate) const MAX_RESULT: u64 = 256 << 20;
 
 #[derive(Subcommand)]
 pub enum VmCommand {
@@ -144,7 +144,7 @@ fn read_text(r: impl Read, max: u64) -> Result<String> {
 
 /// A guest file that was too big or not UTF-8; nothing was written.
 #[derive(Debug)]
-struct Rejected(String);
+pub(crate) struct Rejected(String);
 
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -157,7 +157,7 @@ impl std::error::Error for Rejected {}
 /// Copies `$HOME/out/<file>` from the guest to `dest`, only if it passes
 /// [`read_text`] with `max`; otherwise nothing is written and a rejection
 /// is a [`Rejected`] error.
-fn copy_text(name: &str, file: &str, dest: &Path, max: u64) -> Result<()> {
+pub(crate) fn copy_text(name: &str, file: &str, dest: &Path, max: u64) -> Result<()> {
     let mut child = tart()
         .args([
             "exec",
