@@ -1026,25 +1026,14 @@ fn is_script_text(ctx: &ScanContext) -> bool {
     if starts_with_binary_magic(prefix) || !ctx.macho().images.is_empty() {
         return false;
     }
-    // UTF-8 text (a character may be cut at the prefix end) counts its
-    // non-control characters as printable, so a non-ASCII comment can't
-    // switch the rule off.
-    let text = match std::str::from_utf8(prefix) {
-        Ok(s) => Some(s),
-        Err(e) if e.error_len().is_none() => std::str::from_utf8(&prefix[..e.valid_up_to()]).ok(),
-        Err(_) => None,
-    };
-    let printable: usize = match text {
-        Some(s) => s
-            .chars()
-            .filter(|&c| matches!(c, '\n' | '\t' | '\r') || !c.is_control())
-            .map(char::len_utf8)
-            .sum(),
-        None => prefix
-            .iter()
-            .filter(|&&b| matches!(b, b'\n' | b'\t' | b'\r') || (0x20..=0x7e).contains(&b))
-            .count(),
-    };
+    // Non-control characters in valid UTF-8 runs count as printable, so a
+    // non-ASCII comment can't switch the rule off; invalid bytes don't.
+    let printable: usize = prefix
+        .utf8_chunks()
+        .flat_map(|c| c.valid().chars())
+        .filter(|&c| matches!(c, '\n' | '\t' | '\r') || !c.is_control())
+        .map(char::len_utf8)
+        .sum();
     printable * 100 >= prefix.len() * 85
 }
 
@@ -2061,6 +2050,18 @@ mod tests {
         cut.extend_from_slice("é\n".as_bytes());
         cut.extend_from_slice(format!("{CHAIN}/tmp/x\n").as_bytes());
         assert!(eval("y.sh", &cut).is_some());
+        let mut stray = format!("#!/bin/sh\n# {}", "日本語".repeat(40)).into_bytes();
+        stray.push(0xE9);
+        stray.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
+        assert!(eval("z.sh", &stray).is_some());
+    }
+
+    /// Valid UTF-8 that is mostly control characters is still not text.
+    #[test]
+    fn control_prefix_ignored() {
+        let mut body = "\u{1}\u{85}".repeat(150).into_bytes();
+        body.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
+        assert!(eval("x.bin", &body).is_none());
     }
 
     /// A match in documentation is not run by anything.
