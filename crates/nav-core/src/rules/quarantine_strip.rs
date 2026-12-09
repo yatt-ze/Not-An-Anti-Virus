@@ -336,11 +336,11 @@ fn has_dotdot(p: &str) -> bool {
 /// A normalised path in, or equal to, a temp dir; never one with a `..`.
 fn in_temp(p: &str) -> bool {
     !has_dotdot(p)
-        && TEMP_PREFIXES
+        && (TEMP_PREFIXES
             .iter()
             .any(|d| p.starts_with(d) || p == d.trim_end_matches('/'))
-        || p.strip_prefix("$TMPDIR")
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            || p.strip_prefix("$TMPDIR")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 fn is_relative(p: &str) -> bool {
@@ -1162,6 +1162,9 @@ mod tests {
         assert_eq!(weight(near), 0);
         let var = "curl -o $TMPDIRX/x U; xattr -c $TMPDIRX/x; chmod +x $TMPDIRX/x; $TMPDIRX/x";
         assert_eq!(weight(var), 0);
+        let up =
+            "curl -o $TMPDIR/../x U; xattr -c $TMPDIR/../x; chmod +x $TMPDIR/../x; $TMPDIR/../x";
+        assert_eq!(weight(up), 0);
     }
 
     /// A relative target after `cd` into a temp dir is in it.
