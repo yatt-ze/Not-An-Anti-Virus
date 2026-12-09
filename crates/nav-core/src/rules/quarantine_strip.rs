@@ -1006,10 +1006,12 @@ fn strip_paths(args: &[String]) -> Vec<String> {
 }
 
 /// Whether a `chmod` mode adds an execute bit: `+x`, `u+x`, `a+rx`, or an
-/// octal with an odd digit.
+/// octal with an odd permission digit (a 4-digit mode's first digit is the
+/// setuid/setgid/sticky bits).
 fn adds_exec(mode: &str) -> bool {
     if !mode.is_empty() && mode.len() <= 4 && mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-        return mode.bytes().any(|b| (b - b'0') % 2 == 1);
+        let perms = &mode.as_bytes()[mode.len().saturating_sub(3)..];
+        return perms.iter().any(|b| (b - b'0') % 2 == 1);
     }
     mode.split(',').any(|clause| {
         let who = clause.trim_start_matches(['u', 'g', 'o', 'a']);
@@ -1335,10 +1337,12 @@ mod tests {
         );
         assert!(strip_paths(&v(&["-d", "other", "f"])).is_empty());
         assert!(strip_paths(&v(&["-p", "f"])).is_empty());
-        for m in ["+x", "u+x", "a+rx", "755", "711", "0755", "ug=rwx"] {
+        for m in [
+            "+x", "u+x", "a+rx", "755", "711", "0755", "4755", "1", "ug=rwx",
+        ] {
             assert!(adds_exec(m), "{m}");
         }
-        for m in ["-x", "644", "600", "u+rw", "a-x"] {
+        for m in ["-x", "644", "600", "u+rw", "a-x", "1644", "3600"] {
             assert!(!adds_exec(m), "{m}");
         }
     }

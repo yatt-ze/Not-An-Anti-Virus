@@ -414,6 +414,14 @@
     ],
     "completeness": "complete"
   },
+  "benign/quarantine_strip_sticky_chmod.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "benign/readme.txt": {
     "score": 0,
     "recommendation": "no-action",
