@@ -336,11 +336,11 @@ fn has_dotdot(p: &str) -> bool {
 /// A normalised path in, or equal to, a temp dir; never one with a `..`.
 fn in_temp(p: &str) -> bool {
     !has_dotdot(p)
-        && TEMP_PREFIXES
+        && (TEMP_PREFIXES
             .iter()
             .any(|d| p.starts_with(d) || p == d.trim_end_matches('/'))
-        || p.strip_prefix("$TMPDIR")
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            || p.strip_prefix("$TMPDIR")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 fn is_relative(p: &str) -> bool {
@@ -720,6 +720,9 @@ fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
         };
         match word.as_str() {
             "sudo" | "exec" | "nohup" | "command" | "env" | "time" | "nice" | "caffeinate" => {
+                if record_run(&toks[from], &toks[from + 1..], chain) {
+                    return;
+                }
                 from += 1;
                 while let Some(t) = toks.get(from) {
                     if !t.starts_with('-') && !(word == "env" && is_assignment(t)) {
@@ -734,6 +737,9 @@ fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
     let Some(first) = toks.get(from) else { return };
     let word = basename(first).to_string();
     let args = &toks[from + 1..];
+    if record_run(first, args, chain) {
+        return;
+    }
     match word.as_str() {
         "sh" | "bash" | "zsh" | "dash" => run_shell(args, depth, chain),
         "osascript" => {
@@ -794,17 +800,26 @@ fn run_tokens(mut toks: Vec<String>, depth: usize, chain: &mut Chain) {
                 push_capped(&mut chain.chmods, path, size, &mut chain.overflow_other);
             }
         }
-        _ => {
-            if first.contains('/') || first.starts_with('$') {
-                let path = norm(first);
-                if pairable(&path) {
-                    let size = path.len();
-                    let run = (path, has_args(args));
-                    push_capped(&mut chain.runs, run, size, &mut chain.overflow_other);
-                }
-            }
-        }
+        _ => {}
     }
+}
+
+/// Records `first` as a run when it is a path (or `$VAR`) that could pair
+/// with a download, whatever its basename: `/tmp/env` runs the payload.
+/// Returns true when it is in a temp dir, so is a payload, not a builtin.
+fn record_run(first: &str, args: &[String], chain: &mut Chain) -> bool {
+    if !first.contains('/') && !first.starts_with('$') {
+        return false;
+    }
+    let path = norm(first);
+    if !pairable(&path) {
+        return false;
+    }
+    let temp = in_temp(&path);
+    let size = path.len();
+    let run = (path, has_args(args));
+    push_capped(&mut chain.runs, run, size, &mut chain.overflow_other);
+    temp
 }
 
 /// Whether a step on normalised `p` could pair with a tracked download: it
@@ -1020,10 +1035,14 @@ fn is_script_text(ctx: &ScanContext) -> bool {
     if starts_with_binary_magic(prefix) || !ctx.macho().images.is_empty() {
         return false;
     }
-    let printable = prefix
-        .iter()
-        .filter(|&&b| matches!(b, b'\n' | b'\t' | b'\r') || (0x20..=0x7e).contains(&b))
-        .count();
+    // Non-control characters in valid UTF-8 runs count as printable, so a
+    // non-ASCII comment can't switch the rule off; invalid bytes don't.
+    let printable: usize = prefix
+        .utf8_chunks()
+        .flat_map(|c| c.valid().chars())
+        .filter(|&c| matches!(c, '\n' | '\t' | '\r') || !c.is_control())
+        .map(char::len_utf8)
+        .sum();
     printable * 100 >= prefix.len() * 85
 }
 
@@ -1162,6 +1181,28 @@ mod tests {
         assert_eq!(weight(near), 0);
         let var = "curl -o $TMPDIRX/x U; xattr -c $TMPDIRX/x; chmod +x $TMPDIRX/x; $TMPDIRX/x";
         assert_eq!(weight(var), 0);
+        let up =
+            "curl -o $TMPDIR/../x U; xattr -c $TMPDIR/../x; chmod +x $TMPDIR/../x; $TMPDIR/../x";
+        assert_eq!(weight(up), 0);
+    }
+
+    /// A payload named like a command or wrapper still runs (#508).
+    #[test]
+    fn command_named_payload() {
+        for name in [
+            "env", "sudo", "nice", "time", "exec", "sh", "curl", "chmod", "xattr", "cd",
+        ] {
+            let p = format!("/tmp/{name}");
+            let s = format!("curl -o {p} U; xattr -c {p}; chmod +x {p}; {p}");
+            assert_eq!(weight(&s), 15, "{name}");
+        }
+        assert_eq!(weight(&format!("{CHAIN}sudo /tmp/x")), 15);
+        let payload_chmod = "curl -o /tmp/y U; xattr -c /tmp/y; /tmp/chmod +x /tmp/y; /tmp/y";
+        assert_eq!(weight(payload_chmod), 0);
+        let wrapped = "curl -o /tmp/env U; xattr -c /tmp/env; chmod +x /tmp/env; /tmp/env /tmp/x";
+        assert_eq!(weight(wrapped), 10);
+        let system = "curl -o /tmp/x U; xattr -c /tmp/x; chmod +x /tmp/x; /usr/bin/env /tmp/x";
+        assert_eq!(weight(system), 15);
     }
 
     /// A relative target after `cd` into a temp dir is in it.
@@ -2001,6 +2042,37 @@ mod tests {
     #[test]
     fn binary_ignored() {
         let mut body = vec![0u8; 600];
+        body.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
+        assert!(eval("x.bin", &body).is_none());
+    }
+
+    /// A non-ASCII header comment, even one cut mid-character at the
+    /// prefix end, is still script text (#508).
+    #[test]
+    fn non_ascii_header() {
+        let body = format!(
+            "#!/bin/sh\n# {}\n{CHAIN}/tmp/x\n",
+            "日本語のコメント".repeat(20)
+        );
+        assert!(eval("x.sh", body.as_bytes()).is_some());
+        let mut cut = b"#!/bin/sh\n# a".to_vec();
+        while cut.len() < 511 {
+            cut.extend_from_slice("é".as_bytes());
+        }
+        assert_eq!(cut.len(), 511);
+        cut.extend_from_slice("é\n".as_bytes());
+        cut.extend_from_slice(format!("{CHAIN}/tmp/x\n").as_bytes());
+        assert!(eval("y.sh", &cut).is_some());
+        let mut stray = format!("#!/bin/sh\n# {}", "日本語".repeat(40)).into_bytes();
+        stray.push(0xE9);
+        stray.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
+        assert!(eval("z.sh", &stray).is_some());
+    }
+
+    /// Valid UTF-8 that is mostly control characters is still not text.
+    #[test]
+    fn control_prefix_ignored() {
+        let mut body = "\u{1}\u{85}".repeat(150).into_bytes();
         body.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
         assert!(eval("x.bin", &body).is_none());
     }
