@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.113 (2026-12-10):** §5.2: `quarantine-strip-exec` no longer misses two dropper spellings found in the 0.26.0 release review (#508). A payload saved as a command's name (`/tmp/env`, `/tmp/sudo`, `/tmp/sh`) was matched on its basename and taken for the builtin, so its run was never recorded; a path word is now recorded as a run before that dispatch. A UTF-8 comment (CJK, emoji, accented text) near the top pushed the 512-byte prefix under 85% printable ASCII, which switched the rule off and reported the file clean; non-control characters of valid UTF-8 now count as printable. `$TMPDIR/..` paths also no longer count as a temp dir (an operator-precedence slip). A benign-corpus compare over 16,427 shell scripts and non-ASCII-headed text files showed no change.
+
+---
+
 **Changelog from v1.112 (2026-12-09):** §11.1: `cargo xtask corpus compare` now runs one discarded warm-up pass with the base navctl before the measured scans, as `malware compare` and `benign vm compare` already did (#502). `codesign`'s revocation answer depends on its cache, so without it a revoked binary could read `Complete` in the cold base scan and `Partial` in the new one (#150). The warm-up adds one more pass over the roots; its results go to `warmup.jsonl` and are not compared.
 
 ---

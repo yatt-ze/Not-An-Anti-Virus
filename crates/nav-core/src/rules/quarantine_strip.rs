@@ -1026,10 +1026,25 @@ fn is_script_text(ctx: &ScanContext) -> bool {
     if starts_with_binary_magic(prefix) || !ctx.macho().images.is_empty() {
         return false;
     }
-    let printable = prefix
-        .iter()
-        .filter(|&&b| matches!(b, b'\n' | b'\t' | b'\r') || (0x20..=0x7e).contains(&b))
-        .count();
+    // UTF-8 text (a character may be cut at the prefix end) counts its
+    // non-control characters as printable, so a non-ASCII comment can't
+    // switch the rule off.
+    let text = match std::str::from_utf8(prefix) {
+        Ok(s) => Some(s),
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&prefix[..e.valid_up_to()]).ok(),
+        Err(_) => None,
+    };
+    let printable: usize = match text {
+        Some(s) => s
+            .chars()
+            .filter(|&c| matches!(c, '\n' | '\t' | '\r') || !c.is_control())
+            .map(char::len_utf8)
+            .sum(),
+        None => prefix
+            .iter()
+            .filter(|&&b| matches!(b, b'\n' | b'\t' | b'\r') || (0x20..=0x7e).contains(&b))
+            .count(),
+    };
     printable * 100 >= prefix.len() * 85
 }
 
@@ -2027,6 +2042,25 @@ mod tests {
         let mut body = vec![0u8; 600];
         body.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
         assert!(eval("x.bin", &body).is_none());
+    }
+
+    /// A non-ASCII header comment, even one cut mid-character at the
+    /// prefix end, is still script text (#508).
+    #[test]
+    fn non_ascii_header() {
+        let body = format!(
+            "#!/bin/sh\n# {}\n{CHAIN}/tmp/x\n",
+            "日本語のコメント".repeat(20)
+        );
+        assert!(eval("x.sh", body.as_bytes()).is_some());
+        let mut cut = b"#!/bin/sh\n# a".to_vec();
+        while cut.len() < 511 {
+            cut.extend_from_slice("é".as_bytes());
+        }
+        assert_eq!(cut.len(), 511);
+        cut.extend_from_slice("é\n".as_bytes());
+        cut.extend_from_slice(format!("{CHAIN}/tmp/x\n").as_bytes());
+        assert!(eval("y.sh", &cut).is_some());
     }
 
     /// A match in documentation is not run by anything.
