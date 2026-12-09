@@ -3,7 +3,7 @@
 //! on the `suspicious-strings` scan, so the file is read once; script text
 //! only, never a binary's scattered strings.
 
-use super::strings::{can_stream, is_documentation, scan_hits};
+use super::strings::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
 use super::{shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
@@ -246,24 +246,26 @@ pub(super) fn scan(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut Strip
 }
 
 /// `bytes` without the partial line at a window edge that is not a real
-/// input edge; the overlap replays it whole in the neighbouring window.
+/// input edge, when that line is shorter than `STREAM_OVERLAP`: the
+/// neighbouring window then replays it whole. A longer one, or a window with
+/// no newline, is kept as is, since no window would see it whole.
 fn whole_lines(bytes: &[u8], is_first: bool, is_last: bool) -> &[u8] {
-    let start = if is_first {
-        0
-    } else {
-        bytes
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(bytes.len(), |i| i + 1)
-    };
-    let bytes = &bytes[start..];
-    if is_last {
-        return bytes;
+    let mut out = bytes;
+    if !is_first {
+        if let Some(i) = out.iter().position(|&b| b == b'\n') {
+            if i < STREAM_OVERLAP {
+                out = &out[i + 1..];
+            }
+        }
     }
-    bytes
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(&bytes[..0], |i| &bytes[..=i])
+    if !is_last {
+        if let Some(i) = out.iter().rposition(|&b| b == b'\n') {
+            if out.len() - i - 1 < STREAM_OVERLAP {
+                out = &out[..=i];
+            }
+        }
+    }
+    out
 }
 
 /// Weight and target of the strongest chain recorded in `chain`.
@@ -1837,9 +1839,23 @@ mod tests {
         let mut hits = StripHits::default();
         scan(b"/tmp/hel\nxattr -c /tmp/x\n", false, true, &mut hits);
         assert_eq!(hits.state.strips, vec!["/tmp/x".to_string()]);
-        assert_eq!(whole_lines(b"abc", false, true), b"");
-        assert_eq!(whole_lines(b"abc", true, false), b"");
+        assert_eq!(whole_lines(b"abc", false, true), b"abc");
+        assert_eq!(whole_lines(b"abc", true, false), b"abc");
         assert_eq!(whole_lines(b"a\nb\nc", false, false), b"b\n");
+    }
+
+    /// A line longer than the overlap is never seen whole, so its edge
+    /// segments are kept: a chain on one such line still matches.
+    #[test]
+    fn windows_long_line() {
+        let long = "true; ".repeat(STREAM_OVERLAP / 6 + 10);
+        let w1 = format!("echo a\ncurl -o /tmp/x U; xattr -c /tmp/x; chmod +x /tmp/x; {long}");
+        let w2 = format!("{long}/tmp/x\n");
+        let mut hits = StripHits::default();
+        scan(w1.as_bytes(), true, false, &mut hits);
+        scan(w2.as_bytes(), false, true, &mut hits);
+        assert_eq!(hits.weight, 15);
+        assert_eq!(whole_lines(long.as_bytes(), false, false), long.as_bytes());
     }
 
     /// Unrelated absolute commands do not crowd the lists or mark the scan
