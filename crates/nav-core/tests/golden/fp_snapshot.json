@@ -841,6 +841,15 @@
     ],
     "completeness": "complete"
   },
+  "suspicious/dropper_quarantine_strip_crossed.sh": {
+    "score": 17,
+    "recommendation": "notify",
+    "rule_ids": [
+      "quarantine-strip-exec",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
   "suspicious/dropper_quarantine_strip_mktemp.sh": {
     "score": 17,
     "recommendation": "notify",
