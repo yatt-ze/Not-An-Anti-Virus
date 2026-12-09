@@ -1098,7 +1098,7 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
 
 /// Most bytes [`scan_cut_lines`] reads on each side of a span edge.
 const CUT_LINE_MAX: usize = 4096;
-/// Most bytes [`scan_cut_lines`] scans in all, about 2,000 full-width edges.
+/// Most bytes [`scan_cut_lines`] scans in all, about 4,000 full-width edges.
 const CUT_LINE_BUDGET: usize = 64 << 20;
 
 /// Adds the patterns a line crossing an edge of `spans` in `raw` matches only
