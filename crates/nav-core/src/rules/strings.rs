@@ -240,6 +240,8 @@ impl Hits {
         }
     }
 
+    /// Ungated hits (the strip scan always runs); production code uses
+    /// [`Self::for_ctx`].
     pub(super) fn new() -> Self {
         Hits {
             markers: vec![false; MARKERS.len()],
@@ -912,7 +914,7 @@ pub(super) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mu
     find_needles(bytes, is_last, hits);
     scan_patterns(bytes, is_first, is_last, hits);
     super::credential_phish::scan(bytes, &mut hits.phish);
-    super::quarantine_strip::scan(bytes, &mut hits.strip);
+    super::quarantine_strip::scan(bytes, is_first, is_last, &mut hits.strip);
     super::terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
 
