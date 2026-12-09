@@ -1195,8 +1195,9 @@ fn extract_signature_facts_checked(
         }
         let magic = be_u32(data, blob_off)?;
 
-        // First entitlements blob of each kind wins, as in `codesign -d`; xnu
-        // refuses to run a signature with two of either kind (§5.2, #417).
+        // The first usable entitlements blob of each kind wins (an empty one
+        // doesn't count); xnu refuses a signature with two of either kind, so
+        // precedence never matters (§5.2, #417).
         if slot_type == CSSLOT_ENTITLEMENTS
             && magic == CSMAGIC_EMBEDDED_ENTITLEMENTS
             && facts.entitlements.is_none()
