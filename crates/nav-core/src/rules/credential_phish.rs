@@ -467,14 +467,20 @@ mod tests {
     /// is on (#482).
     #[test]
     fn restricted_gate() {
-        use crate::rules::{CredentialStoresRule, SuspiciousStringsRule, TerminalKillRule};
+        use crate::rules::{
+            CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule, TerminalKillRule,
+        };
         let fx = |n: &str| std::fs::read(format!("fixtures/suspicious/{n}")).unwrap();
         let phish = format!("with hidden answer\n{TARGETS}\n").into_bytes();
-        let cases: [(&dyn Rule, Vec<u8>); 4] = [
+        let cases: [(&dyn Rule, Vec<u8>); 5] = [
             (&CredentialPhishRule, phish),
             (&CredentialStoresRule, fx("stealer_store_upload.sh")),
             (&TerminalKillRule, fx("dropper_terminal_kill.sh")),
             (&SuspiciousStringsRule, fx("dropper_curl_pipe_osascript.sh")),
+            (
+                &QuarantineStripRule,
+                fx("dropper_quarantine_strip_noargs.sh"),
+            ),
         ];
         let sip = super::super::codesign::sip_enabled();
         for (rule, body) in cases {

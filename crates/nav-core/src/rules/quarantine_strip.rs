@@ -297,14 +297,39 @@ fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// `t` without quotes, `./` and a trailing `/`, `${X}` as `$X`.
+/// `t` without quotes, `./` and a trailing `/`, `${X}` as `$X` when no name
+/// character follows.
 fn norm(t: &str) -> String {
     let t = t.trim_matches(|c| c == '"' || c == '\'');
-    let mut s = default_tmpdir(t).replace("${", "$").replace('}', "");
+    let mut s = unbrace(&default_tmpdir(t));
     while let Some(rest) = s.strip_prefix("./") {
         s = rest.to_string();
     }
     s.trim_end_matches('/').to_string()
+}
+
+/// `t` with each `${NAME}` written `$NAME`, unless a name character follows
+/// (`${D}file` is not `$Dfile`).
+fn unbrace(t: &str) -> String {
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    while let Some(p) = t[i..].find("${") {
+        let start = i + p + 2;
+        let end = start + b[start..].iter().take_while(|&&c| is_name(c)).count();
+        out.push_str(&t[i..start]);
+        i = start;
+        let whole = end > start && b.get(end) == Some(&b'}');
+        if whole && !b.get(end + 1).is_some_and(|&c| is_name(c)) {
+            out.truncate(out.len() - 2);
+            out.push('$');
+            out.push_str(&t[start..end]);
+            i = end + 1;
+        }
+    }
+    out.push_str(&t[i..]);
+    out
 }
 
 /// `t` with each `${TMPDIR:-default}` / `${TMPDIR-default}` read as `${TMPDIR}`.
@@ -1006,10 +1031,13 @@ fn strip_paths(args: &[String]) -> Vec<String> {
 }
 
 /// Whether a `chmod` mode adds an execute bit: `+x`, `u+x`, `a+rx`, or an
-/// octal with an odd digit.
+/// octal with an odd permission digit (the last three; leading zeros are
+/// allowed, as `chmod 00755` is).
 fn adds_exec(mode: &str) -> bool {
-    if !mode.is_empty() && mode.len() <= 4 && mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-        return mode.bytes().any(|b| (b - b'0') % 2 == 1);
+    if !mode.is_empty() && mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        let digits = mode.trim_start_matches('0').as_bytes();
+        let perms = &digits[digits.len().saturating_sub(3)..];
+        return digits.len() <= 4 && perms.iter().any(|b| (b - b'0') % 2 == 1);
     }
     mode.split(',').any(|clause| {
         let who = clause.trim_start_matches(['u', 'g', 'o', 'a']);
@@ -1060,7 +1088,7 @@ impl Rule for QuarantineStripRule {
     /// Fires when one script downloads a file into a temp dir, strips its
     /// quarantine, makes it executable and runs that path: 15 with no
     /// arguments, 10 with. Nothing outside a temp dir, nor in a binary or
-    /// documentation.
+    /// documentation. Skips SIP-protected files (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
@@ -1081,6 +1109,9 @@ impl Rule for QuarantineStripRule {
             } else {
                 Err(RuleOutcome::NotApplicable)
             };
+        }
+        if super::codesign::sip_protected(ctx) {
+            return Ok(None);
         }
         let run = if hits.weight == WEIGHT_NO_ARGS {
             "with no arguments"
@@ -1184,6 +1215,25 @@ mod tests {
         let up =
             "curl -o $TMPDIR/../x U; xattr -c $TMPDIR/../x; chmod +x $TMPDIR/../x; $TMPDIR/../x";
         assert_eq!(weight(up), 0);
+    }
+
+    /// Only a whole `${NAME}` loses its braces, and only when no name
+    /// character follows (#507).
+    #[test]
+    fn unbrace_names() {
+        for (t, want) in [
+            ("${D}/x", "$D/x"),
+            ("${D}", "$D"),
+            ("${D}file", "${D}file"),
+            ("${D}_x", "${D}_x"),
+            ("a}b", "a}b"),
+            ("${D:-y}/x", "${D:-y}/x"),
+            ("${}", "${}"),
+            ("${D", "${D"),
+            ("${TMPDIR:-/tmp}/x", "$TMPDIR/x"),
+        ] {
+            assert_eq!(norm(t), want, "{t}");
+        }
     }
 
     /// A payload named like a command or wrapper still runs (#508).
@@ -1332,10 +1382,14 @@ mod tests {
         );
         assert!(strip_paths(&v(&["-d", "other", "f"])).is_empty());
         assert!(strip_paths(&v(&["-p", "f"])).is_empty());
-        for m in ["+x", "u+x", "a+rx", "755", "711", "0755", "ug=rwx"] {
+        for m in [
+            "+x", "u+x", "a+rx", "755", "711", "0755", "4755", "00755", "1", "ug=rwx",
+        ] {
             assert!(adds_exec(m), "{m}");
         }
-        for m in ["-x", "644", "600", "u+rw", "a-x"] {
+        for m in [
+            "-x", "644", "600", "u+rw", "a-x", "1644", "3600", "0", "000644", "17755",
+        ] {
             assert!(!adds_exec(m), "{m}");
         }
     }
