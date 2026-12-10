@@ -29,7 +29,7 @@ const MAX_ENTRY: usize = 1024;
 /// Wrapper commands (`sudo`, `env`, …) peeled off one command.
 const MAX_PREFIXES: usize = 8;
 /// Shell variables remembered; further new names are ignored.
-const MAX_VARS: usize = 64;
+const MAX_VARS: usize = 256;
 /// Values kept per variable, since an assignment may sit in a branch never run.
 const MAX_CANDIDATES: usize = 4;
 /// Texts one token fans out to through variable candidates.
