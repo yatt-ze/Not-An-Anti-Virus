@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.116 (2026-12-11):** §13: each release's notes are now the `## Changes` section of the release PR's body, without its `Fixes #n` lines, and the release workflow fails before tagging if that section is missing. Notes used to be the whole PR body, so 0.26.0's would have been a list of pre-release checks and `Fixes` lines with no account of what changed. The workflow also creates, fills and publishes the draft release by its ID: 0.26.0's first run failed because the draft could not be found by its tag.
+
+---
+
 **Changelog from v1.115 (2026-12-10):** §5.2: recorded why `text_range` may take the first segment named `__TEXT` up to a NUL (#507 item 5). A `__TEXT\0x` decoy beside the real `__TEXT` cannot load in either order: dyld refuses the duplicate cut name, a second `__TEXT` at file offset 0 overlaps the first, and one anywhere else fails dyld's `__TEXT` checks; the kernel kills a main executable mapping offset 0 twice. So no list of `__text` candidates is needed.
 
 ---
