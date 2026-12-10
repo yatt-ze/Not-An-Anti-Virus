@@ -191,6 +191,18 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
+      - name: release notes
+        # The `## Changes` section of the release PR's body, minus `Fixes #n`
+        # lines. If it's missing, edit the PR body and re-run this job.
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '.[0].body // empty' > body.md
+          awk '{ sub(/\r$/, "") }
+               /^## / { on = ($0 ~ /^## Changes[ \t]*$/); next }
+               on && !/^[Ff]ixes #[0-9]+[ \t]*$/' body.md > notes.md
+          grep -q '[^[:space:]]' notes.md ||
+            { echo "::error::the PR that merged $SHA has no '## Changes' section; add one to its body and re-run"; exit 1; }
+          cat notes.md
       - name: create the tag
         id: tag
         # Creating the ref fails if it exists, so two runs can't both publish.
@@ -200,12 +212,6 @@ jobs:
         # calls use the release ID: a draft isn't reliably found by its tag.
         run: |
           set -euo pipefail
-          # Notes: the body of the PR that merged this commit, if there is one.
-          gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '.[0].body // empty' > notes.md || true
-          if [ ! -s notes.md ]; then
-            echo "::warning::no PR body found for $SHA; using a one-line note"
-            echo "navctl $VERSION" > notes.md
-          fi
           id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$TAG" -f name="NAV $VERSION" \
                  -F draft=true -F body=@notes.md -q .id)
           echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
