@@ -150,7 +150,8 @@ impl Drop for Sandbox {
 }
 
 /// Runs `/usr/bin/hdiutil args`, retrying while concurrent runs make it
-/// fail with EAGAIN. Never pass `-quiet`: it closes stderr, which hides
+/// fail with EAGAIN, or a race with a scanner (XProtect on CI runners) with
+/// EBUSY. Never pass `-quiet`: it closes stderr, which hides
 /// the error and disables the retry (#243).
 fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
     for attempt in 1..=10 {
@@ -169,7 +170,7 @@ fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
             out.status,
             stderr.trim()
         );
-        if !stderr.contains("temporarily unavailable") {
+        if !stderr.contains("temporarily unavailable") && !stderr.contains("Resource busy") {
             return false;
         }
         std::thread::sleep(Duration::from_millis(200 * attempt));
