@@ -6,8 +6,8 @@
 use super::codesign::member_signature;
 use super::container::{is_zip, unread_container_reasons};
 use super::persistence::{in_launchd_dir, looks_like_plist_target};
-use super::strings::has_doc_extension;
-use super::strings::CUT_LINE_BUDGET;
+use super::text_scan::has_doc_extension;
+use super::text_scan::CUT_LINE_BUDGET;
 use super::{embedded_content_ruleset, shown_text, Rule, RuleOutcome};
 use crate::context::{MemberLabel, NestedZip, ScanContext};
 use crate::model::{MatchedSignal, ScanCompleteness, SignalCategory};

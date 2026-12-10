@@ -3,7 +3,7 @@
 //! `suspicious-strings` scan, so the file is read once.
 
 use super::codesign::{apple_own_check, sip_protected, AnchorCheck};
-use super::strings::{can_stream, scan_hits};
+use super::text_scan::{can_stream, scan_hits};
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
@@ -106,7 +106,7 @@ const MAX_MATCH: usize = 4
     + 4
     + MAX_BLANKS
     + MAX_SUDO_TOKENS * 2 * (MAX_TOKEN + MAX_BLANKS);
-const _: () = assert!(MAX_MATCH < super::strings::STREAM_OVERLAP);
+const _: () = assert!(MAX_MATCH < super::text_scan::STREAM_OVERLAP);
 
 /// Which phish traits and target groups a file has shown so far.
 #[derive(Clone, Default)]

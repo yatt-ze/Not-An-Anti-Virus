@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::entropy::{self, TextEntropy};
-use super::strings::{self, Hits};
+use super::text_scan::{self, Hits};
 use crate::context::ScanContext;
 
 /// What the shared pass produced: the strings `Hits`, and one entropy
@@ -46,7 +46,7 @@ pub(super) fn shared_stream(ctx: &ScanContext) -> Option<&SharedStream> {
 }
 
 fn run(ctx: &ScanContext) -> Option<SharedStream> {
-    if !strings::streams_truncated(ctx) {
+    if !text_scan::streams_truncated(ctx) {
         return None;
     }
     let held = ctx.content.as_ref()?.len() as u64;
@@ -68,9 +68,9 @@ fn run(ctx: &ScanContext) -> Option<SharedStream> {
     let mut prev_end = 0u64;
     let delivered = ctx.for_each_window_at(
         0..ctx.file_len?,
-        strings::STREAM_OVERLAP,
+        text_scan::STREAM_OVERLAP,
         |start, window, is_last| {
-            strings::scan_window(window, first, is_last, &mut hits);
+            text_scan::scan_window(window, first, is_last, &mut hits);
             first = false;
             let end = start + window.len() as u64;
             // Bytes before `prev_end` are carry, already fed.

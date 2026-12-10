@@ -3,7 +3,7 @@
 //! Corroboration only: DFIR collectors and privacy cleaners look the same.
 //! Reuses the `credential-phish` groups from the shared string scan.
 
-use super::strings::{can_stream, scan_hits};
+use super::text_scan::{can_stream, scan_hits};
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};

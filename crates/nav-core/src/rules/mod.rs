@@ -20,6 +20,7 @@ mod quarantine_xattr;
 mod shared_stream;
 mod strings;
 mod terminal_kill;
+mod text_scan;
 mod zip_member;
 
 pub(crate) use codesign::signing_summary;
@@ -41,9 +42,9 @@ pub use persistence::LaunchdPersistenceRule;
 pub use quarantine_strip::QuarantineStripRule;
 pub use quarantine_xattr::QuarantineXattrRule;
 pub(crate) use shared_stream::SharedStream;
-pub(crate) use strings::Hits as StringHits;
 pub use strings::SuspiciousStringsRule;
 pub use terminal_kill::TerminalKillRule;
+pub(crate) use text_scan::Hits as StringHits;
 pub(crate) use zip_member::ZipInspection;
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 

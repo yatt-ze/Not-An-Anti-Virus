@@ -3,7 +3,7 @@
 //! on the `suspicious-strings` scan, so the file is read once; script text
 //! only, never a binary's scattered strings.
 
-use super::strings::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
+use super::text_scan::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
 use super::{shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
