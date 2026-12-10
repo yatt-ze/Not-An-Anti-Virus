@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
 
-use super::fetch::{blob_path, bundle_path, git_step};
+use super::fetch::{blob_path, bundle_path, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
 use crate::malware::{Problem, Report};
 
@@ -100,10 +100,10 @@ fn unpack(item: &Item, cache: &Path, dir: &Path) -> Result<(), Problem> {
         let bundle = crate::corpus::absolute(&bundle)?;
         let repo = dir.join("repo");
         std::fs::create_dir(&repo).with_context(|| format!("creating {}", repo.display()))?;
-        let refspec = "refs/nav/pin:refs/nav/pin";
+        let refspec = format!("{PIN_REF}:{PIN_REF}");
         git_step(&repo, &["init", "--quiet"], "git init")?;
         let b = bundle.to_string_lossy();
-        git_step(&repo, &["fetch", "--quiet", &b, refspec], "git fetch")?;
+        git_step(&repo, &["fetch", "--quiet", &b, &refspec], "git fetch")?;
         return git_step(
             &repo,
             &["checkout", "--quiet", "--detach", commit],
