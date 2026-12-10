@@ -6,6 +6,7 @@ mod benign;
 mod build;
 mod corpus;
 mod malware;
+mod manifest_common;
 #[cfg(test)]
 mod test_util;
 mod verify;
