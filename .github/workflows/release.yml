@@ -192,14 +192,15 @@ jobs:
         with:
           subject-path: dist/*
       - name: release notes
-        # The `## Changes` section of the release PR's body, minus `Fixes #n`
-        # lines. If it's missing, edit the PR body and re-run this job.
+        # The `## Changes` section of the body of the PR that merged $SHA, minus
+        # `Fixes #n`-style lines. If it's missing, edit the PR body and re-run.
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '.[0].body // empty' > body.md
+          gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+            -q '[.[] | select(.merge_commit_sha == $ENV.SHA)][0].body // empty' > body.md
           awk '{ sub(/\r$/, "") }
                /^## / { on = ($0 ~ /^## Changes[ \t]*$/); next }
-               on && !/^[Ff]ixes #[0-9]+[ \t]*$/' body.md > notes.md
+               on && !/^[-* \t]*([Ff]ix(es|ed)?|[Cc]loses?|[Rr]esolves?) #[0-9]+[ \t]*$/' body.md > notes.md
           grep -q '[^[:space:]]' notes.md ||
             { echo "::error::the PR that merged $SHA has no '## Changes' section; add one to its body and re-run"; exit 1; }
           cat notes.md
