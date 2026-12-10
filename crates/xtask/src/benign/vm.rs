@@ -2,28 +2,24 @@
 //! throwaway clone of the golden Tart VM, from the host (§11.1b). Only
 //! commits go in; only UTF-8 text results come back.
 
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::{Args, Subcommand};
 
 use super::manifest::Manifest;
 use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
 use crate::vm::{
-    check_tart, copy_in, map_exit, tart, vm_name, wait_for_agent, warn_stale_vms, TempFile, VmGuard,
+    boot, check_tart, copy_in, copy_text, map_exit, tart, Rejected, TempFile, MAX_RESULT,
+    RESULT_FILES,
 };
 
 const VM_PREFIX: &str = "nav-benign-run-";
 const REF_NS: &str = "xtask-benign-vm";
 /// Largest survey output accepted from the guest.
 const MAX_OUTPUT: u64 = 16 << 20;
-/// Largest compare result file accepted; JSONL over the large items is big.
-pub(crate) const MAX_RESULT: u64 = 256 << 20;
-
 #[derive(Subcommand)]
 pub enum VmCommand {
     /// Prepare the set in a clone of the golden VM and run a script over it (host side).
@@ -47,8 +43,6 @@ pub struct VmCompareArgs {
     #[arg(long, default_value = "nav-bench-golden")]
     golden: String,
 }
-
-const RESULT_FILES: [&str; 3] = ["report.txt", "base.jsonl", "new.jsonl"];
 
 /// Guest script for `compare`. Positionals: new commit, base commit, bundle
 /// ref namespace. `fetch` exiting 2 does not stop the run: `compare` reports
@@ -132,58 +126,6 @@ fn guest_args(commit: &str, with_malware: bool) -> Vec<String> {
     ]
 }
 
-/// Reads `r` to the end as UTF-8, failing if it holds more than `max` bytes
-/// or is not valid UTF-8. Never reads more than `max + 1` bytes.
-fn read_text(r: impl Read, max: u64) -> Result<String> {
-    let mut buf = Vec::new();
-    r.take(max + 1).read_to_end(&mut buf)?;
-    ensure!(buf.len() as u64 <= max, "output exceeds {max} bytes");
-    String::from_utf8(buf).context("output is not valid UTF-8")
-}
-
-/// A guest file that was too big or not UTF-8; nothing was written.
-#[derive(Debug)]
-pub(crate) struct Rejected(String);
-
-impl std::fmt::Display for Rejected {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Rejected {}
-
-/// Copies `$HOME/out/<file>` from the guest to `dest`, only if it passes
-/// [`read_text`] with `max`; otherwise nothing is written and a rejection
-/// is a [`Rejected`] error.
-pub(crate) fn copy_text(name: &str, file: &str, dest: &Path, max: u64) -> Result<()> {
-    let mut child = tart()
-        .args([
-            "exec",
-            name,
-            "/bin/sh",
-            "-c",
-            "cat \"$HOME/out/$1\"",
-            "sh",
-            file,
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("spawning tart exec")?;
-    let out = child.stdout.take().context("no stdout pipe")?;
-    let text = read_text(out, max).map_err(|e| anyhow::Error::new(Rejected(format!("{e:#}"))));
-    if text.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    let text = text?;
-    ensure!(
-        status.success(),
-        "reading {file} in the VM failed ({status})"
-    );
-    std::fs::write(dest, text).with_context(|| dest.display().to_string())
-}
-
 /// Fails if HEAD's manifest has an unrecorded url item: the survey VM would
 /// have to download it, and recording happens in the golden image first.
 fn check_recorded(repo: &Path) -> Result<()> {
@@ -219,34 +161,6 @@ fn check_golden(golden: &str) -> Result<()> {
     Ok(())
 }
 
-/// Clones `golden` as `nav-benign-run-<secs>`, boots it headless (log in
-/// `out_dir/tart-run.log`) and waits for the guest agent.
-fn boot(golden: &str, secs: u64, keep: bool, out_dir: &Path) -> Result<VmGuard> {
-    let name = vm_name(VM_PREFIX, secs);
-    warn_stale_vms(VM_PREFIX, &name);
-    let st = tart().args(["clone", golden, &name]).status()?;
-    if !st.success() {
-        bail!("`tart clone {golden} {name}` failed ({st})");
-    }
-    let mut guard = VmGuard {
-        name: name.clone(),
-        keep,
-        child: None,
-    };
-    let log = File::create(out_dir.join("tart-run.log"))?;
-    guard.child = Some(
-        tart()
-            .args(["run", "--no-graphics", &name])
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()
-            .context("spawning tart run")?,
-    );
-    wait_for_agent(&mut guard)?;
-    Ok(guard)
-}
-
 fn compare(a: VmCompareArgs) -> Result<ExitCode> {
     check_tart()?;
     check_golden(&a.golden)?;
@@ -267,7 +181,7 @@ fn compare(a: VmCompareArgs) -> Result<ExitCode> {
     let _bundle_file = TempFile(bundle.clone());
     make_bundle(&repo, REF_NS, &new, &base, &bundle, secs)?;
 
-    let guard = boot(&a.golden, secs, a.keep, &out_dir)?;
+    let guard = boot(VM_PREFIX, &a.golden, secs, a.keep, &out_dir)?;
     let name = guard.name.clone();
     copy_in(&name, &bundle, "nav.bundle")?;
     let status = tart()
@@ -307,7 +221,7 @@ fn survey(a: SurveyArgs) -> Result<ExitCode> {
     let _bundle_file = TempFile(bundle.clone());
     make_bundle(&repo, REF_NS, &commit, &commit, &bundle, secs)?;
 
-    let guard = boot(&a.golden, secs, a.keep, &out_dir)?;
+    let guard = boot(VM_PREFIX, &a.golden, secs, a.keep, &out_dir)?;
     let name = guard.name.clone();
     copy_in(&name, &bundle, "nav.bundle")?;
     copy_in(&name, &a.script, "survey-script")?;
@@ -334,61 +248,4 @@ fn survey(a: SurveyArgs) -> Result<ExitCode> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn golden_flag_rejected() {
-        assert!(check_golden("nav-bench-golden").is_ok());
-        assert!(check_golden("--help").is_err());
-    }
-
-    #[test]
-    fn guest_args_are_fixed() {
-        let v = guest_args(&"a".repeat(40), true);
-        assert_eq!(v, ["a".repeat(40), REF_NS.to_string(), "yes".to_string()]);
-        assert_eq!(guest_args("c", false)[2], "no");
-        // User input (script path, golden name) never reaches the guest argv or script text.
-        assert!(!GUEST_SCRIPT.contains("xtask-benign-vm"));
-    }
-
-    #[test]
-    fn compare_args_are_fixed() {
-        let (n, b) = ("n".repeat(40), "b".repeat(40));
-        assert_eq!(compare_args(&n, &b), [n, b, REF_NS.to_string()]);
-        assert!(!COMPARE_SCRIPT.contains(REF_NS));
-    }
-
-    #[test]
-    fn reads_small_utf8() {
-        assert_eq!(read_text(&b"hello\n"[..], 16).unwrap(), "hello\n");
-        assert_eq!(read_text(&b"0123456789abcdef"[..], 16).unwrap().len(), 16);
-    }
-
-    #[test]
-    fn rejects_oversize() {
-        let e = read_text(&b"0123456789abcdefg"[..], 16).unwrap_err();
-        assert!(e.to_string().contains("exceeds"), "{e}");
-    }
-
-    #[test]
-    fn rejects_non_utf8() {
-        let e = read_text(&b"ok\xff\xfe"[..], 16).unwrap_err();
-        assert!(e.to_string().contains("UTF-8"), "{e:#}");
-    }
-
-    #[test]
-    fn caps_bytes_read() {
-        struct Endless(u64);
-        impl Read for Endless {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                self.0 += buf.len() as u64;
-                buf.fill(b'a');
-                Ok(buf.len())
-            }
-        }
-        let mut r = Endless(0);
-        assert!(read_text(&mut r, 100).is_err());
-        assert!(r.0 <= 101 + 8192, "read {}", r.0);
-    }
-}
+mod tests;

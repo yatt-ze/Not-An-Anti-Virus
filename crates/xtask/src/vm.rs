@@ -2,14 +2,20 @@
 //! throwaway-clone lifecycle and guest file copy.
 
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Largest compare result file accepted; JSONL over the large items is big.
+pub const MAX_RESULT: u64 = 256 << 20;
+
+/// Result files a guest compare leaves in `$HOME/out`.
+pub const RESULT_FILES: [&str; 3] = ["report.txt", "base.jsonl", "new.jsonl"];
 
 /// Refuses to run outside a VM so fetched bytes never touch the host; `section`
 /// is the design section cited in the error.
@@ -210,6 +216,86 @@ pub fn check_tart() -> Result<()> {
         true => Ok(()),
         false => bail!("`tart` not found on PATH; install it (brew install cirruslabs/cli/tart)"),
     }
+}
+
+/// Clones `golden` as `<prefix><secs>`, boots it headless (log in
+/// `out_dir/tart-run.log`) and waits for the guest agent.
+pub fn boot(prefix: &str, golden: &str, secs: u64, keep: bool, out_dir: &Path) -> Result<VmGuard> {
+    let name = vm_name(prefix, secs);
+    warn_stale_vms(prefix, &name);
+    let st = tart().args(["clone", golden, &name]).status()?;
+    if !st.success() {
+        bail!("`tart clone {golden} {name}` failed ({st})");
+    }
+    let mut guard = VmGuard {
+        name: name.clone(),
+        keep,
+        child: None,
+    };
+    let log = File::create(out_dir.join("tart-run.log"))?;
+    guard.child = Some(
+        tart()
+            .args(["run", "--no-graphics", &name])
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()
+            .context("spawning tart run")?,
+    );
+    wait_for_agent(&mut guard)?;
+    Ok(guard)
+}
+
+/// Reads `r` to the end as UTF-8, failing if it holds more than `max` bytes
+/// or is not valid UTF-8. Never reads more than `max + 1` bytes.
+fn read_text(r: impl Read, max: u64) -> Result<String> {
+    let mut buf = Vec::new();
+    r.take(max + 1).read_to_end(&mut buf)?;
+    ensure!(buf.len() as u64 <= max, "output exceeds {max} bytes");
+    String::from_utf8(buf).context("output is not valid UTF-8")
+}
+
+/// A guest file that was too big or not UTF-8; nothing was written.
+#[derive(Debug)]
+pub struct Rejected(String);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// Copies `$HOME/out/<file>` from the guest to `dest`, only if it passes
+/// [`read_text`] with `max`; otherwise nothing is written and a rejection
+/// is a [`Rejected`] error.
+pub fn copy_text(name: &str, file: &str, dest: &Path, max: u64) -> Result<()> {
+    let mut child = tart()
+        .args([
+            "exec",
+            name,
+            "/bin/sh",
+            "-c",
+            "cat \"$HOME/out/$1\"",
+            "sh",
+            file,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("spawning tart exec")?;
+    let out = child.stdout.take().context("no stdout pipe")?;
+    let text = read_text(out, max).map_err(|e| anyhow::Error::new(Rejected(format!("{e:#}"))));
+    if text.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let text = text?;
+    ensure!(
+        status.success(),
+        "reading {file} in the VM failed ({status})"
+    );
+    std::fs::write(dest, text).with_context(|| dest.display().to_string())
 }
 
 #[cfg(test)]
