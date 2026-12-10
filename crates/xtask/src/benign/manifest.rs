@@ -160,7 +160,7 @@ impl Manifest {
     }
 
     pub fn load(path: &Path) -> Result<Manifest> {
-        load(path, "", Manifest::parse)
+        load(path, None, Manifest::parse)
     }
 }
 

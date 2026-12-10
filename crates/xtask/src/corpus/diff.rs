@@ -78,7 +78,8 @@ pub struct DiffReport {
     pub changes: Vec<Change>,
 }
 
-/// Exit status for a failed gate; 1 is left for tool errors (`anyhow`).
+/// Exit status for a failed gate or nothing scanned; 1 is left for tool
+/// errors (`anyhow`).
 pub const REGRESSION_EXIT: u8 = 2;
 
 /// Success if `passed`, else [`REGRESSION_EXIT`].

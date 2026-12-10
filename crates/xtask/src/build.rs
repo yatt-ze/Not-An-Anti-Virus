@@ -45,6 +45,25 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
     capture(Command::new("git").current_dir(repo).args(args))
 }
 
+/// `git` in `dir` with prompts off and the caller's repository variables
+/// removed, so it never touches a repository the caller is running inside
+/// (e.g. a commit hook's index).
+pub fn git_cmd(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 /// Removes worktrees an interrupted run (Ctrl-C skips `Drop`) left under
 /// `ours`, then prunes stale registrations.
 fn remove_stale_worktrees(repo: &Path, ours: &Path) -> Result<()> {

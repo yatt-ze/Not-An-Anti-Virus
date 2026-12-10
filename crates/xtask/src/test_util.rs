@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::benign::fetch::git_cmd;
+use crate::build::git_cmd;
 use crate::malware::hash::hex;
 use crate::tmp::Cleanup;
 

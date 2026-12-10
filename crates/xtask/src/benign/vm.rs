@@ -21,6 +21,7 @@ const VM_PREFIX: &str = "nav-benign-run-";
 const REF_NS: &str = "xtask-benign-vm";
 /// Largest survey output accepted from the guest.
 const MAX_OUTPUT: u64 = 16 << 20;
+
 #[derive(Subcommand)]
 pub enum VmCommand {
     /// Prepare the set in a clone of the golden VM and run a script over it (host side).

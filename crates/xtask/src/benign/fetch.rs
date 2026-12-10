@@ -3,11 +3,12 @@
 //! `<cache>/git/<commit>.bundle`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 
 use super::manifest::{record_text, Item, Kind};
+use crate::build::git_cmd;
 use crate::curl::hardened;
 use crate::malware::hash::file_digest;
 use crate::malware::{Problem, Report};
@@ -92,25 +93,6 @@ fn curl_download(url: &str, dest: &Path) -> Result<(), Problem> {
 
 fn github_bundle(repo: &str, commit: &str, dest: &Path) -> Result<(), Problem> {
     bundle_commit(&format!("https://github.com/{repo}.git"), commit, dest)
-}
-
-/// `git` in `dir` with prompts off and the caller's repository variables
-/// removed, so it never touches a repository the caller is running inside
-/// (e.g. a commit hook's index).
-pub(crate) fn git_cmd(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
-    for var in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_COMMON_DIR",
-        "GIT_PREFIX",
-    ] {
-        cmd.env_remove(var);
-    }
-    cmd
 }
 
 /// Runs `git` in `dir`; a failure becomes `Fail(what)`.

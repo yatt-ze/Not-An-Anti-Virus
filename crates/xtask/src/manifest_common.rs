@@ -18,9 +18,16 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Reads `path` and runs `parse` on its text. Errors read `reading
-/// <label><path>` and `<label><path>`.
-pub fn load<T>(path: &Path, label: &str, parse: impl FnOnce(&str) -> Result<T>) -> Result<T> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading {label}{}", path.display()))?;
-    parse(&text).with_context(|| format!("{label}{}", path.display()))
+/// [<noun> ]<path>` and `[<noun> ]<path>`.
+pub fn load<T>(
+    path: &Path,
+    noun: Option<&str>,
+    parse: impl FnOnce(&str) -> Result<T>,
+) -> Result<T> {
+    let what = match noun {
+        Some(n) => format!("{n} {}", path.display()),
+        None => path.display().to_string(),
+    };
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {what}"))?;
+    parse(&text).with_context(|| what)
 }

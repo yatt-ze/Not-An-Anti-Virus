@@ -3,7 +3,7 @@
 //! 1 tool error. Items needing a refresh are reported, not failed.
 
 mod compare;
-pub(crate) mod fetch;
+mod fetch;
 mod manifest;
 mod prepare;
 pub(crate) mod vm;
