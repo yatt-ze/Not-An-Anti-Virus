@@ -11,6 +11,7 @@ use clap::{Args, Subcommand};
 
 use super::manifest::Manifest;
 use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::guest::{checkout, head};
 use crate::tmp::Cleanup;
 use crate::vm::{
     boot, check_tart, collect_results, copy_in, copy_text, map_exit, prepare_compare, tart,
@@ -47,22 +48,16 @@ pub struct VmCompareArgs {
 /// Guest script for `compare`. Positionals: new commit, base commit, bundle
 /// ref namespace. `fetch` exiting 2 does not stop the run: `compare` reports
 /// every item it could not stage.
-const COMPARE_SCRIPT: &str = r#"set -eu
-if [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
-cd "$HOME"
-new=$1; base=$2; ns=$3
-rm -rf nav out
-git init --quiet nav
-cd nav
-git fetch --quiet ../nav.bundle "refs/$ns/*:refs/$ns/*"
-git checkout --quiet --detach "$new"
-st=0
-cargo xtask benign fetch || st=$?
-case $st in 0|2) ;; *) exit 1 ;; esac
+const COMPARE_SCRIPT: &str = concat!(
+    head!(),
+    "new=$1; base=$2; ns=$3\n",
+    checkout!(),
+    r#"step cargo xtask benign fetch
 st=0
 cargo xtask benign compare --base "$base" --out-dir "$HOME/out" || st=$?
 exit $st
-"#;
+"#
+);
 
 /// Positional args for [`COMPARE_SCRIPT`] after the `zsh` argv0.
 fn compare_args(new: &str, base: &str) -> Vec<String> {
@@ -87,27 +82,16 @@ pub struct SurveyArgs {
 /// Guest script. Positionals: commit, bundle ref namespace, `yes`/`no`
 /// (fetch the malware store). `fetch` and `prepare` exiting 2 (an item
 /// missing) does not stop the run; the script's own status is the result.
-const GUEST_SCRIPT: &str = r#"set -eu
-if [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
-cd "$HOME"
-sha=$1; ns=$2; with_malware=$3
-rm -rf nav out
-mkdir out
-git init --quiet nav
-cd nav
-git fetch --quiet ../nav.bundle "refs/$ns/*:refs/$ns/*"
-git checkout --quiet --detach "$sha"
-st=0
-cargo xtask benign fetch || st=$?
-case $st in 0|2) ;; *) exit 1 ;; esac
-st=0
-cargo xtask benign prepare || st=$?
-case $st in 0|2) ;; *) exit 1 ;; esac
+const GUEST_SCRIPT: &str = concat!(
+    head!(),
+    "new=$1; ns=$2; with_malware=$3\n",
+    checkout!(),
+    r#"mkdir "$HOME/out"
+step cargo xtask benign fetch
+step cargo xtask benign prepare
 store=
 if [ "$with_malware" = yes ]; then
-  st=0
-  cargo xtask malware fetch || st=$?
-  case $st in 0|2) ;; *) exit 1 ;; esac
+  step cargo xtask malware fetch
   store="$HOME/nav/crates/nav-core/fixtures/real-world/store"
 fi
 chmod 700 "$HOME/survey-script"
@@ -115,7 +99,8 @@ cd "$HOME"
 st=0
 "$HOME/survey-script" "$HOME/nav-benign" ${store:+"$store"} > "$HOME/out/survey.txt" 2>&1 || st=$?
 exit $st
-"#;
+"#
+);
 
 /// Positional args for [`GUEST_SCRIPT`] after the `zsh` argv0.
 fn guest_args(commit: &str, with_malware: bool) -> Vec<String> {

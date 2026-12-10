@@ -62,3 +62,16 @@ impl TempDir {
         &self.path
     }
 }
+
+/// Panics unless `sh -n` accepts `script`'s syntax.
+pub fn assert_sh_ok(script: &str) {
+    let out = std::process::Command::new("sh")
+        .args(["-n", "-c", script])
+        .output()
+        .expect("sh is required to run this test");
+    assert!(
+        out.status.success(),
+        "sh -n: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

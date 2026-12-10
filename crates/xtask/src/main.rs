@@ -7,6 +7,7 @@ mod build;
 mod compare_tail;
 mod corpus;
 mod curl;
+mod guest;
 mod malware;
 mod manifest_common;
 mod paths;

@@ -21,3 +21,9 @@ fn compare_args_are_fixed() {
     assert_eq!(compare_args(&n, &b), [n, b, REF_NS.to_string()]);
     assert!(!COMPARE_SCRIPT.contains(REF_NS));
 }
+
+#[test]
+fn script_syntax() {
+    crate::test_util::assert_sh_ok(GUEST_SCRIPT);
+    crate::test_util::assert_sh_ok(COMPARE_SCRIPT);
+}
