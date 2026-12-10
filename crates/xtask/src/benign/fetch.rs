@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context, Result};
 
 use super::manifest::{record_text, Item, Kind};
+use crate::curl::hardened;
 use crate::malware::hash::file_digest;
 use crate::malware::{Problem, Report};
 use crate::tmp::{unique_name, Cleanup};
@@ -64,19 +65,9 @@ pub struct Record<'a> {
 }
 
 fn curl_download(url: &str, dest: &Path) -> Result<(), Problem> {
-    let status = Command::new("curl")
+    let status = hardened()
         .args([
-            "--fail",
             "--location",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--connect-timeout",
-            "30",
             "--speed-limit",
             "1000",
             "--speed-time",
