@@ -4,6 +4,7 @@
 
 mod benign;
 mod build;
+mod compare_tail;
 mod corpus;
 mod curl;
 mod malware;

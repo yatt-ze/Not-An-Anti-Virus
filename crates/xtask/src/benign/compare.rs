@@ -10,9 +10,11 @@ use anyhow::{Context, Result};
 use super::fetch::{blob_path, bundle_path, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
 use crate::build::{build_pair, git, resolve_dirs, PairSpec};
+use crate::compare_tail::{warm_up, write_report};
+use crate::corpus::diff::{self, gate_exit, REGRESSION_EXIT};
+use crate::corpus::parse;
 use crate::corpus::plan::{Chunk, Plan};
 use crate::corpus::scan::{run as scan, Target};
-use crate::corpus::{diff, parse};
 use crate::malware::Problem;
 use crate::tmp::{unique_name, Cleanup};
 
@@ -150,7 +152,7 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
     let (plan, failed) = stage(o.items, o.cache, o.stage_dir)?;
     if plan.chunks.is_empty() {
         println!("no item could be staged; nothing to scan");
-        return Ok(ExitCode::from(2));
+        return Ok(ExitCode::from(REGRESSION_EXIT));
     }
     let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
     let (target_dir, out_dir) = resolve_dirs(&repo, o.out_dir, "xtask-benign")?;
@@ -163,14 +165,7 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
         stale_root: &repo.join("target/xtask-benign"),
     })?;
     let (base_jsonl, new_jsonl) = (out_dir.join("base.jsonl"), out_dir.join("new.jsonl"));
-    // codesign's revocation answer depends on its cache; warm it first so
-    // base and new do not disagree on revoked binaries (§11.1a, #150).
-    println!("warm-up pass (results discarded)");
-    let warm = [Target {
-        navctl: &navctl_base,
-        out: &out_dir.join("warmup.jsonl"),
-    }];
-    scan(&warm, &plan, o.jobs)?;
+    warm_up(&navctl_base, &out_dir, |t| scan(t, &plan, o.jobs))?;
     let targets = [
         Target {
             navctl: &navctl_base,
@@ -192,16 +187,9 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
             text.push_str(&format!("navctl ({which}) failed on {}\n", p.display()));
         }
     }
-    let report_path = out_dir.join("report.txt");
-    std::fs::write(&report_path, &text).with_context(|| report_path.display().to_string())?;
-    println!("\n{text}");
-    println!("report: {}", report_path.display());
+    write_report(&out_dir, "report.txt", &text)?;
     let clean = failed.is_empty() && summaries.iter().all(|s| s.failed == 0);
-    Ok(if clean && report.passed() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(diff::REGRESSION_EXIT)
-    })
+    Ok(gate_exit(clean && report.passed()))
 }
 
 #[cfg(test)]
