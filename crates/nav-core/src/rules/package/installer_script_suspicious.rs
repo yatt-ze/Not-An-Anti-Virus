@@ -135,7 +135,8 @@ fn is_file(w: &Wanted) -> bool {
 }
 
 /// One package's `Scripts` and `Distribution` entries, read under one
-/// shared budget.
+/// shared budget. Call order matters: `installer_first`, then `untaken`, then
+/// `read_group` on the installer group before the rest.
 struct PackageRead<'a> {
     ctx: &'a ScanContext,
     archive: &'a xar::XarArchive,
