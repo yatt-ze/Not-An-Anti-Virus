@@ -143,6 +143,11 @@ impl Item {
 }
 
 impl Manifest {
+    /// Every item, in manifest order.
+    pub fn refs(&self) -> Vec<&Item> {
+        self.items.iter().collect()
+    }
+
     pub fn parse(text: &str) -> Result<Manifest> {
         let m: Manifest = toml::from_str(text).context("parsing benign manifest")?;
         ensure!(!m.items.is_empty(), "benign manifest has no items");

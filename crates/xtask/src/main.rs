@@ -8,6 +8,7 @@ mod corpus;
 mod curl;
 mod malware;
 mod manifest_common;
+mod paths;
 #[cfg(test)]
 mod test_util;
 mod tmp;
