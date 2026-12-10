@@ -12,8 +12,8 @@ use clap::{Args, Subcommand};
 use super::manifest::Manifest;
 use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
 use crate::vm::{
-    boot, check_tart, copy_in, copy_text, map_exit, tart, Rejected, TempFile, MAX_RESULT,
-    RESULT_FILES,
+    boot, check_tart, collect_results, copy_in, copy_text, map_exit, prepare_compare, tart,
+    TempFile,
 };
 
 const VM_PREFIX: &str = "nav-benign-run-";
@@ -164,44 +164,17 @@ fn check_golden(golden: &str) -> Result<()> {
 fn compare(a: VmCompareArgs) -> Result<ExitCode> {
     check_tart()?;
     check_golden(&a.golden)?;
-    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
-    if a.base.starts_with("origin/") {
-        git(&repo, &["fetch", "origin"])?;
-    }
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let new = resolve_sha(&repo, &a.branch)?;
-    let base = resolve_sha(&repo, &a.base)?;
-    println!("new: {} ({new})\nbase: {} ({base})", a.branch, a.base);
-    let dirty = !git(&repo, &["status", "--porcelain"])?.is_empty();
-    if dirty && new == resolve_sha(&repo, "HEAD")? {
-        println!("note: working tree is dirty; uncommitted changes are NOT in the VM run");
-    }
-    let (_, out_dir) = resolve_dirs(&repo, None, REF_NS)?;
-    let bundle = out_dir.join("src.bundle");
-    let _bundle_file = TempFile(bundle.clone());
-    make_bundle(&repo, REF_NS, &new, &base, &bundle, secs)?;
+    let run = prepare_compare(REF_NS, &a.branch, &a.base, None)?;
 
-    let guard = boot(VM_PREFIX, &a.golden, secs, a.keep, &out_dir)?;
+    let guard = boot(VM_PREFIX, &a.golden, run.secs, a.keep, &run.out_dir)?;
     let name = guard.name.clone();
-    copy_in(&name, &bundle, "nav.bundle")?;
+    copy_in(&name, &run.bundle, "nav.bundle")?;
     let status = tart()
         .args(["exec", &name, "/bin/zsh", "-c", COMPARE_SCRIPT, "zsh"])
-        .args(compare_args(&new, &base))
+        .args(compare_args(&run.new, &run.base))
         .status()
         .context("spawning tart exec")?;
-    let mut rejected = false;
-    for f in RESULT_FILES {
-        if let Err(e) = copy_text(&name, f, &out_dir.join(f), MAX_RESULT) {
-            eprintln!("warning: could not copy {f} out of the VM: {e:#}");
-            rejected |= e.is::<Rejected>();
-        }
-    }
-    println!("results: {}", out_dir.display());
-    if rejected {
-        eprintln!("error: a result file was not text or too large and was discarded");
-        return Ok(ExitCode::from(1));
-    }
-    Ok(ExitCode::from(map_exit(status.code())))
+    Ok(collect_results(&name, &run.out_dir, status.code()))
 }
 
 fn survey(a: SurveyArgs) -> Result<ExitCode> {

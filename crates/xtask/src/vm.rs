@@ -4,10 +4,12 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context, Result};
+
+use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
@@ -296,6 +298,73 @@ pub fn copy_text(name: &str, file: &str, dest: &Path, max: u64) -> Result<()> {
         "reading {file} in the VM failed ({status})"
     );
     std::fs::write(dest, text).with_context(|| dest.display().to_string())
+}
+
+/// A host-side compare run: both commits resolved and bundled into `out_dir`.
+pub struct CompareRun {
+    pub secs: u64,
+    pub new: String,
+    pub base: String,
+    pub out_dir: PathBuf,
+    pub bundle: PathBuf,
+    _bundle_file: TempFile,
+}
+
+/// Resolves `branch` and `base` (fetching `origin/*` first), notes a dirty
+/// tree, makes `out_dir` (default `target/<ns>/<secs>`) and bundles both
+/// commits there under `refs/<ns>/`.
+pub fn prepare_compare(
+    ns: &str,
+    branch: &str,
+    base: &str,
+    out_dir: Option<&Path>,
+) -> Result<CompareRun> {
+    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    if base.starts_with("origin/") {
+        git(&repo, &["fetch", "origin"])?;
+    }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let new_sha = resolve_sha(&repo, branch)?;
+    let base_sha = resolve_sha(&repo, base)?;
+    println!("new: {branch} ({new_sha})\nbase: {base} ({base_sha})");
+    let dirty = !git(&repo, &["status", "--porcelain"])?.is_empty();
+    if dirty && new_sha == resolve_sha(&repo, "HEAD")? {
+        println!("note: working tree is dirty; uncommitted changes are NOT in the VM run");
+    }
+    let out_arg = match out_dir {
+        Some(d) => d.to_path_buf(),
+        None => repo.join(format!("target/{ns}/{secs}")),
+    };
+    let (_, out_dir) = resolve_dirs(&repo, Some(&out_arg), ns)?;
+    let bundle = out_dir.join("src.bundle");
+    let bundle_file = TempFile(bundle.clone());
+    make_bundle(&repo, ns, &new_sha, &base_sha, &bundle, secs)?;
+    Ok(CompareRun {
+        secs,
+        new: new_sha,
+        base: base_sha,
+        out_dir,
+        bundle,
+        _bundle_file: bundle_file,
+    })
+}
+
+/// Copies [`RESULT_FILES`] from the guest into `out_dir`. Exit 1 if any
+/// file was rejected, else the guest status through [`map_exit`].
+pub fn collect_results(name: &str, out_dir: &Path, guest: Option<i32>) -> ExitCode {
+    let mut rejected = false;
+    for f in RESULT_FILES {
+        if let Err(e) = copy_text(name, f, &out_dir.join(f), MAX_RESULT) {
+            eprintln!("warning: could not copy {f} out of the VM: {e:#}");
+            rejected |= e.is::<Rejected>();
+        }
+    }
+    println!("results: {}", out_dir.display());
+    if rejected {
+        eprintln!("error: a result file was not text or too large and was discarded");
+        return ExitCode::from(1);
+    }
+    ExitCode::from(map_exit(guest))
 }
 
 #[cfg(test)]
