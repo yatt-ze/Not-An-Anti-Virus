@@ -5,6 +5,10 @@ for the current document map. Newest first.
 
 ---
 
+**Changelog from v1.115 (2026-12-10):** §5.2: recorded why `text_range` may take the first segment named `__TEXT` up to a NUL (#507 item 5). A `__TEXT\0x` decoy beside the real `__TEXT` cannot load in either order: dyld refuses the duplicate cut name, a second `__TEXT` at file offset 0 overlaps the first, and one anywhere else fails dyld's `__TEXT` checks; the kernel kills a main executable mapping offset 0 twice. So no list of `__text` candidates is needed.
+
+---
+
 **Changelog from v1.114 (2026-12-10):** §5.2: `quarantine-strip-exec` now skips SIP-protected files like the other text rules (#482), which it predated (#507). With SIP on only Apple-entitled processes can write such a file, and XProtect's own rules quote dropper commands, so the rule had the same false-positive exposure the others were gated for.
 
 ---
