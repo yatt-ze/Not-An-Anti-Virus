@@ -406,7 +406,7 @@ pub(crate) fn looks_like_plist_target(path: &Path) -> bool {
 }
 
 /// True if any component of `path` is `LaunchAgents` or `LaunchDaemons`.
-fn in_launchd_dir(path: &Path) -> bool {
+pub(crate) fn in_launchd_dir(path: &Path) -> bool {
     path.components().any(|c| {
         let s = c.as_os_str().to_string_lossy();
         s == "LaunchAgents" || s == "LaunchDaemons"
