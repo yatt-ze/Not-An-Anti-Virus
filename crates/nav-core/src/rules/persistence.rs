@@ -13,7 +13,7 @@
 use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 
-use super::{Rule, RuleOutcome};
+use super::{shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
@@ -98,7 +98,10 @@ impl Rule for LaunchdPersistenceRule {
         if let Some(exe) = job.program_in_unusual_location() {
             findings.push((
                 12,
-                format!("executes a program from an unusual location: {exe}"),
+                format!(
+                    "executes a program from an unusual location: {}",
+                    shown_text(exe)
+                ),
             ));
         }
         if job.runs_inline_script() {
@@ -114,16 +117,17 @@ impl Rule for LaunchdPersistenceRule {
                 format!("StartInterval {secs}s (< 5 min) — possible beaconing"),
             ));
         }
-        if let Some(key) = differing_repeat(&parsed) {
-            let key: String = key.chars().take(MAX_KEY_CHARS).collect();
+        if let Some(key) = differing_repeat(&parsed, launchd_key) {
+            let key = shown_text(&key.chars().take(MAX_KEY_CHARS).collect::<String>());
             findings.push((
                 DIFFERING_REPEAT_WEIGHT,
                 format!("key '{key}' repeated with differing values (tools may disagree on which applies)"),
             ));
         }
         // Location heuristics need a real path — container-extracted content's
-        // "path" is a label this crate invented.
-        if ctx.is_file_backed() {
+        // "path" is a label this crate invented. A SIP-protected file was not
+        // staged by a dropper (§5.2, #485).
+        if ctx.is_file_backed() && !super::codesign::sip_protected(ctx) {
             if let Some(place) = staged_location(&ctx.path) {
                 findings.push((10, format!("launchd job plist staged {place}")));
             }
@@ -138,7 +142,7 @@ impl Rule for LaunchdPersistenceRule {
         findings.sort_by_key(|(w, _)| std::cmp::Reverse(*w));
         let description = format!(
             "launchd job '{}': {}",
-            job.label.unwrap_or("(no Label)"),
+            job.label.map_or("(no Label)".to_string(), shown_text),
             findings
                 .iter()
                 .map(|(_, d)| d.as_str())
@@ -180,14 +184,19 @@ impl<'a> LaunchdJob<'a> {
     fn from_plist(v: &'a PlistValue) -> Option<Self> {
         v.as_dict()?; // must be a dict
 
-        let program = v.get("Program").and_then(PlistValue::as_str);
-        let args: Vec<&str> = v
-            .get("ProgramArguments")
+        let text = |key| job_get(v, key).and_then(PlistValue::as_str).map(before_nul);
+        let program = text("Program");
+        let args: Vec<&str> = job_get(v, "ProgramArguments")
             .and_then(PlistValue::as_array)
-            .map(|a| a.iter().filter_map(PlistValue::as_str).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(PlistValue::as_str)
+                    .map(before_nul)
+                    .collect()
+            })
             .unwrap_or_default();
 
-        let label = v.get("Label").and_then(PlistValue::as_str);
+        let label = text("Label");
         if label.is_none() || (program.is_none() && args.is_empty()) {
             return None;
         }
@@ -198,9 +207,9 @@ impl<'a> LaunchdJob<'a> {
 
         Some(LaunchdJob {
             label,
-            run_at_load: truthy(v.get("RunAtLoad")),
-            keep_alive: truthy(v.get("KeepAlive")),
-            start_interval: v.get("StartInterval").and_then(PlistValue::as_i64),
+            run_at_load: truthy(job_get(v, "RunAtLoad")),
+            keep_alive: truthy(job_get(v, "KeepAlive")),
+            start_interval: job_get(v, "StartInterval").and_then(PlistValue::as_i64),
             argv,
         })
     }
@@ -211,12 +220,22 @@ impl<'a> LaunchdJob<'a> {
 
     /// The executable path if it sits somewhere a legitimate launchd job's
     /// program almost never does — a temp/cache tree or a hidden directory.
+    /// Judged in [`super::normalize_path`] form, as the kernel resolves it
+    /// (#431); a relative path is read from `/`. Every location before a `..`
+    /// is judged too, since the kernel follows a symlink there before the `..`
+    /// and lexical resolution can't see it. Returns the original spelling.
     fn program_in_unusual_location(&self) -> Option<&str> {
         let exe = self.executable()?;
-        let in_transient = super::TRANSIENT_PREFIXES.iter().any(|p| exe.starts_with(p));
-        let hidden = hidden_component(exe)
-            .is_some_and(|(name, under_home)| !(under_home && TOOL_ROOTS.contains(&name)));
-        (in_transient || hidden).then_some(exe)
+        let parts: Vec<&str> = exe.split('/').collect();
+        let before_dotdot = parts
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| *c == ".." && parts[..i].iter().any(|p| !p.is_empty() && *p != "."))
+            .map(|(i, _)| parts[..i].join("/"));
+        std::iter::once(exe.to_string())
+            .chain(before_dotdot)
+            .any(|p| unusual_normalized(&p))
+            .then_some(exe)
     }
 
     /// True if the job invokes a shell / `osascript` with an inline script
@@ -243,16 +262,45 @@ impl<'a> LaunchdJob<'a> {
     }
 }
 
+/// Job keys launchd also takes in any ASCII case when the exact spelling is
+/// absent; `Label`, `Program` and `ProgramArguments` are exact (§5.2, #375).
+const CASELESS_KEYS: [&str; 3] = ["RunAtLoad", "KeepAlive", "StartInterval"];
+
+/// `s` up to its first NUL: launchd reads keys and strings as C strings.
+fn before_nul(s: &str) -> &str {
+    s.split('\0').next().unwrap_or(s)
+}
+
+/// A key as launchd names it: cut at a NUL, case folded for [`CASELESS_KEYS`].
+fn launchd_key(k: &str) -> &str {
+    let k = before_nul(k);
+    CASELESS_KEYS
+        .into_iter()
+        .find(|c| c.eq_ignore_ascii_case(k))
+        .unwrap_or(k)
+}
+
+/// The value launchd uses for job key `name` in dict `v`: the last key equal
+/// to it up to a NUL, else the last equal as [`launchd_key`] names it.
+fn job_get<'a>(v: &'a PlistValue, name: &str) -> Option<&'a PlistValue> {
+    let entries = v.as_dict()?;
+    let last = |key: fn(&str) -> &str| entries.iter().rev().find(|(k, _)| key(k) == name);
+    last(before_nul)
+        .or_else(|| last(launchd_key))
+        .map(|(_, v)| v)
+}
+
 /// The first key, in any dict of `v`, that a dict repeats with differing
-/// values. Identical repeats return `None`: they carry no differential.
-fn differing_repeat(v: &PlistValue) -> Option<&str> {
+/// values, named by `key` in `v` and by [`before_nul`] below it (pass
+/// [`launchd_key`] for a job dict). Identical repeats carry no differential.
+fn differing_repeat(v: &PlistValue, key: fn(&str) -> &str) -> Option<&str> {
     match v {
         PlistValue::Dict(entries) => {
             let mut seen: HashMap<&str, &PlistValue> = HashMap::with_capacity(entries.len());
             for (k, val) in entries {
-                match seen.entry(k.as_str()) {
+                match seen.entry(key(k)) {
                     Entry::Occupied(first) if !same_value(first.get(), val) => {
-                        return Some(k.as_str());
+                        return Some(key(k));
                     }
                     Entry::Occupied(_) => {}
                     Entry::Vacant(slot) => {
@@ -260,9 +308,11 @@ fn differing_repeat(v: &PlistValue) -> Option<&str> {
                     }
                 }
             }
-            entries.iter().find_map(|(_, val)| differing_repeat(val))
+            entries
+                .iter()
+                .find_map(|(_, val)| differing_repeat(val, before_nul))
         }
-        PlistValue::Array(items) => items.iter().find_map(differing_repeat),
+        PlistValue::Array(items) => items.iter().find_map(|i| differing_repeat(i, before_nul)),
         _ => None,
     }
 }
@@ -315,10 +365,24 @@ fn hidden_component(path: &str) -> Option<(&str, bool)> {
     parts.iter().enumerate().find_map(|(i, c)| {
         let hidden = c.len() > 1 && c.starts_with('.') && *c != "..";
         hidden.then(|| {
-            let under_home = i == 3 && parts.first() == Some(&"") && parts.get(1) == Some(&"Users");
+            let under_home = i == 3
+                && parts.first() == Some(&"")
+                && parts
+                    .get(1)
+                    .is_some_and(|u| u.eq_ignore_ascii_case("Users"));
             (*c, under_home)
         })
     })
+}
+
+/// True if `path`, normalized, is under a transient prefix or has a hidden
+/// component that isn't a home-directory tool root.
+fn unusual_normalized(path: &str) -> bool {
+    let (n, _) = super::normalize_path(path);
+    // A trailing `/` lets a directory prefix such as `/tmp/link` match `/tmp/`.
+    super::in_transient(&format!("{n}/"))
+        || hidden_component(&n)
+            .is_some_and(|(name, under_home)| !(under_home && TOOL_ROOTS.contains(&name)))
 }
 
 /// `RunAtLoad`/`KeepAlive` are usually bools, but `KeepAlive` may also be a
@@ -327,28 +391,22 @@ fn truthy(v: Option<&PlistValue>) -> bool {
     matches!(v, Some(PlistValue::Bool(true)) | Some(PlistValue::Dict(_)))
 }
 
-/// The path the name tests read: a member's label without the leading
-/// `archive!`, so where the archive itself sits doesn't count (#400).
+/// The path the name tests read: a member's own name, so where its
+/// container sits doesn't count (#400, #420).
 fn name_path(ctx: &ScanContext) -> &Path {
-    if ctx.is_file_backed() {
-        return &ctx.path;
-    }
-    ctx.path
-        .to_str()
-        .and_then(|label| label.split_once('!'))
-        .map_or(&ctx.path, |(_, member)| Path::new(member))
+    ctx.member_name.as_deref().unwrap_or(&ctx.path)
 }
 
 /// Is `path` something we'd expect to *be* a plist — so a parse failure is a
 /// coverage gap rather than a non-match?
-fn looks_like_plist_target(path: &Path) -> bool {
+pub(crate) fn looks_like_plist_target(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("plist"))
         || in_launchd_dir(path)
 }
 
 /// True if any component of `path` is `LaunchAgents` or `LaunchDaemons`.
-fn in_launchd_dir(path: &Path) -> bool {
+pub(crate) fn in_launchd_dir(path: &Path) -> bool {
     path.components().any(|c| {
         let s = c.as_os_str().to_string_lossy();
         s == "LaunchAgents" || s == "LaunchDaemons"
@@ -383,6 +441,7 @@ fn staged_location(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::MemberLabel;
     use crate::test_support::utf16;
     use std::path::PathBuf;
 
@@ -539,31 +598,48 @@ mod tests {
         assert!(matches!(eval(path, body), Err(RuleOutcome::NotApplicable)));
     }
 
-    /// A member's label ends in its name, so the name test applies (#400).
+    /// The name test reads a member's own name (#400), never its container's
+    /// path, even one holding a `!` (#420).
     #[test]
     fn member_name_decides_gap() {
         let body = b"<?xml version=\"1.0\" encoding=\"UTF-7\"?><plist><dict></dict></plist>";
-        let member = |label: &str| ScanContext::from_embedded_bytes(label, body.to_vec(), false);
-        for label in [
-            "a.zip!com.x.plist",
-            "a.zip!Library/LaunchDaemons/com.x",
-            "a.zip!LaunchAgents/com.x",
+        let member = |archive: &str, name: &str, body: &[u8]| {
+            ScanContext::from_member(
+                MemberLabel::new(Path::new(archive), name),
+                body.to_vec(),
+                false,
+            )
+        };
+        for name in [
+            "com.x.plist",
+            "Library/LaunchDaemons/com.x",
+            "LaunchAgents/com.x",
+            "odd!name.plist",
         ] {
             assert!(
                 matches!(
-                    LaunchdPersistenceRule.evaluate(&member(label)),
+                    LaunchdPersistenceRule.evaluate(&member("Wow!/a.zip", name, body)),
                     Err(RuleOutcome::NotApplicable)
                 ),
-                "{label}"
+                "{name}"
             );
         }
         let broken = b"<plist><dict><key>Label</key></plist>";
-        let xml = ScanContext::from_embedded_bytes("a.zip!notes.xml", broken.to_vec(), false);
+        let xml = member("a.zip", "notes.xml", broken);
         assert!(matches!(LaunchdPersistenceRule.evaluate(&xml), Ok(None)));
         // Where the archive sits is not the member's name.
-        let outer = "/Users/u/Library/LaunchAgents/a.zip!notes.txt";
-        let text = ScanContext::from_embedded_bytes(outer, b"hello".to_vec(), false);
-        assert!(matches!(LaunchdPersistenceRule.evaluate(&text), Ok(None)));
+        for outer in [
+            "/Users/u/Library/LaunchAgents/a.zip",
+            "/Users/u/Wow!/LaunchAgents/a.zip",
+        ] {
+            let text = member(outer, "notes.txt", b"hello");
+            assert!(matches!(LaunchdPersistenceRule.evaluate(&text), Ok(None)));
+            let xml = member(outer, "notes.xml", broken);
+            assert!(
+                matches!(LaunchdPersistenceRule.evaluate(&xml), Ok(None)),
+                "{outer}"
+            );
+        }
     }
 
     #[test]
@@ -660,11 +736,98 @@ mod tests {
         assert!(sig.description.contains("DYLD_INSERT_LIBRARIES"));
     }
 
+    /// Keys and strings end at a NUL; only the boolean and interval keys
+    /// ignore case, and only when the exact key is absent (measured, #375).
+    #[test]
+    fn keys_matched_like_launchd() {
+        let path = "/Users/x/Library/LaunchAgents/com.example.helper.plist";
+        let nul_and_case = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>Program&#0;x</key><string>/Users/x/Library/.cache/up&#0;/usr/bin/x</string>
+            <key>runatload</key><true/>
+            <key>KEEPALIVE</key><true/>
+        </dict></plist>"#;
+        let sig = eval(path, nul_and_case).unwrap().expect("should fire");
+        assert_eq!(sig.weight, 20, "{}", sig.description);
+        assert!(sig
+            .description
+            .contains("location: /Users/x/Library/.cache/up;"));
+
+        let lowercase_program = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>program</key><string>/Users/x/Library/.cache/up</string>
+            <key>ProgramArguments</key><array><string>/usr/local/bin/x</string></array>
+        </dict></plist>"#;
+        assert!(eval(path, lowercase_program).unwrap().is_none());
+
+        let exact_wins = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>Program</key><string>/usr/local/bin/x</string>
+            <key>RunAtLoad</key><false/>
+            <key>runatload</key><true/>
+            <key>KeepAlive</key><true/>
+        </dict></plist>"#;
+        let sig = eval(path, exact_wins)
+            .unwrap()
+            .expect("repeat corroborates");
+        assert_eq!(sig.weight, DIFFERING_REPEAT_WEIGHT, "{}", sig.description);
+
+        // Case folds only in the job dict; a NUL-cut repeat is shown cut.
+        let nested = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.example.helper</string>
+            <key>Program</key><string>/usr/local/bin/x</string>
+            <key>EnvironmentVariables</key><dict>
+                <key>keepalive</key><string>1</string><key>KeepAlive</key><string>0</string>
+                <key>A</key><string>1</string><key>A&#0;x</key><string>2</string>
+            </dict>
+        </dict></plist>"#;
+        let sig = eval(path, nested)
+            .unwrap()
+            .expect("NUL repeat corroborates");
+        assert!(
+            sig.description.contains("key 'A' repeated"),
+            "{}",
+            sig.description
+        );
+    }
+
+    /// Label, program and key text can't forge a reason clause (#408).
+    #[test]
+    fn job_text_escaped() {
+        let path = "/Users/x/Library/LaunchAgents/x.plist";
+        let body = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>x; RunAtLoad (y</string>
+            <key>Program</key><string>/tmp/a; b)/x</string>
+            <key>K; z</key><string>1</string>
+            <key>K; z</key><string>2</string>
+        </dict></plist>"#;
+        let d = eval(path, body).unwrap().expect("should fire").description;
+        assert!(d.starts_with("launchd job 'x%3B RunAtLoad %28y': "), "{d}");
+        assert!(d.contains("location: /tmp/a%3B b%29/x"), "{d}");
+        assert!(d.contains("key 'K%3B z' repeated"), "{d}");
+        assert_eq!(crate::presentation::reason_clauses(&d).len(), 2, "{d}");
+    }
+
+    /// `/Library/Caches` is world-writable (#372).
+    #[test]
+    fn caches_program_unusual() {
+        let path = "/Library/LaunchDaemons/x.plist";
+        let body = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>x</string>
+            <key>Program</key><string>/Library/Caches/x/agent</string>
+        </dict></plist>"#;
+        let d = eval(path, body).unwrap().expect("should fire").description;
+        assert!(
+            d.contains("unusual location: /Library/Caches/x/agent"),
+            "{d}"
+        );
+    }
+
     #[test]
     fn a_repeated_nan_is_identical() {
         let nan = PlistValue::Real(f64::NAN);
         let dict = PlistValue::Dict(vec![("X".into(), nan.clone()), ("X".into(), nan)]);
-        assert_eq!(differing_repeat(&dict), None);
+        assert_eq!(differing_repeat(&dict, launchd_key), None);
     }
 
     #[test]
@@ -707,6 +870,29 @@ mod tests {
         .unwrap()
         .expect("fires");
         assert!(sig.description.contains("staged inside an .app bundle"));
+    }
+
+    /// With SIP on, a restricted plist loses only the "staged" finding (#485).
+    #[test]
+    fn sip_restricted_not_staged() {
+        let body = br#"<plist version="1.0"><dict>
+            <key>Label</key><string>com.apple.x</string>
+            <key>Program</key><string>/System/Library/CoreServices/X.app/Contents/MacOS/X</string>
+            <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+        </dict></plist>"#;
+        let path = "/System/Library/CoreServices/X.app/Contents/Resources/com.apple.x.plist";
+        let sip = super::super::codesign::sip_enabled();
+        for restricted in [false, true] {
+            let sig = LaunchdPersistenceRule
+                .evaluate(&ScanContext {
+                    restricted,
+                    ..ctx(path, body)
+                })
+                .unwrap()
+                .expect("RunAtLoad + KeepAlive still scores");
+            let staged = sig.description.contains("staged");
+            assert_eq!(staged, !(restricted && sip), "restricted={restricted}");
+        }
     }
 
     #[test]
@@ -768,6 +954,53 @@ mod tests {
         assert_eq!(hidden_component("/usr/local/bin/tool"), None);
         // A relative `..` is not a hidden component.
         assert_eq!(hidden_component("/usr/local/../bin/tool"), None);
+    }
+
+    #[test]
+    fn spelled_paths() {
+        // launchd runs all of these from /tmp or a hidden dir (§5.2, #431).
+        let flagged = [
+            "/TMP/x",
+            "/Tmp/x",
+            "//tmp/x",
+            "/./tmp/x",
+            "/usr/../tmp/x",
+            "/private/../tmp/x",
+            "/System/Volumes/Data/private/tmp/x",
+            "/Volumes/Macintosh HD/tmp/x",
+            "/Userſ/Shared/x",
+            "/Library/CACHES/x",
+            "/Users/me/.cargo/../.evil/x",
+            "/tmp/link/../../Users/me/.local/bin/x",
+            "/TMP/a/../../usr/local/bin/x",
+            "/Users/me/./Library/.cache/x",
+            "/Applications/X.app/.cargo/x",
+        ];
+        let clean = [
+            "/usr/local/bin/x",
+            "/Users/me/.cargo/bin/x",
+            "/Users/me/./.cargo/bin/x",
+            "/users/me/.CARGO/bin/x",
+            "/usr/../usr/local/bin/x",
+        ];
+        let flags = |exe: &str| {
+            let body = format!(
+                r#"<plist version="1.0"><dict>
+                <key>Label</key><string>com.example.x</string>
+                <key>Program</key><string>{exe}</string>
+                <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+                </dict></plist>"#
+            );
+            eval("/Library/LaunchAgents/com.example.x.plist", body.as_bytes())
+                .unwrap()
+                .is_some_and(|s| s.description.contains("unusual location"))
+        };
+        for p in flagged {
+            assert!(flags(p), "{p}");
+        }
+        for p in clean {
+            assert!(!flags(p), "{p}");
+        }
     }
 
     #[test]

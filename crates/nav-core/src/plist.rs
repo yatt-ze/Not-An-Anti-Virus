@@ -563,6 +563,21 @@ mod xml_reader {
             text
         }
 
+        /// [`Self::read_text`], plus any `<![CDATA[...]]>` sections, taken raw,
+        /// as CoreFoundation reads `<string>` and `<key>` (#374). `None` for an
+        /// unterminated section.
+        fn read_string(&mut self) -> Option<String> {
+            let mut s = self.read_text();
+            while self.starts_with("<![CDATA[") {
+                self.pos += "<![CDATA[".len();
+                let end = xml::find(self.rest(), b"]]>")?;
+                s.push_str(std::str::from_utf8(&self.rest()[..end]).ok()?);
+                self.pos += end + "]]>".len();
+                s.push_str(&self.read_text());
+            }
+            Some(s)
+        }
+
         fn bump_nodes(&mut self) -> Option<()> {
             self.nodes += 1;
             if self.nodes > MAX_NODES {
@@ -598,7 +613,7 @@ mod xml_reader {
                     _ => None,
                 },
                 "string" => {
-                    let s = self.read_text();
+                    let s = self.read_string()?;
                     self.consume_close_tag("string")?;
                     Some(PlistValue::String(s))
                 }
@@ -649,12 +664,20 @@ mod xml_reader {
                             return None;
                         }
                         self.pos += "<key>".len();
-                        let key = self.read_text();
+                        let key = self.read_string()?;
                         self.consume_close_tag("key")?;
                         let value = self.parse_value(depth + 1)?;
                         entries.push((key, value));
                     }
                     Some(PlistValue::Dict(entries))
+                }
+                // CoreFoundation takes exactly one value inside; launchd
+                // refuses the job, so reading it is a superset there (#374).
+                "plist" => {
+                    let value = self.parse_value(depth + 1)?;
+                    self.skip_junk();
+                    self.consume_close_tag("plist")?;
+                    Some(value)
                 }
                 _ => None,
             }
@@ -1123,6 +1146,51 @@ mod tests {
         let modest = synth_shared_ref_bplist(2, 4, 1024);
         let v = parse(&modest).expect("a small shared-ref tree still parses");
         assert_eq!(materialized_bytes(&v), 4 * 4 * 1024);
+    }
+
+    /// CDATA in `<string>`/`<key>` and a nested `<plist>` read as `plutil`
+    /// reads them; the forms it rejects still fail (#374).
+    #[test]
+    fn cdata_and_nested_plist() {
+        let doc = |body: &str| format!("<plist><dict><key>P</key>{body}</dict></plist>");
+        let read = |body: &str| {
+            let v = parse(doc(body).as_bytes())?;
+            v.get("P").and_then(|x| x.as_str()).map(str::to_owned)
+        };
+        let cases = [
+            ("<string><![CDATA[/tmp/m]]></string>", "/tmp/m"),
+            (
+                "<string>a<![CDATA[b&amp;<x>]]>c&amp;d</string>",
+                "ab&amp;<x>c&d",
+            ),
+            ("<string><![CDATA[a]]b]]></string>", "a]]b"),
+            ("<string><![CDATA[]]></string>", ""),
+            ("<string>a<![CDATA[b]]>c<![CDATA[d]]></string>", "abcd"),
+            ("<plist><string>/tmp/m</string></plist>", "/tmp/m"),
+            ("<plist> <!--c--> <string>a</string> </plist>", "a"),
+            (
+                "<plist><plist><string>deep</string></plist></plist>",
+                "deep",
+            ),
+        ];
+        for (body, want) in cases {
+            assert_eq!(read(body).as_deref(), Some(want), "{body}");
+        }
+        let arr = parse(b"<plist><array><plist><string>a</string></plist></array></plist>");
+        assert_eq!(arr.unwrap().as_array().map(|a| a.len()), Some(1));
+        let key = parse(b"<plist><dict><key><![CDATA[P]]></key><string>x</string></dict></plist>");
+        assert_eq!(key.unwrap().get("P").and_then(|x| x.as_str()), Some("x"));
+        for body in [
+            "<string><![CDATA[abc</string>",
+            "<string><![cdata[a]]></string>",
+            "<string>a<!-- c -->b</string>",
+            "<integer><![CDATA[5]]></integer>",
+            "<plist><string>a</string><string>b</string></plist>",
+            "<plist></plist>",
+            "<plist/>",
+        ] {
+            assert!(parse(doc(body).as_bytes()).is_none(), "{body}");
+        }
     }
 
     #[test]

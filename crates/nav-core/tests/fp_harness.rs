@@ -124,6 +124,14 @@ fn benign_fixtures_never_alert() {
 /// least an incomplete scan.
 const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
     (
+        "suspicious/macho_dyld_insert_bundle",
+        "a baked-in insert from an unflagged path only corroborates (§5.2, #396); must still score",
+    ),
+    (
+        "suspicious/dropper_quarantine_strip_args.sh",
+        "a temp-dir download run with arguments weighs 10, under Notify (§5.2, #461); must still score",
+    ),
+    (
         "suspicious/dropper_heredoc_comment_line.sh",
         "a `#`-led heredoc line reads as a comment and only corroborates (§5.2, #323); must still score",
     ),
@@ -142,6 +150,10 @@ const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
     (
         "suspicious/unparsed_plist_in_zip.zip",
         "a plist-named member NAV cannot parse (UTF-7) is a gap only (§5.2, #400); must scan Partial, never clean",
+    ),
+    (
+        "suspicious/unicode_path_script_in_zip.zip",
+        "a raw `note.txt` that bsdtar extracts as `run.sh` (§6.2, #356); name markers alone, must still score",
     ),
     (
         "suspicious/dropper_in_encrypted_zip.zip",

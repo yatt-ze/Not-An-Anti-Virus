@@ -2,9 +2,8 @@
 //! least two credential-store groups in one file. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use super::codesign::{apple_own_check, AnchorCheck};
+use super::codesign::{apple_own_check, sip_protected, AnchorCheck};
 use super::strings::{can_stream, scan_hits};
-use super::zip_member::scored_through_members;
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
@@ -21,7 +20,7 @@ const HIDDEN_ANSWER: usize = 0;
 const DSCL_AUTHONLY: usize = 1;
 const ECHO_SUDO: usize = 2;
 
-const GROUP_NAMES: [&str; 5] = ["keychain", "browser", "wallet", "messaging", "notes"];
+pub(super) const GROUP_NAMES: [&str; 5] = ["keychain", "browser", "wallet", "messaging", "notes"];
 
 struct Needle {
     text: &'static [u8],
@@ -117,8 +116,23 @@ pub(super) struct PhishHits {
 }
 
 impl PhishHits {
-    fn matched(&self) -> bool {
-        self.traits.iter().any(|&t| t) && self.groups.iter().filter(|&&g| g).count() >= MIN_GROUPS
+    pub(super) fn matched(&self) -> bool {
+        self.traits.iter().any(|&t| t) && self.group_count() >= MIN_GROUPS
+    }
+
+    /// Distinct target groups seen so far.
+    pub(super) fn group_count(&self) -> usize {
+        self.groups.iter().filter(|&&g| g).count()
+    }
+
+    /// Names of the target groups seen so far.
+    pub(super) fn group_names(&self) -> Vec<&'static str> {
+        GROUP_NAMES
+            .iter()
+            .zip(&self.groups)
+            .filter(|(_, &g)| g)
+            .map(|(n, _)| *n)
+            .collect()
     }
 }
 
@@ -285,11 +299,9 @@ impl Rule for CredentialPhishRule {
     }
 
     /// Fires on a phish trait plus at least two target groups in one file,
-    /// unless Apple itself signed it. Not capped for Mach-O (§5.2).
+    /// unless Apple itself signed it or it is SIP-protected. Not capped for
+    /// Mach-O (§5.2).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        if scored_through_members(ctx) {
-            return Ok(None);
-        }
         let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());
@@ -301,6 +313,9 @@ impl Rule for CredentialPhishRule {
             } else {
                 Err(RuleOutcome::NotApplicable)
             };
+        }
+        if sip_protected(ctx) {
+            return Ok(None);
         }
         // Only a match pays for the codesign spawn. An unchecked exclusion
         // (allowance, non-macOS, embedded) still reports the match.
@@ -445,6 +460,72 @@ mod tests {
             ctx.apple_own_cache.set(exit).unwrap();
             let got = CredentialPhishRule.evaluate(&ctx).unwrap();
             assert_eq!(got.is_some(), fires, "{exit:?}");
+        }
+    }
+
+    /// A file marked restricted is skipped by each text rule exactly when SIP
+    /// is on (#482).
+    #[test]
+    fn restricted_gate() {
+        use crate::rules::{
+            CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule, TerminalKillRule,
+        };
+        let fx = |n: &str| std::fs::read(format!("fixtures/suspicious/{n}")).unwrap();
+        let phish = format!("with hidden answer\n{TARGETS}\n").into_bytes();
+        let cases: [(&dyn Rule, Vec<u8>); 5] = [
+            (&CredentialPhishRule, phish),
+            (&CredentialStoresRule, fx("stealer_store_upload.sh")),
+            (&TerminalKillRule, fx("dropper_terminal_kill.sh")),
+            (&SuspiciousStringsRule, fx("dropper_curl_pipe_osascript.sh")),
+            (
+                &QuarantineStripRule,
+                fx("dropper_quarantine_strip_noargs.sh"),
+            ),
+        ];
+        let sip = super::super::codesign::sip_enabled();
+        for (rule, body) in cases {
+            let path = write_temp_file("phish-gate", &body);
+            for restricted in [false, true] {
+                let ctx = ScanContext {
+                    restricted,
+                    ..ScanContext::load(&path)
+                };
+                ctx.apple_own_cache.set(Some(1)).unwrap();
+                let fired = rule.evaluate(&ctx).unwrap().is_some();
+                assert_eq!(fired, !(restricted && sip), "{} {restricted}", rule.id());
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// XProtect's YARA data is SIP-restricted; with SIP on, no text rule
+    /// fires on it, and a plain temp file is never restricted (#482).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sip_restricted_skipped() {
+        let tmp = write_temp_file("phish-sip", TARGETS.as_bytes());
+        assert!(!ScanContext::load(&tmp).restricted);
+        let _ = std::fs::remove_file(&tmp);
+        let xp = std::path::Path::new(
+            "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XPScripts.yr",
+        );
+        if !xp.exists() {
+            return;
+        }
+        let ctx = ScanContext::load(xp);
+        assert!(ctx.restricted);
+        if super::super::codesign::sip_protected(&ctx) {
+            let ids = [
+                "suspicious-strings",
+                "credential-phish",
+                "credential-stores",
+                "terminal-kill",
+            ];
+            let hits = crate::scan::scan_file(xp).signals;
+            assert!(
+                hits.iter().all(|s| !ids.contains(&s.id.as_str())),
+                "{hits:?}"
+            );
         }
     }
 

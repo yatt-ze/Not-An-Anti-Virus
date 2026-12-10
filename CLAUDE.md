@@ -98,6 +98,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+The `navctl` disk-image tests (`tests/scan_disk_image.rs`) skip locally
+unless `NAV_DISK_IMAGE_TESTS=1` is set; CI always runs them. Set it when
+you touch disk-image mounting or walking.
+
 `crates/nav-core/fuzz` is a separate nightly workspace that those commands
 skip; if you touch it, also run `cargo fmt` and
 `cargo +nightly clippy --all-targets -- -D warnings` inside it (CI does).

@@ -3,6 +3,9 @@
 //! checks that nothing stays mounted under its private scratch root. They
 //! run one at a time: under concurrent load hdiutil fails with EAGAIN and
 //! `create` can leave its own temporary attach behind.
+//!
+//! Locally they are opt-in (`NAV_DISK_IMAGE_TESTS=1`): mounting can raise a
+//! removable-volume prompt (#187) and flakes under load (#243). CI always runs them.
 #![cfg(target_os = "macos")]
 
 use std::io::Write;
@@ -18,6 +21,24 @@ const DROPPER_SH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../nav-core/fixtures/suspicious/dropper.sh"
 );
+
+/// `Sandbox::new(tag)`, or returns from the calling test when disk-image
+/// tests are off (see the module doc).
+macro_rules! sandbox {
+    ($tag:expr) => {
+        if std::env::var_os("CI").is_some()
+            || std::env::var_os("NAV_DISK_IMAGE_TESTS").is_some_and(|v| v == "1")
+        {
+            Sandbox::new($tag)
+        } else {
+            let _ = writeln!(
+                std::io::stderr(),
+                "skipped: set NAV_DISK_IMAGE_TESTS=1 to run disk-image tests"
+            );
+            return;
+        }
+    };
+}
 
 /// A private temp tree; navctl runs with `TMPDIR` inside it, so its scratch
 /// root is per test. Drop detaches anything left mounted there, then
@@ -60,7 +81,6 @@ impl Sandbox {
         let src = self.src();
         let created = hdiutil(&[
             os("create"),
-            os("-quiet"),
             os("-volname"),
             os("NavTest"),
             os("-format"),
@@ -90,7 +110,7 @@ impl Sandbox {
 
     fn detach_all(&self) {
         for (device, _) in self.mounts() {
-            hdiutil(&[os("detach"), os(&device), os("-force"), os("-quiet")]);
+            hdiutil(&[os("detach"), os(&device), os("-force")]);
         }
     }
 
@@ -130,7 +150,9 @@ impl Drop for Sandbox {
 }
 
 /// Runs `/usr/bin/hdiutil args`, retrying while concurrent runs make it
-/// fail with EAGAIN.
+/// fail with EAGAIN, or a race with a scanner (XProtect on CI runners) with
+/// EBUSY. Never pass `-quiet`: it closes stderr, which hides
+/// the error and disables the retry (#243).
 fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
     for attempt in 1..=10 {
         let out = Command::new("/usr/bin/hdiutil")
@@ -148,7 +170,7 @@ fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
             out.status,
             stderr.trim()
         );
-        if !stderr.contains("temporarily unavailable") {
+        if !stderr.contains("temporarily unavailable") && !stderr.contains("Resource busy") {
             return false;
         }
         std::thread::sleep(Duration::from_millis(200 * attempt));
@@ -216,7 +238,7 @@ fn assert_no_scratch_path(o: &Output) {
 
 #[test]
 fn a_clean_image_is_complete_in_both_formats() {
-    let sb = Sandbox::new("clean");
+    let sb = sandbox!("clean");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     for format in ["UDZO", "UDRW"] {
         let image = sb.image(&format!("clean-{format}.dmg"), format);
@@ -262,7 +284,7 @@ const UNINSPECTED: &str = "uninspected-container";
 
 #[test]
 fn a_dropper_inside_an_image_is_found() {
-    let sb = Sandbox::new("dropper");
+    let sb = sandbox!("dropper");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     std::fs::copy(DROPPER_SH, sb.src().join("install.sh")).unwrap();
     let image = sb.image("dropper.dmg", "UDZO");
@@ -303,7 +325,7 @@ fn a_dropper_inside_an_image_is_found() {
 
 #[test]
 fn no_mount_keeps_the_image_unread() {
-    let sb = Sandbox::new("no-mount");
+    let sb = sandbox!("no-mount");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("plain.dmg", "UDZO");
     for cmd in [
@@ -324,7 +346,7 @@ fn no_mount_keeps_the_image_unread() {
 
 #[test]
 fn a_corrupted_image_is_partial_with_a_reason() {
-    let sb = Sandbox::new("corrupt");
+    let sb = sandbox!("corrupt");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("corrupt.dmg", "UDZO");
     let mut bytes = std::fs::read(&image).unwrap();
@@ -365,7 +387,7 @@ fn a_corrupted_image_is_partial_with_a_reason() {
 /// `Partial` through `uninspected-container`.
 #[test]
 fn an_encrypted_image_is_never_attached() {
-    let sb = Sandbox::new("encrypted");
+    let sb = sandbox!("encrypted");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.root.join("enc.dmg");
     let mut child = Command::new("/usr/bin/hdiutil")
@@ -401,7 +423,7 @@ fn an_encrypted_image_is_never_attached() {
 /// file are not followed, and do not make the image `Partial`.
 #[test]
 fn symlinks_do_not_leave_the_volume() {
-    let sb = Sandbox::new("symlinks");
+    let sb = sandbox!("symlinks");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     std::os::unix::fs::symlink("/Applications", sb.src().join("Applications")).unwrap();
     std::os::unix::fs::symlink(DROPPER_SH, sb.src().join("host.sh")).unwrap();
@@ -420,7 +442,7 @@ fn symlinks_do_not_leave_the_volume() {
 /// makes it `Partial`.
 #[test]
 fn the_scan_budget_applies_to_the_image() {
-    let sb = Sandbox::new("budget");
+    let sb = sandbox!("budget");
     std::fs::write(sb.src().join("a.txt"), "a\n").unwrap();
     std::fs::write(sb.src().join("b.txt"), "b\n").unwrap();
     let image = sb.image("budget.dmg", "UDZO");
@@ -441,7 +463,7 @@ fn the_scan_budget_applies_to_the_image() {
 /// and names the directory (§11.8).
 #[test]
 fn an_unreadable_directory_is_a_gap() {
-    let sb = Sandbox::new("unreadable");
+    let sb = sandbox!("unreadable");
     let (rw, mnt, image) = (
         sb.root.join("rw.dmg"),
         sb.root.join("m"),
@@ -450,20 +472,18 @@ fn an_unreadable_directory_is_a_gap() {
     let run = |a: &str| assert!(hdiutil(&a.split(' ').map(os).collect::<Vec<_>>()), "{a}");
     let (rw_s, mnt_s) = (rw.to_str().unwrap(), mnt.to_str().unwrap());
     std::fs::create_dir(&mnt).unwrap();
+    run(&format!("create -size 2m -fs HFS+ -volname NavTest {rw_s}"));
     run(&format!(
-        "create -quiet -size 2m -fs HFS+ -volname NavTest {rw_s}"
-    ));
-    run(&format!(
-        "attach -quiet -nobrowse -owners on -mountpoint {mnt_s} {rw_s}"
+        "attach -nobrowse -owners on -mountpoint {mnt_s} {rw_s}"
     ));
     std::fs::write(mnt.join("ok.txt"), "ok\n").unwrap();
     std::fs::create_dir(mnt.join("locked")).unwrap();
     std::fs::copy(DROPPER_SH, mnt.join("locked/dropper.sh")).unwrap();
     std::fs::set_permissions(mnt.join("locked"), PermissionsExt::from_mode(0o000)).unwrap();
-    run(&format!("detach -quiet {mnt_s}"));
+    run(&format!("detach {mnt_s}"));
     sb.wait_released();
     run(&format!(
-        "convert -quiet -format UDZO -o {} {rw_s}",
+        "convert -format UDZO -o {} {rw_s}",
         image.display()
     ));
 
@@ -481,7 +501,7 @@ fn an_unreadable_directory_is_a_gap() {
 
 #[test]
 fn an_image_over_the_size_caps_is_not_mounted() {
-    let sb = Sandbox::new("caps");
+    let sb = sandbox!("caps");
     // Past the 16 GiB file cap: sparse, with a UDIF trailer magic.
     let huge = sb.root.join("huge.dmg");
     let f = std::fs::File::create(&huge).unwrap();
@@ -494,7 +514,6 @@ fn an_image_over_the_size_caps_is_not_mounted() {
     let wide = sb.root.join("wide");
     assert!(hdiutil(&[
         os("create"),
-        os("-quiet"),
         os("-size"),
         os("65g"),
         os("-type"),
@@ -532,7 +551,7 @@ fn lock_file(dir: &Path) -> std::fs::File {
 /// keeps locked ones; lockless ones go by pid (§6.2, #174).
 #[test]
 fn stale_mounts_from_a_dead_run_are_swept() {
-    let sb = Sandbox::new("stale");
+    let sb = sandbox!("stale");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("stale.dmg", "UDZO");
     std::fs::create_dir(sb.scratch()).unwrap();
@@ -568,7 +587,7 @@ fn stale_mounts_from_a_dead_run_are_swept() {
     for (dir, mount) in [(&mounted, true), (&unmounted, false), (&locked, false)] {
         let copy = dir.join("image.dmg");
         std::fs::copy(&image, &copy).unwrap();
-        let mut args = vec![os("attach"), os("-readonly"), os("-nobrowse"), os("-quiet")];
+        let mut args = vec![os("attach"), os("-readonly"), os("-nobrowse")];
         if mount {
             args.extend([os("-mountrandom"), os(dir)]);
         } else {
@@ -605,7 +624,7 @@ fn stale_mounts_from_a_dead_run_are_swept() {
 /// was killed, the run directory is kept and the next run sweeps it.
 #[test]
 fn an_interrupted_scan_detaches_and_exits_130() {
-    let sb = Sandbox::new("sigint");
+    let sb = sandbox!("sigint");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("sigint.dmg", "UDZO");
     let child = Command::new(env!("CARGO_BIN_EXE_navctl"))
@@ -643,14 +662,13 @@ fn an_interrupted_scan_detaches_and_exits_130() {
 /// navctl's own clone, and the other attachment is left alone (#175).
 #[test]
 fn an_image_attached_elsewhere_stays_attached() {
-    let sb = Sandbox::new("held");
+    let sb = sandbox!("held");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("held.dmg", "UDZO");
     assert!(hdiutil(&[
         os("attach"),
         os("-nomount"),
         os("-readonly"),
-        os("-quiet"),
         os(&image)
     ]));
     let held = sb.mounts();
@@ -675,7 +693,7 @@ fn an_image_attached_elsewhere_stays_attached() {
 /// and is never copied: it is `Partial` with the reason (#176).
 #[test]
 fn an_image_on_another_volume_is_not_copied() {
-    let sb = Sandbox::new("off-volume");
+    let sb = sandbox!("off-volume");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let inner = sb.image("inner.dmg", "UDZO");
     let outer_src = sb.root.join("outer-src");
@@ -684,7 +702,6 @@ fn an_image_on_another_volume_is_not_copied() {
     let outer = sb.root.join("outer.dmg");
     assert!(hdiutil(&[
         os("create"),
-        os("-quiet"),
         os("-format"),
         os("UDZO"),
         os("-srcfolder"),
@@ -698,7 +715,6 @@ fn an_image_on_another_volume_is_not_copied() {
         os("attach"),
         os("-readonly"),
         os("-nobrowse"),
-        os("-quiet"),
         os("-mountpoint"),
         os(&vol),
         os(&outer),
@@ -720,7 +736,7 @@ fn an_image_on_another_volume_is_not_copied() {
 /// `uchg`/`uappnd` on the image do not keep its clone from being removed.
 #[test]
 fn an_immutable_image_leaves_no_clone_behind() {
-    let sb = Sandbox::new("uchg");
+    let sb = sandbox!("uchg");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("locked.dmg", "UDZO");
     assert!(Command::new("/usr/bin/chflags")
@@ -841,7 +857,7 @@ fn stop_when_mounted(sb: &Sandbox, args: &[&str], image: &Path) -> (Child, Optio
 /// detaches it, removes the run directory, says so and exits 130 (#173).
 #[test]
 fn a_signal_after_the_mount_detaches_and_exits_130() {
-    let sb = Sandbox::new("sigint-mounted");
+    let sb = sandbox!("sigint-mounted");
     let image = big_image(&sb);
     for attempt in 1..=3 {
         let (child, mounted) = stop_when_mounted(&sb, &["scan"], &image);
@@ -873,12 +889,12 @@ fn a_signal_after_the_mount_detaches_and_exits_130() {
 /// so `coverage_complete` is false (#177).
 #[test]
 fn a_volume_unmounted_during_the_scan_is_a_gap() {
-    let sb = Sandbox::new("vanished");
+    let sb = sandbox!("vanished");
     let image = big_image(&sb);
     for attempt in 1..=3 {
         let (child, mounted) = stop_when_mounted(&sb, &["rules", "test", "--json"], &image);
         if let Some(mp) = &mounted {
-            assert!(hdiutil(&[os("detach"), os(mp), os("-force"), os("-quiet")]));
+            assert!(hdiutil(&[os("detach"), os(mp), os("-force")]));
         }
         // SAFETY: plain kill(2) on our own child.
         unsafe { libc::kill(child.id() as i32, libc::SIGCONT) };
@@ -896,4 +912,190 @@ fn a_volume_unmounted_during_the_scan_is_a_gap() {
         assert_eq!(gaps, r#"["volume 1 was unmounted during the scan"]"#);
         return;
     }
+}
+
+/// The summary line of `scan --json`.
+fn json_summary(o: &Output) -> serde_json::Value {
+    let text = stdout(o);
+    let last = text.lines().last().expect("a summary line");
+    serde_json::from_str(last).unwrap()
+}
+
+/// A folder walk mounts the image it finds and scans its members in place
+/// of the image; an image inside that volume is not mounted (#347).
+#[test]
+fn walk_mounts_images() {
+    let sb = sandbox!("walk");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let inner = sb.image("inner.dmg", "UDZO");
+    std::fs::rename(&inner, sb.src().join("inner.dmg")).unwrap();
+    std::fs::copy(DROPPER_SH, sb.src().join("install.sh")).unwrap();
+    let dir = sb.root.join("walk");
+    std::fs::create_dir(&dir).unwrap();
+    sb.image("walk/outer.dmg", "UDZO");
+    std::fs::write(dir.join("notes.txt"), "plain\n").unwrap();
+
+    let out = sb.navctl(&["scan"], &dir);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("outer.dmg!install.sh"), "{text}");
+    assert!(text.contains("outer.dmg!inner.dmg"), "{text}");
+    assert!(
+        text.contains("1 disk image mounted and scanned: outer.dmg"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("navctl scan "),
+        "nested image offered: {text}"
+    );
+    assert_no_scratch_path(&out);
+
+    let json = sb.navctl(&["scan", "--json"], &dir);
+    let summary = json_summary(&json);
+    let outer = dir.join("outer.dmg");
+    assert_eq!(summary["images_mounted"][0], outer.to_str().unwrap());
+    assert_eq!(summary["images_not_mounted"], serde_json::json!([]));
+    assert_eq!(summary["files"], 4, "{summary}");
+    // The nested image is a Partial member, not a target-level gap.
+    assert_eq!(summary["coverage_complete"], true, "{summary}");
+    sb.assert_clean();
+}
+
+/// `--no-mount` keeps a walk's images unread, as before #347.
+#[test]
+fn walk_no_mount() {
+    let sb = sandbox!("walk-no-mount");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let dir = sb.root.join("walk");
+    std::fs::create_dir(&dir).unwrap();
+    sb.image("walk/a.dmg", "UDZO");
+    let out = sb.navctl(&["scan", "--no-mount"], &dir);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stdout(&out).contains("not inspected"), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("a.dmg!"), "{}", stdout(&out));
+    assert!(!sb.scratch().exists(), "--no-mount must not create scratch");
+}
+
+/// `--max-images` caps the images one walk mounts; the rest stay `Partial`
+/// and are listed at the end.
+#[test]
+fn walk_image_cap() {
+    let sb = sandbox!("walk-cap");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let dir = sb.root.join("walk");
+    std::fs::create_dir(&dir).unwrap();
+    sb.image("walk/a.dmg", "UDZO");
+    sb.image("walk/b.dmg", "UDZO");
+
+    let out = sb.navctl(&["scan", "--max-images", "1"], &dir);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains(
+            "disk image not mounted: limit of 1 disk image per scan reached (--max-images)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 disk image mounted and scanned: a.dmg"),
+        "{text}"
+    );
+    // The per-file block already names b.dmg; the footer doesn't repeat it (#436).
+    assert!(!text.contains("1 disk image not mounted,"), "{text}");
+
+    let json = sb.navctl(&["scan", "--json", "--max-images", "1"], &dir);
+    let summary = json_summary(&json);
+    let a = dir.join("a.dmg");
+    assert_eq!(summary["images_mounted"], serde_json::json!([a]));
+    assert_eq!(summary["files"], 2, "{summary}");
+    assert_eq!(summary["coverage_complete"], false, "{summary}");
+
+    let json = sb.navctl(&["scan", "--json", "--max-images", "0"], &dir);
+    let summary = json_summary(&json);
+    assert_eq!(summary["images_mounted"], serde_json::json!([]));
+    let left = summary["images_not_mounted"].as_array().unwrap();
+    assert_eq!(left.len(), 2, "{summary}");
+    sb.assert_clean();
+}
+
+const ROOT_RULE: &str = "disk-image-root-executable";
+
+/// A system binary copied to `dest`, Apple signature intact.
+fn copy_signed(dest: &Path) {
+    std::fs::copy("/usr/bin/true", dest).unwrap();
+}
+
+/// A system binary copied to `dest` and re-signed ad-hoc by hand.
+fn copy_adhoc(dest: &Path) {
+    std::fs::copy("/usr/bin/true", dest).unwrap();
+    let mut perms = std::fs::metadata(dest).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(dest, perms).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(dest)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{}", stderr(&signed));
+}
+
+/// Weight of the root rule's signal on the member of `image` whose path
+/// ends with `member`, or `None` if that member has no such signal.
+fn root_weight(sb: &Sandbox, image: &Path, member: &str) -> Option<i64> {
+    let out = sb.navctl(&["scan", "--json"], image);
+    let found = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["path"].as_str().is_some_and(|p| p.ends_with(member)))
+        .find_map(|v| {
+            v["signals"]
+                .as_array()?
+                .iter()
+                .find(|s| s["id"] == ROOT_RULE)
+                .map(|s| s["weight"].as_i64().unwrap())
+        });
+    sb.assert_clean();
+    found
+}
+
+/// An ad-hoc signed Mach-O at the root scores 15 and reaches Notify.
+#[test]
+fn root_adhoc_binary() {
+    let sb = sandbox!("root-adhoc");
+    copy_adhoc(&sb.src().join("Installer"));
+    let image = sb.image("adhoc.dmg", "UDZO");
+    assert_eq!(root_weight(&sb, &image, "!Installer"), Some(15));
+    let out = sb.navctl(&["scan"], &image);
+    assert!(stdout(&out).contains("Installer"), "{}", stdout(&out));
+    assert_ne!(out.status.code(), Some(0), "{}", stdout(&out));
+    sb.assert_clean();
+}
+
+/// A root Mach-O with a real (Apple) signature scores the base 10.
+#[test]
+fn root_signed_binary() {
+    let sb = sandbox!("root-signed");
+    copy_signed(&sb.src().join("tool"));
+    let image = sb.image("signed.dmg", "UDZO");
+    assert_eq!(root_weight(&sb, &image, "!tool"), Some(10));
+}
+
+/// A binary inside an `.app` or `bin/`, and symlinks at the root, do not fire.
+#[test]
+fn root_app_and_subdir() {
+    let sb = sandbox!("root-app");
+    let macos = sb.src().join("Foo.app/Contents/MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    copy_adhoc(&macos.join("Foo"));
+    std::fs::create_dir(sb.src().join("bin")).unwrap();
+    copy_adhoc(&sb.src().join("bin/tool"));
+    std::os::unix::fs::symlink("/usr/bin/true", sb.src().join("link")).unwrap();
+    std::os::unix::fs::symlink("/Applications", sb.src().join("Applications")).unwrap();
+    let image = sb.image("app.dmg", "UDZO");
+    assert_eq!(
+        root_weight(&sb, &image, "!Foo.app/Contents/MacOS/Foo"),
+        None
+    );
+    assert_eq!(root_weight(&sb, &image, "!bin/tool"), None);
+    assert_eq!(root_weight(&sb, &image, "!link"), None);
 }

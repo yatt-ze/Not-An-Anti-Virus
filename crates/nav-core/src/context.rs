@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::beneath::ScanRoot;
@@ -29,8 +29,9 @@ pub const MAX_STREAM_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
 /// A best-effort stable identity for a file on disk, captured at load so an
 /// external check (codesign/spctl), which must run by path, can confirm the
 /// path still names the object read (§11.7). The re-check runs *after* the
-/// tool, so it narrows, not closes, that window: a swap reverted before it, or
-/// a same-size, same-mtime swap into a reused inode, goes unseen.
+/// tool, so it narrows, not closes, that window. ctime catches an in-place
+/// rewrite with mtime restored and a rename swap-and-back (#380), down to the
+/// filesystem's timestamp granularity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectIdentity {
     pub dev: u64,
@@ -38,6 +39,8 @@ pub struct ObjectIdentity {
     pub size: u64,
     pub mtime_secs: i64,
     pub mtime_nanos: i64,
+    pub ctime_secs: i64,
+    pub ctime_nanos: i64,
 }
 
 impl ObjectIdentity {
@@ -55,8 +58,27 @@ impl ObjectIdentity {
             size: md.size(),
             mtime_secs: md.mtime(),
             mtime_nanos: md.mtime_nsec(),
+            ctime_secs: md.ctime(),
+            ctime_nanos: md.ctime_nsec(),
         }
     }
+}
+
+/// Whether an opened file carries `SF_RESTRICTED` (SIP-protected) and lives
+/// on the same volume as `/`: a foreign volume's flags prove nothing.
+#[cfg(target_os = "macos")]
+fn restricted_on_boot_volume(md: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_RESTRICTED: u32 = 0x0008_0000;
+    static ROOT_DEV: OnceLock<Option<u64>> = OnceLock::new();
+    md.st_flags() & SF_RESTRICTED != 0
+        && *ROOT_DEV.get_or_init(|| std::fs::metadata("/").ok().map(|m| m.st_dev()))
+            == Some(md.st_dev())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn restricted_on_boot_volume(_md: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Where a [`ScanContext`]'s bytes came from. Rules must consult this before
@@ -70,6 +92,28 @@ pub enum ContentSource {
     /// label like `installer.pkg!Scripts/preinstall` and names nothing on disk,
     /// so path/filesystem rules must report `NotApplicable`.
     Embedded,
+}
+
+/// Names a container member: shown as `container!member`, while rules that
+/// test the name read `member` alone (#420).
+#[derive(Debug, Clone)]
+pub struct MemberLabel {
+    container: PathBuf,
+    member: String,
+}
+
+impl MemberLabel {
+    pub fn new(container: &Path, member: impl Into<String>) -> Self {
+        MemberLabel {
+            container: container.to_path_buf(),
+            member: member.into(),
+        }
+    }
+
+    /// The member `name` beneath this one: `container!member/name`.
+    pub fn join(&self, name: &str) -> Self {
+        MemberLabel::new(&self.container, format!("{}/{name}", self.member))
+    }
 }
 
 /// Where a loaded file sits: `rel`, symlink-free, beneath a held root.
@@ -86,6 +130,15 @@ fn anchor(path: &Path) -> Option<Origin> {
     let rel = PathBuf::from(real.file_name()?);
     let root = Arc::new(ScanRoot::open(real.parent()?).ok()?);
     Some(Origin { root, rel })
+}
+
+/// A nested zip's masked copy before masking, and the cut-line budget every
+/// nested copy in one zip read shares (§6.2, #492).
+pub(crate) struct NestedZip {
+    pub(crate) unmasked: Arc<crate::zip::Unmasked>,
+    /// Read then written back, not atomically: the members of one zip read
+    /// are scanned in turn by its visitor.
+    pub(crate) cut_budget: Arc<AtomicUsize>,
 }
 
 pub struct ScanContext {
@@ -105,6 +158,17 @@ pub struct ScanContext {
     /// (§11.7). `None` for embedded content or when the stat failed at load.
     pub identity: Option<ObjectIdentity>,
     pub source: ContentSource,
+    /// True when the file sits directly in the top level of a mounted disk
+    /// image volume, set by [`crate::scan_volumes`] (§6.2).
+    pub(crate) image_root: bool,
+    /// The opened file carries `SF_RESTRICTED` and is on the boot volume;
+    /// see `rules::codesign::sip_protected` (§5.2, #482).
+    pub(crate) restricted: bool,
+    /// A member's name inside its container, set by
+    /// [`ScanContext::from_member`]; `None` otherwise.
+    pub(crate) member_name: Option<PathBuf>,
+    /// Set for a nested zip's masked copy.
+    pub(crate) nested_zip: Option<NestedZip>,
     /// The handle `content` was read through, for a real file — kept so
     /// [`ScanContext::read_at`] and [`ScanContext::for_each_window`] read the
     /// same object `identity` describes, never a fresh open by path (§11.7).
@@ -229,6 +293,7 @@ impl ScanContext {
             content: Some(buf),
             file_len: Some(file_len),
             identity: Some(ObjectIdentity::from_metadata(&md)),
+            restricted: restricted_on_boot_volume(&md),
             file: Some(f),
             origin: Some(Origin {
                 root: Arc::clone(root),
@@ -256,6 +321,16 @@ impl ScanContext {
         }
     }
 
+    /// [`Self::from_embedded_bytes`] for a container member, labelled
+    /// `container!member` and keeping the member's own name for rules.
+    pub fn from_member(label: MemberLabel, content: Vec<u8>, truncated: bool) -> Self {
+        let shown = format!("{}!{}", label.container.display(), label.member);
+        ScanContext {
+            member_name: Some(PathBuf::from(label.member)),
+            ..Self::from_embedded_bytes(shown, content, truncated)
+        }
+    }
+
     /// No content, no file, empty caches: the base every constructor fills
     /// in, so the field list lives in one place.
     fn empty(path: PathBuf, source: ContentSource) -> Self {
@@ -266,6 +341,10 @@ impl ScanContext {
             file_len: None,
             identity: None,
             source,
+            image_root: false,
+            restricted: false,
+            member_name: None,
+            nested_zip: None,
             file: None,
             origin: None,
             codesign_dv_cache: OnceLock::new(),
@@ -772,6 +851,47 @@ mod tests {
         assert_eq!(ctx.run_object_bound(|| Some(())), None);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&aside);
+    }
+
+    /// A same-size rewrite during the tool run that restores mtime exactly
+    /// still changes ctime, so the result drops (#380).
+    #[test]
+    fn recheck_refuses_mtime_restore() {
+        let path = write_temp_file("recheck-mtime", b"original bytes");
+        let ctx = ScanContext::load(&path);
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let rewrite = || {
+            past_timestamp_tick();
+            std::fs::write(&path, b"attacker bytes").unwrap();
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(mtime).unwrap();
+            Some(())
+        };
+        assert_eq!(ctx.run_object_bound(rewrite), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Renaming the original aside and back during the tool run keeps its
+    /// inode, size and mtime but changes ctime, so the result drops (#380).
+    #[test]
+    fn recheck_refuses_swap_back() {
+        let path = write_temp_file("recheck-swap", b"original bytes");
+        let ctx = ScanContext::load(&path);
+        let aside = path.with_extension("aside");
+        let swap = || {
+            past_timestamp_tick();
+            std::fs::rename(&path, &aside).unwrap();
+            std::fs::write(&path, b"attacker bytes").unwrap();
+            std::fs::rename(&aside, &path).unwrap();
+            Some(())
+        };
+        assert_eq!(ctx.run_object_bound(swap), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Linux takes ctime from a coarse clock; step past a tick so it moves.
+    fn past_timestamp_tick() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
     /// The held root still reaches the original file after its directory is

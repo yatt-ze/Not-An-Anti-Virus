@@ -76,13 +76,14 @@ const CS_HASH_PRIORITIES: [u8; 4] = [1, 3, 2, 4];
 /// (parsed from `codesign -dv` text) and `macho-loader-anomaly` (read
 /// straight from a CodeDirectory's `flags` field here).
 pub(crate) const CS_ADHOC: u32 = 0x2;
+/// `CS_RUNTIME`: the hardened runtime, from `<Security/CSCommon.h>`.
+pub(crate) const CS_RUNTIME: u32 = 0x10000;
 /// `CS_LINKER_SIGNED`, from `<Security/CSCommon.h>`'s `CodeDirectory` flag
 /// bits: the automatic ad-hoc signature the linker stamps on at build time,
 /// as distinct from a hand-applied one.
 pub(crate) const CS_LINKER_SIGNED: u32 = 0x20000;
 
 // Loop ceilings — far above any real Mach-O, but bound work on hostile input.
-const MAX_NCMDS: u32 = 4096;
 const MAX_NSECTS: u32 = 4096;
 /// Total sections collected into `MachOImage::segments`, across all segments.
 const MAX_SECTIONS_PER_IMAGE: usize = 4096;
@@ -107,7 +108,6 @@ pub(crate) const MAX_RPATHS: usize = 256;
 const MAX_DYLD_ENVIRONMENT: usize = 256;
 const MAX_LC_STR_BYTES: usize = 4096;
 const MAX_CS_BLOBS: u32 = 256;
-const MAX_ENTITLEMENTS_BYTES: usize = 256 * 1024;
 // Bounds work on hostile input; far above what the kernel accepts (a real fat
 // binary the kernel will run has been seen with dozens of bogus arch entries
 // alongside the real slice, #46) — don't lower it to exclude other formats,
@@ -768,7 +768,7 @@ fn parsed_cmds_end(buf: &[u8], header_size: usize, be: bool) -> usize {
         .saturating_add(sizeofcmds as usize)
         .min(buf.len());
     let mut end = header_size;
-    for _ in 0..ncmds.min(MAX_NCMDS) {
+    for _ in 0..ncmds {
         let next = match r.u32(end.saturating_add(4)) {
             Some(size) if size >= 8 && end + 8 <= limit => end.saturating_add(size as usize),
             _ => break,
@@ -851,10 +851,6 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
     let filetype = r.u32(base.checked_add(12)?)?;
     let ncmds = r.u32(base.checked_add(16)?)?;
     let sizeofcmds = r.u32(base.checked_add(20)?)? as usize;
-    if ncmds > MAX_NCMDS {
-        return None;
-    }
-
     let cmds_start = base.checked_add(header_size)?;
     // Bound the load-command walk by the smaller of what the header declares
     // and what we captured, so a truncated read can't run off the end.
@@ -908,6 +904,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
                 segments_complete = false;
             }
         }
+        // First match only: dyld refuses a second segment named `__TEXT` up to a NUL (§5.2, #507).
         if is_segment && text_range.is_none() {
             text_range = text_segment_range(&r, off, is_64, base);
         } else if is_dylib_load_command(cmd) || cmd == LC_RPATH {
@@ -1122,8 +1119,8 @@ fn read_lc_str(r: &Reader, cmd_off: usize, cmd_end: usize, max_len: usize) -> Op
     Some(String::from_utf8_lossy(&bytes[..len]).into_owned())
 }
 
-/// True if the command's `lc_str` runs past `MAX_LC_STR_BYTES` with no NUL,
-/// so [`read_lc_str`] returned only a prefix of it.
+/// True if the command's `lc_str` has no NUL within its first
+/// `MAX_LC_STR_BYTES + 1` bytes, so [`read_lc_str`] returned only a prefix.
 fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
     let Some(start) = cmd_off
         .checked_add(8)
@@ -1133,7 +1130,7 @@ fn lc_str_cut(r: &Reader, cmd_off: usize, cmd_end: usize) -> bool {
         return false;
     };
     let cap_end = start.saturating_add(MAX_LC_STR_BYTES);
-    cap_end < cmd_end && r.data.get(start..cap_end).is_some_and(|b| !b.contains(&0))
+    cap_end < cmd_end && r.data.get(start..=cap_end).is_some_and(|b| !b.contains(&0))
 }
 
 /// Facts recovered from a Mach-O's embedded code-signature SuperBlob in one
@@ -1199,6 +1196,9 @@ fn extract_signature_facts_checked(
         }
         let magic = be_u32(data, blob_off)?;
 
+        // The first usable entitlements blob of each kind wins (an empty one
+        // doesn't count); xnu refuses a signature with two of either kind, so
+        // precedence never matters (§5.2, #417).
         if slot_type == CSSLOT_ENTITLEMENTS
             && magic == CSMAGIC_EMBEDDED_ENTITLEMENTS
             && facts.entitlements.is_none()
@@ -1249,15 +1249,15 @@ fn code_directory_rank_flags(data: &[u8], blob_off: usize, sig_end: usize) -> Op
 }
 
 /// Read a `CS_GenericBlob`'s payload (magic(4), length(4, total incl.
-/// header), payload) at `blob_off`, capped at `MAX_ENTITLEMENTS_BYTES` and
-/// never past `sig_end`/the bytes held. `None` if the declared length is
-/// implausible or the payload is empty.
+/// header), payload) at `blob_off`, never past `sig_end`/the bytes held
+/// (§11.12). `None` if the declared length is implausible or the payload is
+/// empty.
 fn extract_blob_payload(data: &[u8], blob_off: usize, sig_end: usize) -> Option<Vec<u8>> {
     let blob_len = be_u32(data, blob_off.checked_add(4)?)? as usize;
     if blob_len < 8 {
         return None;
     }
-    let payload_len = (blob_len - 8).min(MAX_ENTITLEMENTS_BYTES);
+    let payload_len = blob_len - 8;
     let payload_start = blob_off.checked_add(8)?;
     let payload_end = payload_start
         .checked_add(payload_len)?
@@ -1275,7 +1275,7 @@ fn extract_blob_payload(data: &[u8], blob_off: usize, sig_end: usize) -> Option<
 /// fat member offset otherwise); segment/section offsets are relative to it.
 fn text_segment_range(r: &Reader, off: usize, is_64: bool, base: usize) -> Option<Range<u64>> {
     // segname[16] sits at off+8 in both segment_command and segment_command_64.
-    if !name_matches(r.bytes(off.checked_add(8)?, 16)?, b"__TEXT") {
+    if !c_name_is(r.bytes(off.checked_add(8)?, 16)?, b"__TEXT") {
         return None;
     }
 
@@ -1304,7 +1304,7 @@ fn text_segment_range(r: &Reader, off: usize, is_64: bool, base: usize) -> Optio
         for i in 0..nsects as usize {
             let s = sects_off.checked_add(i.checked_mul(sect_stride)?)?;
             // section[_64]: sectname[16], segname[16], addr, size, offset, ...
-            if name_matches(r.bytes(s, 16)?, b"__text") {
+            if c_name_is(r.bytes(s, 16)?, b"__text") {
                 let (sec_off, sec_len) = if is_64 {
                     (
                         r.u32(s.checked_add(48)?)? as u64,
@@ -1342,6 +1342,12 @@ fn name_matches(field: &[u8], needle: &[u8]) -> bool {
     field.len() >= needle.len()
         && &field[..needle.len()] == needle
         && field[needle.len()..].iter().all(|&b| b == 0)
+}
+
+/// Match a fixed-width name field as the loader does (`strncmp`): only the
+/// bytes before the first NUL count, so `__TEXT\0x` is `__TEXT` (#372).
+fn c_name_is(field: &[u8], needle: &[u8]) -> bool {
+    field.split(|&b| b == 0).next() == Some(needle)
 }
 
 fn be_u32(data: &[u8], off: usize) -> Option<u32> {
@@ -1584,7 +1590,24 @@ pub(crate) mod tests_support {
     /// [`synth_macho_64`] with one `LC_DYLD_ENVIRONMENT` per entry instead of
     /// any `LC_RPATH`.
     pub(crate) fn synth_macho_dyld_env(entries: &[&str]) -> Vec<u8> {
-        let (mut image, _, _) = synth_macho_64_full(b"code", &[], entries, false, None);
+        synth_macho_dyld_env_signed(entries, None, None)
+    }
+
+    /// [`synth_macho_dyld_env`], signed with `entitlements_xml` and a
+    /// CodeDirectory carrying `cd_flags` when `cd_flags` is `Some`.
+    pub(crate) fn synth_macho_dyld_env_signed(
+        entries: &[&str],
+        entitlements_xml: Option<&[u8]>,
+        cd_flags: Option<u32>,
+    ) -> Vec<u8> {
+        let (mut image, _, _) = synth_macho_64_full_with_cd_flags(
+            b"code",
+            &[],
+            entries,
+            cd_flags.is_some(),
+            entitlements_xml,
+            cd_flags,
+        );
         // The rpath commands follow the header and the 152-byte __TEXT
         // command and share LC_DYLD_ENVIRONMENT's layout: retag each.
         let mut off = 32 + 152;
@@ -1654,6 +1677,26 @@ pub(crate) mod tests_support {
         v.extend_from_slice(&0u32.to_le_bytes()); // reserved
         v.extend_from_slice(&filler);
         v.extend_from_slice(&dylib_cmd);
+        v
+    }
+
+    /// An x86_64 executable: `fillers` 8-byte no-op load commands, then one
+    /// `LC_LOAD_DYLIB` of `dylib_path`.
+    pub(crate) fn synth_macho_many_commands(fillers: usize, dylib_path: &str) -> Vec<u8> {
+        let dylib = lc_str_command(LC_LOAD_DYLIB, dylib_path);
+        let mut v = Vec::new();
+        v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
+        v.extend_from_slice(&0x0100_0007u32.to_le_bytes()); // x86_64
+        v.extend_from_slice(&3u32.to_le_bytes());
+        v.extend_from_slice(&super::MH_EXECUTE.to_le_bytes());
+        v.extend_from_slice(&(fillers as u32 + 1).to_le_bytes());
+        v.extend_from_slice(&((fillers * 8 + dylib.len()) as u32).to_le_bytes());
+        v.extend_from_slice(&[0; 8]); // flags, reserved
+        for _ in 0..fillers {
+            v.extend_from_slice(&0x7fu32.to_le_bytes());
+            v.extend_from_slice(&8u32.to_le_bytes());
+        }
+        v.extend_from_slice(&dylib);
         v
     }
 
@@ -2280,7 +2323,8 @@ mod tests {
         synth_fat_with_duplicate_offsets, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
-        synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, SegSpec,
+        synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, synth_macho_many_commands,
+        SegSpec,
     };
     use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
     use super::*;
@@ -2346,6 +2390,16 @@ mod tests {
         let range = first_image(&image).unwrap().text_range.unwrap();
         let slice = &image[range.start as usize..range.end as usize];
         assert_eq!(slice, payload.as_slice());
+    }
+
+    /// xnu and dyld cap neither: 5016 commands run (#372). The walk is
+    /// bounded by `sizeofcmds` and the held bytes instead.
+    #[test]
+    fn walks_past_4096_commands() {
+        let v = synth_macho_many_commands(5000, "/tmp/x.dylib");
+        let img = first_image(&v).expect("walked");
+        assert_eq!(img.dylibs, ["/tmp/x.dylib"]);
+        assert_eq!(parsed_cmds_end(&v, 32, false), v.len());
     }
 
     #[test]
@@ -2562,6 +2616,32 @@ mod tests {
         let parsed = first_image(&image).unwrap();
         assert!(parsed.has_code_signature);
         assert_eq!(parsed.entitlements.as_deref(), Some(&xml[..]));
+    }
+
+    /// XML and DER entitlements blobs far past 256 KiB (XML padded with
+    /// whitespace and a comment) are read whole, as macOS honours them (#432).
+    #[test]
+    fn padded_entitlements_read_whole() {
+        let pad = " ".repeat(300 * 1024);
+        let comment = "x".repeat(300 * 1024);
+        let xml = format!(
+            "<?xml version=\"1.0\"?><plist><dict>{pad}<!--{comment}-->\
+             <key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>"
+        );
+        let (image, _, _) = synth_macho_64_full(b"code", &[], &[], true, Some(xml.as_bytes()));
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.entitlements.as_deref(), Some(xml.as_bytes()));
+        let plist = crate::plist::parse(xml.as_bytes()).expect("parses");
+        let key = "com.apple.security.cs.disable-library-validation";
+        assert_eq!(
+            plist.get_all(key).next().and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let der = vec![0x70; 300 * 1024];
+        let image = synth_macho_64_der(b"code", &[], None, Some(&der), None);
+        let parsed = first_image(&image).unwrap();
+        assert_eq!(parsed.der_entitlements.as_deref(), Some(&der[..]));
     }
 
     /// The slot-7 DER blob is recovered alongside the XML one, thin and fat.
@@ -2868,6 +2948,21 @@ mod tests {
 
         let long = format!("@executable_path/{}/x", "a".repeat(MAX_LC_STR_BYTES));
         let (image, _, _) = synth_macho_64_full(b"code", &[&long], &[], false, None);
+        assert!(!first_image(&image).unwrap().dylibs_complete);
+    }
+
+    /// A string of exactly `MAX_LC_STR_BYTES`, NUL right after, is read whole.
+    #[test]
+    fn lc_str_at_cap_is_whole() {
+        let at_cap = format!("/usr/lib/{}", "a".repeat(MAX_LC_STR_BYTES - 9));
+        assert_eq!(at_cap.len(), MAX_LC_STR_BYTES);
+        let (image, _, _) = synth_macho_64_full(b"code", &[&at_cap], &[], false, None);
+        let img = first_image(&image).unwrap();
+        assert!(img.dylibs_complete);
+        assert_eq!(img.dylibs, [at_cap.as_str()]);
+
+        let over = format!("{at_cap}a");
+        let (image, _, _) = synth_macho_64_full(b"code", &[&over], &[], false, None);
         assert!(!first_image(&image).unwrap().dylibs_complete);
     }
 
@@ -3377,6 +3472,22 @@ mod tests {
         let scan = scan_ranged(&image[..]);
         assert_eq!(scan.images[0].signature_region, SignatureRegion::Read);
         assert!(scan.fully_examined());
+    }
+
+    #[test]
+    fn text_found_past_a_nul() {
+        let mut text = seg(
+            b"__TEXT\0x",
+            0x1000,
+            0x2000,
+            vec![(b"__text\0y", 0x400, 0x1800, 0)],
+        );
+        text.initprot = 5;
+        let bytes = build_segments(true, &[text], &[], 0x3000);
+        let img = first_image(&bytes).unwrap();
+        assert_eq!(img.text_range, Some(0x1800..0x1c00));
+        // Exemption lists still compare the whole field.
+        assert!(!img.segments[0].is_named(b"__TEXT"));
     }
 
     #[test]

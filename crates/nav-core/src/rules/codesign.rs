@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::{Rule, RuleOutcome};
 use crate::bundle_signals::{SigningKind, SigningSummary};
 use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED};
+use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED, CS_RUNTIME};
 use crate::model::{MatchedSignal, SignalCategory};
 #[cfg(target_os = "macos")]
 use crate::process;
@@ -40,6 +40,8 @@ enum DvStatus {
 const CODESIGN: &str = "/usr/bin/codesign";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SPCTL: &str = "/usr/sbin/spctl";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const PKGUTIL: &str = "/usr/sbin/pkgutil";
 
 /// Wall-clock limit on each `codesign`/`spctl` spawn (§11.12). Slowest
 /// measured run was 10.3 s (Xcode, `--verify --deep`); the rest is headroom
@@ -633,13 +635,20 @@ fn run_signer_check(ctx: &ScanContext) -> Result<SignerCheck, RuleOutcome> {
 /// Weight for a revoked code-signing certificate. Apple revokes Developer ID
 /// certs almost exclusively in response to confirmed abuse, so — unlike a
 /// bare `unsigned-binary` — this is a narrow, high-specificity signal (§5.1)
-/// rather than a broad "trust me less" category.
-const REVOKED_CERT_WEIGHT: i32 = 14;
+/// rather than a broad "trust me less" category. Alone it reaches Notify,
+/// never quarantine (#452).
+const REVOKED_CERT_WEIGHT: i32 = 15;
+const _: () = assert!(
+    REVOKED_CERT_WEIGHT >= crate::scan::MEDIUM_SCORE_THRESHOLD
+        && REVOKED_CERT_WEIGHT < crate::scan::HIGH_SCORE_THRESHOLD,
+    "a revoked cert alone must reach Notify but not quarantine (#452)"
+);
 
 /// Notes a binary whose (real, non-ad-hoc) signing certificate has been
 /// revoked since it was signed. Only meaningful for a real identity — an
 /// unsigned or ad-hoc binary has no certificate to revoke, so this rule
-/// doesn't even ask about those.
+/// doesn't even ask about those. Flat installer packages (xar) are checked
+/// through `pkgutil --check-signature` instead.
 ///
 /// Chain revocation (OCSP) is primarily Gatekeeper/`spctl`'s job; `codesign
 /// --verify`'s revocation reporting is best-effort and depends on
@@ -667,8 +676,13 @@ impl Rule for RevokedSignatureRule {
         if !ctx.is_file_backed() {
             return Err(RuleOutcome::NotApplicable);
         }
-        if ctx.content.is_none() {
-            return Err(RuleOutcome::NotApplicable);
+        let content = ctx.content.as_deref().ok_or(RuleOutcome::NotApplicable)?;
+        if crate::xar::has_xar_magic(content) {
+            if pkg_is_unsigned(ctx, content) {
+                return Ok(None);
+            }
+            return Ok(run_pkg_check(ctx)?
+                .then(|| revoked_signal("installer signing certificate has been revoked")));
         }
         if !ctx.macho().is_macho {
             return Ok(None);
@@ -680,22 +694,82 @@ impl Rule for RevokedSignatureRule {
             return Ok(None);
         }
 
-        if run_codesign_verify(ctx)? {
-            Ok(Some(MatchedSignal {
-                id: "revoked-code-signature".to_string(),
-                weight: REVOKED_CERT_WEIGHT,
-                description: "code-signing certificate has been revoked".to_string(),
-                category: SignalCategory::TrustReduction,
-            }))
-        } else {
-            Ok(None)
-        }
+        Ok(run_codesign_verify(ctx)?
+            .then(|| revoked_signal("code-signing certificate has been revoked")))
     }
 
     /// Same as `UnsignedBinaryRule`: `ctx.macho()` only gates.
     fn covers_truncation(&self, _ctx: &ScanContext) -> bool {
         true
     }
+}
+
+fn revoked_signal(description: &str) -> MatchedSignal {
+    MatchedSignal {
+        id: "revoked-code-signature".to_string(),
+        weight: REVOKED_CERT_WEIGHT,
+        description: description.to_string(),
+        category: SignalCategory::TrustReduction,
+    }
+}
+
+/// True iff `content` parses completely as a xar with no plausible
+/// signature, so there is no certificate to revoke and no spawn is needed.
+/// Any doubt (unparsed, incomplete, signature present) is `false`.
+fn pkg_is_unsigned(ctx: &ScanContext, content: &[u8]) -> bool {
+    let Some(archive) =
+        super::package::parse_within(ctx, content, &crate::xar::XarLimits::default())
+    else {
+        return false;
+    };
+    let source_len = ctx.file_len.unwrap_or(content.len() as u64);
+    archive.is_complete() && !archive.has_plausible_signature(source_len)
+}
+
+/// Runs `pkgutil --check-signature` on a flat package and reports whether it
+/// says the signature is revoked. Bound to the scanned object like
+/// [`run_codesign_verify`]; `NotApplicable` if the tool could not report or
+/// its output had no `Status:` line.
+fn run_pkg_check(ctx: &ScanContext) -> Result<bool, RuleOutcome> {
+    if !path_is_line_safe(&ctx.path) {
+        return Err(RuleOutcome::NotApplicable);
+    }
+    let stdout = ctx
+        .run_object_bound(|| spawn_pkg_check(&ctx.path).ok())
+        .ok_or(RuleOutcome::NotApplicable)?;
+    pkg_revocation(&stdout).ok_or(RuleOutcome::NotApplicable)
+}
+
+/// `Some(true)` iff a line of `pkgutil --check-signature` output is exactly
+/// `Status: revoked signature`; `None` if there is no `Status:` line at all.
+fn pkg_revocation(stdout: &str) -> Option<bool> {
+    // The only line echoing sample-controlled text is `Package "<name>":`,
+    // which a line-safe path can't turn into a Status line.
+    let mut statuses = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Status:"))
+        .peekable();
+    statuses.peek()?;
+    Some(statuses.any(|line| line == "Status: revoked signature"))
+}
+
+/// `pkgutil` exits non-zero for unsigned and revoked packages alike, so only
+/// the stdout report is read; whole report or `NotApplicable`.
+#[cfg(target_os = "macos")]
+fn spawn_pkg_check(path: &std::path::Path) -> Result<String, RuleOutcome> {
+    let arg = process::path_arg(path);
+    let args: [&OsStr; 2] = ["--check-signature".as_ref(), arg.as_os_str()];
+    let out = run_tool(PKGUTIL, &args).ok_or(RuleOutcome::NotApplicable)?;
+    if out.timed_out || out.stdout_cut {
+        return Err(RuleOutcome::NotApplicable);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spawn_pkg_check(_path: &std::path::Path) -> Result<String, RuleOutcome> {
+    Err(RuleOutcome::NotApplicable)
 }
 
 /// Runs `codesign --verify` and reports whether the failure was specifically
@@ -804,6 +878,36 @@ const APPLE_GENERIC: &str = "anchor apple generic";
 /// Requirement text for Apple's own signature only (no Developer ID).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const APPLE_OWN: &str = "anchor apple";
+
+/// Whether the scanned file is SIP-protected: `SF_RESTRICTED` on the boot
+/// volume, with SIP fully enabled. Only Apple-entitled processes can write
+/// such a file, so the text rules that misread detection data skip it
+/// (§5.2, #482). False on any doubt, including a custom SIP configuration.
+pub(super) fn sip_protected(ctx: &ScanContext) -> bool {
+    ctx.source == crate::context::ContentSource::File && ctx.restricted && sip_enabled()
+}
+
+/// SIP state from `csrutil status`; only a complete answer is cached, so a
+/// timed-out or failed probe counts as off for this call alone.
+pub(super) fn sip_enabled() -> bool {
+    static SIP_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(on) = SIP_ENABLED.get() {
+        return *on;
+    }
+    probe_sip().is_some_and(|on| *SIP_ENABLED.get_or_init(|| on))
+}
+
+#[cfg(target_os = "macos")]
+fn probe_sip() -> Option<bool> {
+    let out = run_tool("/usr/bin/csrutil", &["status".as_ref()])?;
+    (out.success() && !out.stdout_cut)
+        .then(|| out.stdout == b"System Integrity Protection status: enabled.\n")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_sip() -> Option<bool> {
+    None
+}
 
 /// Whether `codesign --verify --strict --all-architectures -R="anchor apple"`
 /// accepts the scanned file: every slice is signed by Apple itself, not a
@@ -1086,8 +1190,11 @@ fn run_codesign_dv(ctx: &ScanContext) -> Result<DvStatus, RuleOutcome> {
     classify_dv(success, &stderr)
 }
 
-/// `CS_RUNTIME`: the hardened runtime, from `<Security/CSCommon.h>`.
-const CS_RUNTIME: u32 = 0x10000;
+/// Whether `codesign -dv` (memoized, shared with the signing rules) reads a
+/// real signing identity. False for ad-hoc, unsigned, or an unreadable status.
+pub(super) fn has_signing_identity(ctx: &ScanContext) -> bool {
+    matches!(run_codesign_dv(ctx), Ok(DvStatus::Signed))
+}
 
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for
 /// "not set", a malformed ID, or more than one such line (a forged echo, #31).
@@ -1909,6 +2016,63 @@ mod tests {
              Authority=Developer ID Certification Authority\n\
              Authority=Apple Root CA\n";
         assert_eq!(classify_dv(true, stderr), Ok(DvStatus::Signed));
+    }
+
+    #[test]
+    fn pkg_revoked_status() {
+        let out = "Package \"FileRipple.pkg\":\n   Status: revoked signature\n   Signed with a trusted timestamp on: 2025-07-27 12:16:42 +0000\n   Certificate Chain:\n    1. Developer ID Installer: X\n";
+        assert_eq!(pkg_revocation(out), Some(true));
+    }
+
+    /// Unsigned, validly signed, and a package named to mimic the status
+    /// text are clean; output with no `Status:` line is not a verdict.
+    #[test]
+    fn pkg_other_status() {
+        assert_eq!(
+            pkg_revocation("Package \"a.pkg\":\n   Status: no signature\n"),
+            Some(false)
+        );
+        assert_eq!(
+            pkg_revocation(
+                "Package \"a.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            pkg_revocation("Package \"x Status: revoked signature\":\n   Status: no signature\n"),
+            Some(false)
+        );
+        assert_eq!(pkg_revocation(""), None);
+        assert_eq!(pkg_revocation("garbage\nStatus-ish\n"), None);
+    }
+
+    /// A path with a line break could forge report lines, so it is not checked.
+    #[test]
+    fn pkg_newline_path() {
+        let c = ctx("a\nb.pkg", b"xar!\x00\x1c\x00\x01");
+        assert!(matches!(run_pkg_check(&c), Err(RuleOutcome::NotApplicable)));
+    }
+
+    /// A complete unsigned xar skips the spawn; a truncated header does not.
+    #[test]
+    fn pkg_unsigned_skips() {
+        let body = std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/xar/benign.pkg"),
+        )
+        .unwrap();
+        let c = ctx("a.pkg", &body);
+        assert!(pkg_is_unsigned(&c, &body));
+        let c = ctx("b.pkg", b"xar!\x00\x1c\x00\x01");
+        assert!(!pkg_is_unsigned(&c, b"xar!\x00\x1c\x00\x01"));
+    }
+
+    /// An unsigned package is checked for real and reports nothing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pkg_unsigned_clean() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/xar/benign.pkg");
+        let ctx = ScanContext::load(&path);
+        assert!(matches!(RevokedSignatureRule.evaluate(&ctx), Ok(None)));
     }
 
     #[test]

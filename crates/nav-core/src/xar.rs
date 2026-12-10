@@ -1326,6 +1326,8 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     // Open elements as the XML nests them: well-formedness, namespace scope
     // and the root `<signature>`.
     let mut elems: Vec<&str> = Vec::new();
+    // The same elements' names as written, prefix included.
+    let mut qnames: Vec<&str> = Vec::new();
     // The elements libxar has open, with their scopes, and the document's
     // scope outside any of them. A self-closing `<file/>` stays open here
     // (libxar sees no end tag for it), so this can run deeper than `elems`.
@@ -1347,8 +1349,9 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
 
     loop {
         let next = sc.next_event();
-        // libxml2 applies a DTD's entities and attribute defaults; NAV skips it.
-        if sc.saw_declaration() {
+        // libxml2 applies a DTD's entities and attribute defaults; NAV skips
+        // it. A misplaced `<?xml` is fatal to libxml2 (#367).
+        if sc.saw_declaration() || sc.saw_misplaced_xml_decl() {
             archive.halted = Some(XarHalt::TocMalformed);
             break;
         }
@@ -1373,6 +1376,7 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     archive.halted = Some(XarHalt::TocMalformed);
                     break;
                 }
+                let qname = name;
                 let name = ns.local(name);
                 let parent = ancestor(&ctx, 1);
                 let parent_elem = parent.map(|(n, _)| n);
@@ -1453,22 +1457,27 @@ fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
                     }
                 } else {
                     elems.push(name);
+                    qnames.push(qname);
                     ctx.push((name, scope));
                 }
             }
-            Next::Event(Event::Close { name }) => {
-                let name = ns.local(name);
+            Next::Event(Event::Close { name: qname }) => {
+                let name = ns.local(qname);
                 if name == "signature" && elems.len() == 3 {
                     in_sig = false;
                 }
-                // Tolerate a stray close — entries collected so far are evidence.
-                if elems.last() == Some(&name) {
-                    elems.pop();
-                    ns.close(elems.len());
-                    // libxar ends its innermost open element at any end tag.
-                    if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
-                        open_files.pop();
-                    }
+                // libxml2 refuses an end tag whose qualified name differs
+                // from the open one, and xar and pkgutil then refuse the
+                // whole archive (#367).
+                if qnames.pop() != Some(qname) {
+                    archive.halted = Some(XarHalt::TocMalformed);
+                    break;
+                }
+                elems.pop();
+                ns.close(elems.len());
+                // libxar ends its innermost open element at any end tag.
+                if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
+                    open_files.pop();
                 }
             }
             // libxar sets a value from text nodes only: CDATA and
@@ -1601,9 +1610,10 @@ fn resolve_paths(nodes: &[Node], limits: &XarLimits) -> (Vec<XarFile>, bool) {
 
 /// Whether libxml2 reads `toc` as UTF-8, as NAV does: no UTF-16/32 byte
 /// order mark or other signature libxml2 detects in the first four bytes,
-/// and no XML declaration naming an encoding but UTF-8 or US-ASCII (§6.2).
+/// and no XML declaration naming an encoding but UTF-8 or, for an
+/// all-ASCII TOC, US-ASCII (§6.2).
 fn reads_as_utf8(toc: &[u8]) -> bool {
-    let b = toc.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(toc);
+    let b = toc.strip_prefix(xml::UTF8_BOM).unwrap_or(toc);
     let head = b.get(..4).unwrap_or(b);
     // UTF-16 and UCS-4, with or without a BOM, put a NUL in the first four
     // bytes; `Lo\xA7\x94` is `<?xm` in EBCDIC.
@@ -1614,7 +1624,16 @@ fn reads_as_utf8(toc: &[u8]) -> bool {
     {
         return false;
     }
-    xml::declares_utf8(b)
+    // Names libxml2 read as UTF-8 or ASCII, any case; its ASCII decoder
+    // stops at the first byte >= 0x80 (#367).
+    let utf8 = |v: &[u8]| {
+        [&b"UTF-8"[..], b"UTF8", b"UTF_8"]
+            .iter()
+            .any(|n| v.eq_ignore_ascii_case(n))
+    };
+    let ascii = |v: &[u8]| v.eq_ignore_ascii_case(b"US-ASCII") || v.eq_ignore_ascii_case(b"ASCII");
+    xml::declares_encoding(b, utf8)
+        || (b.is_ascii() && xml::declares_encoding(b, |v| utf8(v) || ascii(v)))
 }
 
 /// A `<name enctype="base64">` value decoded and cut at a NUL, as libxar
@@ -1833,6 +1852,18 @@ pub(crate) fn xar_from_zlib_toc(z: &[u8], toc_len_uncompressed: u64) -> Vec<u8> 
     v.extend_from_slice(&1u32.to_be_bytes());
     v.extend_from_slice(z);
     v
+}
+
+#[cfg(test)]
+/// A zlib stream holding `toc` (under 64 KiB) as one stored block.
+pub(crate) fn stored_zlib(toc: &[u8]) -> Vec<u8> {
+    let len = toc.len() as u16;
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend_from_slice(&len.to_le_bytes());
+    z.extend_from_slice(&(!len).to_le_bytes());
+    z.extend_from_slice(toc);
+    z.extend_from_slice(&inflate::adler32(toc).to_be_bytes());
+    z
 }
 
 #[cfg(test)]
@@ -2105,8 +2136,64 @@ mod tests {
         assert!(ok.expect("xar").is_complete());
     }
 
+    /// A mismatched or stray end tag halts the walk: libxml2 stops there,
+    /// so a later `<data>` can't move the entry (#367).
+    #[test]
+    fn mismatched_close_halts() {
+        let later = "<data><offset>200</offset><length>300</length></data>";
+        for junk in [
+            "<foo></bar>",
+            "</bar>",
+            "<a:foo xmlns:a=\"u\"></foo>",
+            "<a:foo xmlns:a=\"u\" xmlns:b=\"u\"></b:foo>",
+        ] {
+            let a = toc_archive(&format!(
+                r#"<file id="1"><name>Scripts</name><data><offset>1</offset><length>300</length></data>{junk}{later}</file>"#
+            ));
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{junk}");
+            let f = a.files.first().expect("file");
+            assert_eq!(f.offset, Some(1), "{junk}");
+        }
+        let prefixed = toc_archive(&format!(
+            r#"<a:file xmlns:a="urn:x" id="1"><a:name>Scripts</a:name>{later}</a:file>"#
+        ));
+        assert!(prefixed.is_complete(), "{:?}", prefixed.halted);
+        assert_eq!(prefixed.files.first().and_then(|f| f.offset), Some(200));
+    }
+
+    /// A processing instruction targeting `xml`, other than the declaration
+    /// at the very start, halts the walk: libxml2 refuses it (#367).
+    #[test]
+    fn misplaced_xml_decl_halts() {
+        let real = format!("<xar><toc>{}</toc></xar>", scripts_at(200));
+        for pre in [
+            " <?xml version=\"1.0\" encoding=\"UTF-7\"?>",
+            "\n<?xml?>",
+            "<?XML x?>",
+        ] {
+            let a = parse(&doc_xar(format!("{pre}{real}")), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{pre:?}");
+        }
+        // libxml2 ends the target at the first byte that can't be in a name.
+        for pi in ["<?xml version=\"1.0\"?>", "<?xml\x0C?>", "<?xml;?>"] {
+            let mid = real.replace("<toc>", &format!("<toc>{pi}"));
+            let a = parse(&doc_xar(mid), &XarLimits::default()).expect("xar");
+            assert_eq!(a.halted, Some(XarHalt::TocMalformed), "{pi:?}");
+        }
+        for ok in [
+            "<?xml version=\"1.0\"?>",
+            "\u{feff}<?xml version=\"1.0\"?>",
+            "<?xml-x a?>",
+            "<?xml.x?>",
+        ] {
+            let a = parse(&doc_xar(format!("{ok}{real}")), &XarLimits::default()).expect("xar");
+            assert!(a.is_complete(), "{ok:?}: {:?}", a.halted);
+        }
+    }
+
     /// A TOC libxml2 would decode as anything but UTF-8 halts as
-    /// `TocMalformed`; UTF-8 and US-ASCII, declared or not, read (§6.2).
+    /// `TocMalformed`; UTF-8 under libxml2's names, and US-ASCII without a
+    /// byte >= 0x80, read (§6.2, #367).
     #[test]
     fn foreign_encodings_halt() {
         let decoy = format!("<xar><toc>{}</toc></xar>", scripts_at(1));
@@ -2118,7 +2205,7 @@ mod tests {
         );
         let utf16le: Vec<u8> = real.bytes().flat_map(|c| [c, 0]).collect();
         let mut halts: Vec<Vec<u8>> = vec![utf7.into_bytes(), utf16le.clone()];
-        for enc in ["UTF-16", "utf-7", "ISO-8859-1", "UTF8", "EBCDIC-US"] {
+        for enc in ["UTF-16", "utf-7", "ISO-8859-1", "UTF-8 ", "EBCDIC-US"] {
             halts.push(format!("<?xml version='1.0' encoding = '{enc}'?>{real}").into_bytes());
         }
         for bom in [
@@ -2130,6 +2217,10 @@ mod tests {
             halts.push([bom, real.as_bytes()].concat());
         }
         halts.push([&b"\xFF\xFE"[..], &utf16le].concat());
+        for enc in ["US-ASCII", "ascii"] {
+            let decl = format!("<?xml version=\"1.0\" encoding=\"{enc}\"?>");
+            halts.push(format!("{decl}<!-- \u{e9} -->{real}").into_bytes());
+        }
         for doc in &halts {
             let a = parse(&doc_xar(doc), &XarLimits::default()).expect("xar");
             assert_eq!(
@@ -2146,6 +2237,9 @@ mod tests {
             "<?xml version=\"1.0\" encoding='utf-8' standalone=\"yes\"?>",
             "<?xml version=\"1.0\" encoding=\"US-ASCII\"?>",
             "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<?xml version=\"1.0\" encoding=\"utf8\"?><!-- \u{e9} -->",
+            "<?xml version=\"1.0\" encoding=\"UTF_8\"?>",
+            "<?xml version=\"1.0\" encoding=\"ASCII\"?>",
         ] {
             let a = parse(&doc_xar(format!("{decl}{real}")), &XarLimits::default()).expect("xar");
             assert!(a.is_complete(), "{decl}: {:?}", a.halted);
@@ -2356,17 +2450,6 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "{body}");
         }
-    }
-
-    /// A zlib stream holding `toc` as one stored block.
-    fn stored_zlib(toc: &[u8]) -> Vec<u8> {
-        let len = toc.len() as u16;
-        let mut z = vec![0x78, 0x01, 0x01];
-        z.extend_from_slice(&len.to_le_bytes());
-        z.extend_from_slice(&(!len).to_le_bytes());
-        z.extend_from_slice(toc);
-        z.extend_from_slice(&inflate::adler32(toc).to_be_bytes());
-        z
     }
 
     /// The header's declared uncompressed TOC size neither caps nor halts
@@ -4112,3 +4195,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "xar/oracle_tests.rs"]
+mod oracle_tests;

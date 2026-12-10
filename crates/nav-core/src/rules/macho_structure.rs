@@ -4,7 +4,8 @@
 //! #45) already recovered — load paths, code-signature presence, embedded
 //! entitlements, CodeDirectory flags — and scores two narrow anomalies: a
 //! dylib, rpath or `LC_DYLD_ENVIRONMENT` path into a writable/transient
-//! location, and a handful of specific "exempt me from platform
+//! location (or a baked-in `DYLD_INSERT_LIBRARIES` from anywhere, unless
+//! the hardened runtime ignores it), and a handful of specific "exempt me from platform
 //! protections" entitlements, most
 //! weighted higher when the binary is only ad-hoc signed rather than under a
 //! real identity (`EntitlementPolicy::WeightedByIdentity`); `get-task-allow`
@@ -18,7 +19,7 @@
 use super::{shown_list, shown_text, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::der_entitlements;
-use crate::macho::{MachOImage, CS_ADHOC, MH_EXECUTE};
+use crate::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,12 @@ const TRANSIENT_LOCATION_WEIGHT: i32 = 15;
 /// home (`/Users/<name>/…`, not `Shared`, no hidden component): almost always
 /// a leaked build directory, and not writable by an arbitrary attacker (§5.2).
 const USER_HOME_PATH_WEIGHT: i32 = 5;
+/// Weight for a main executable inserting a library into itself
+/// (`DYLD_INSERT_LIBRARIES` in `LC_DYLD_ENVIRONMENT`) from a path not flagged
+/// higher: it could link the library instead. Corroboration-only (§5.2, #396).
+const DYLD_INSERT_WEIGHT: i32 = 10;
+const DYLD_INSERT: &str = "DYLD_INSERT_LIBRARIES";
+const ALLOW_DYLD_ENV: &str = "com.apple.security.cs.allow-dyld-environment-variables";
 /// Per-entitlement weight for a real (non-ad-hoc) signing identity, and the
 /// safe default when the CodeDirectory's flags couldn't be determined.
 const ENTITLEMENT_WEIGHT_SIGNED: i32 = 10;
@@ -94,7 +101,7 @@ const SUSPICIOUS_ENTITLEMENTS: &[SuspiciousEntitlement] = &[
         policy: EntitlementPolicy::WeightedByIdentity,
     },
     SuspiciousEntitlement {
-        key: "com.apple.security.cs.allow-dyld-environment-variables",
+        key: ALLOW_DYLD_ENV,
         policy: EntitlementPolicy::WeightedByIdentity,
     },
     SuspiciousEntitlement {
@@ -176,6 +183,7 @@ impl MachOStructureRule {
         // back clean.
         let mut bad_paths: Vec<String> = Vec::new();
         let mut home_paths: Vec<String> = Vec::new();
+        let mut insert_paths: Vec<String> = Vec::new();
         let mut path_weight = 0;
         let mut entitlement_buckets: HashMap<&'static str, EntitlementBucket> = HashMap::new();
         let mut entitlements_gap = false;
@@ -192,6 +200,8 @@ impl MachOStructureRule {
                 env.truncate(MAX_DYLD_ENV_PATHS);
                 env_gap = true;
             }
+            let insert_scored =
+                env.iter().any(|&(_, n)| n == Some(DYLD_INSERT)) && insert_honoured(image);
             let candidates = image
                 .dylibs
                 .iter()
@@ -199,21 +209,25 @@ impl MachOStructureRule {
                 .map(|p| (p.as_str(), None))
                 .chain(env);
             for (p, name) in candidates {
-                if let Some(w) = load_path_weight(p) {
-                    path_weight = path_weight.max(w);
-                    let list = if w == USER_HOME_PATH_WEIGHT {
-                        &mut home_paths
-                    } else {
-                        &mut bad_paths
-                    };
-                    let raw = match name {
-                        Some(n) => format!("{n}={p}"),
-                        None => p.to_string(),
-                    };
-                    let shown = shown_text(&raw);
-                    if seen.insert(raw) {
-                        list.push(shown);
+                let (list, w) = match load_path_weight(p) {
+                    w if insert_scored
+                        && name == Some(DYLD_INSERT)
+                        && w.unwrap_or(0) < DYLD_INSERT_WEIGHT =>
+                    {
+                        (&mut insert_paths, DYLD_INSERT_WEIGHT)
                     }
+                    Some(USER_HOME_PATH_WEIGHT) => (&mut home_paths, USER_HOME_PATH_WEIGHT),
+                    Some(w) => (&mut bad_paths, w),
+                    None => continue,
+                };
+                path_weight = path_weight.max(w);
+                let raw = match name {
+                    Some(n) => format!("{n}={p}"),
+                    None => p.to_string(),
+                };
+                let shown = shown_text(&raw);
+                if seen.insert(raw) {
+                    list.push(shown);
                 }
             }
             match entitlements_finding(image) {
@@ -234,7 +248,7 @@ impl MachOStructureRule {
         }
 
         let mut findings: Vec<(i32, String)> = Vec::new();
-        if !bad_paths.is_empty() || !home_paths.is_empty() {
+        if !bad_paths.is_empty() || !home_paths.is_empty() || !insert_paths.is_empty() {
             let mut parts = Vec::new();
             if !bad_paths.is_empty() {
                 parts.push(format!(
@@ -244,8 +258,14 @@ impl MachOStructureRule {
             }
             if !home_paths.is_empty() {
                 parts.push(format!(
-                    "loads from another user's home directory (likely a leaked build path): {}",
+                    "loads from a likely leaked build path (another user's home or a build cache): {}",
                     shown_list(&home_paths)
+                ));
+            }
+            if !insert_paths.is_empty() {
+                parts.push(format!(
+                    "inserts a library into its own process: {}",
+                    shown_list(&insert_paths)
                 ));
             }
             findings.push((path_weight, parts.join("; ")));
@@ -328,6 +348,31 @@ fn dyld_env_paths(image: &MachOImage) -> impl Iterator<Item = (&str, Option<&str
                 .filter(|p| !p.is_empty())
                 .map(move |p| (p, Some(name)))
         })
+}
+
+/// Whether dyld honours the image's baked-in `DYLD_INSERT_LIBRARIES`: not
+/// under the hardened runtime unless it requests `ALLOW_DYLD_ENV` (measured
+/// on macOS 27.2, #396). Unknown flags or an unparseable entitlements blob
+/// count as honoured.
+fn insert_honoured(image: &MachOImage) -> bool {
+    if !image
+        .code_directory_flags
+        .is_some_and(|f| f & CS_RUNTIME != 0)
+    {
+        return true;
+    }
+    let xml = image.entitlements.as_deref().map(plist::parse);
+    let der = image
+        .der_entitlements
+        .as_deref()
+        .map(der_entitlements::decode);
+    if matches!(xml, Some(None)) || matches!(der, Some(None)) {
+        return true;
+    }
+    xml.into_iter()
+        .chain(der)
+        .flatten()
+        .any(|p| p.get_all(ALLOW_DYLD_ENV).any(|v| v.as_bool() == Some(true)))
 }
 
 /// Combined weight of the requested entitlements: ad-hoc ones count in full;
@@ -432,33 +477,31 @@ fn entitlements_finding(
 /// path into a transient/user-writable location, or one with a hidden
 /// directory component. An `@executable_path`/`@loader_path`/`@rpath` path
 /// is judged only if it climbs above its base, on where the climb ends
-/// (`climbed_tail`), without the hidden-component check; bare relative paths and Apple system locations are
-/// never flagged. The path is judged after `normalize_load_path`; only a
-/// plain-ASCII, non-`Shared` `/Users/<name>/…` path with no hidden component
-/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`,
-/// everything else flagged scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The
-/// `..` check stays because dyld resolves `..` after symlinks, which lexical
-/// normalization can't see.
+/// (`climbed_tail`), without the hidden-component check; bare relative paths
+/// are never flagged, nor are Apple system locations other than the
+/// transient `/Library/Caches/`. The path is judged after
+/// `normalize_path`; on a `/Volumes/<name>` there is no system
+/// exemption or demotion. Only a plain-ASCII, non-`Shared`
+/// `/Users/<name>/…` or a `/Library/Caches/…` path with no hidden component
+/// and no `..` in its original form scores `USER_HOME_PATH_WEIGHT`, everything else flagged
+/// scores `TRANSIENT_LOCATION_WEIGHT` (§5.2). The `..` check stays because
+/// dyld resolves `..` after symlinks, which lexical normalization can't see.
 fn load_path_weight(path: &str) -> Option<i32> {
     let climbed = !path.starts_with('/');
-    let n = if climbed {
+    let (n, on_volume) = if climbed {
         climbed_tail(path)?
     } else {
-        normalize_load_path(path)
+        super::normalize_path(path)
     };
 
+    let transient = super::in_transient(&n);
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
-    if SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
+    if !transient && !on_volume && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return None;
     }
     // Where a climb lands is unknown, so a hidden name there adds nothing
     // (delocate's `@loader_path/../.dylibs/` stays inside the package).
     let hidden = !climbed && n.split('/').any(|c| c.len() > 1 && c.starts_with('.'));
-    let transient = super::TRANSIENT_PREFIXES.iter().any(|p| {
-        n.as_bytes()
-            .get(..p.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
-    });
     let home = n.strip_prefix("/users/");
     if !(transient || hidden || home.is_some()) {
         return None;
@@ -471,8 +514,14 @@ fn load_path_weight(path: &str) -> Option<i32> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     });
-    let demotable =
-        plain_other_user && !transient && !hidden && !path.split('/').any(|c| c == "..");
+    // Apple's build system leaks `/Library/Caches/com.apple.xbs/…` rpaths.
+    let build_cache = n.starts_with("/library/caches/");
+    // A build path never spells `s` as `ſ`; folding must not earn the demotion.
+    let demotable = ((plain_other_user && !transient) || build_cache)
+        && !on_volume
+        && !hidden
+        && !path.contains(['\u{17f}', '\u{212a}'])
+        && !path.split('/').any(|c| c == "..");
     Some(if demotable {
         USER_HOME_PATH_WEIGHT
     } else {
@@ -482,9 +531,9 @@ fn load_path_weight(path: &str) -> Option<i32> {
 
 /// For an `@executable_path/`, `@loader_path/` or `@rpath/` path whose `..`
 /// components climb above that base, what is left after the climb, as an
-/// absolute path in `normalize_load_path` form; `None` otherwise. The base's
+/// absolute path in `normalize_path` form; `None` otherwise. The base's
 /// depth is unknown until install, so the climb is assumed to reach `/` (§5.2).
-fn climbed_tail(path: &str) -> Option<String> {
+fn climbed_tail(path: &str) -> Option<(String, bool)> {
     let rest = ["@executable_path/", "@loader_path/", "@rpath/"]
         .iter()
         .find_map(|base| path.strip_prefix(base))?;
@@ -497,29 +546,7 @@ fn climbed_tail(path: &str) -> Option<String> {
             _ => parts.push(c),
         }
     }
-    escaped.then(|| normalize_load_path(&format!("/{}", parts.join("/"))))
-}
-
-/// Lexical form of an absolute path for location checks: repeated `/`
-/// collapsed, `.` dropped, `..` resolved (clamped at the root), a leading
-/// `/System/Volumes/Data` (the firmlinked data volume) removed, and ASCII
-/// lowercased (APFS is case-insensitive by default). Scoped to this rule;
-/// the original string is kept for messages.
-fn normalize_load_path(path: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for c in path.split('/') {
-        match c {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(c.to_ascii_lowercase()),
-        }
-    }
-    if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
-        parts.drain(..3);
-    }
-    format!("/{}", parts.join("/"))
+    escaped.then(|| super::normalize_path(&format!("/{}", parts.join("/"))))
 }
 
 #[cfg(test)]
@@ -529,7 +556,7 @@ mod tests {
     use crate::macho::tests_support::{
         synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_dyld_env_signed, DYLD_INJECTION_DER,
     };
     use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
     use crate::test_support::write_temp_file;
@@ -645,10 +672,55 @@ mod tests {
     fn dyld_env_insert_flagged() {
         let sig = dyld_env_signal("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib", None)
             .expect("should fire");
-        assert!(sig.weight >= TRANSIENT_LOCATION_WEIGHT);
+        assert_eq!(sig.weight, TRANSIENT_LOCATION_WEIGHT);
         assert!(sig
             .description
             .contains("DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"));
+        assert!(!sig.description.contains("inserts a library"));
+    }
+
+    /// An insert scoring below `DYLD_INSERT_WEIGHT` (unflagged, system-prefix
+    /// exempt, or the weight-5 home demotion) is raised to it, not summed.
+    #[test]
+    fn dyld_insert_unflagged() {
+        for path in [
+            "@executable_path/../Resources/x.dylib",
+            "/Library/Application Support/x/x.dylib",
+            "/Users/bob/x.dylib",
+        ] {
+            let sig = dyld_env_signal(&format!("DYLD_INSERT_LIBRARIES={path}"), None)
+                .unwrap_or_else(|| panic!("should fire: {path}"));
+            assert_eq!(sig.weight, DYLD_INSERT_WEIGHT, "{path}");
+            let want =
+                format!("inserts a library into its own process: DYLD_INSERT_LIBRARIES={path}");
+            assert!(
+                sig.description.contains(&want),
+                "{path}: {}",
+                sig.description
+            );
+        }
+    }
+
+    fn signed_insert(path: &str, entitlements: Option<&[u8]>) -> Option<MatchedSignal> {
+        let entry = format!("DYLD_INSERT_LIBRARIES={path}");
+        let image = synth_macho_dyld_env_signed(&[&entry], entitlements, Some(CS_RUNTIME));
+        MachOStructureRule.evaluate(&ctx_for(image)).unwrap()
+    }
+
+    /// The hardened runtime drops the insert reason unless the binary requests
+    /// `ALLOW_DYLD_ENV`; a flagged path scores whatever the runtime (#396).
+    #[test]
+    fn dyld_insert_runtime() {
+        assert!(signed_insert("@executable_path/../Resources/x.dylib", None).is_none());
+        let allow = format!("<plist><dict><key>{ALLOW_DYLD_ENV}</key><true/></dict></plist>");
+        let sig = signed_insert(
+            "@executable_path/../Resources/x.dylib",
+            Some(allow.as_bytes()),
+        )
+        .expect("should fire");
+        assert!(sig.description.contains("inserts a library"));
+        let sig = signed_insert("/tmp/x.dylib", None).expect("should fire");
+        assert_eq!(sig.weight, TRANSIENT_LOCATION_WEIGHT);
     }
 
     /// Only the flagged element of a `:` list is named.
@@ -766,9 +838,35 @@ mod tests {
             "/System/../private/tmp/e.dylib",
             "/Users/\u{17f}hared/x",
             "/Users/b\u{fc}ilder/x",
+            // Measured on macOS 27.2 APFS (#372).
+            "/User\u{17f}/Shared/x",
+            "/var/folder\u{17f}/zz/T/x",
+            "/Volumes/Macintosh HD/tmp/x",
+            "/Volumes/Macintosh HD/System/Volumes/Data/Users/Shared/x",
+            "/Library/Caches/.x/x.dylib",
+            "/Volumes/Macintosh HD/Library/Caches/x.dylib",
+            "/Volumes/Macintosh HD/Volumes/Macintosh HD/tmp/x",
+            "/System/Volumes/Data/Volumes/Macintosh HD/tmp/x",
+            // Another volume is neither a system location nor a home.
+            "/Volumes/X/Library/.pay/x.dylib",
+            "/Volumes/Work/Users/builder/lib",
         ] {
             assert_eq!(w(bypass), Some(TRANSIENT_LOCATION_WEIGHT), "{bypass}");
         }
+        assert_eq!(
+            w("/Users/builder/\u{212a}it/lib"),
+            Some(TRANSIENT_LOCATION_WEIGHT)
+        );
+        // Apple's build system leaks these (CrossOver's D3DMetal).
+        for build_cache in [
+            "/Library/Caches/com.apple.xbs/Binaries/x/usr/metal/lib",
+            "/System/Volumes/Data/Library/Caches/x.dylib",
+        ] {
+            assert_eq!(w(build_cache), Some(USER_HOME_PATH_WEIGHT), "{build_cache}");
+        }
+        assert_eq!(w("/Volumes/X/usr/lib/x"), None);
+        assert_eq!(w("/Volumes/Work/build/lib"), None);
+        assert_eq!(w("/Library/Frameworks/x"), None);
         assert_eq!(w("/Users//builder/./proj"), Some(USER_HOME_PATH_WEIGHT));
         assert_eq!(
             w("@executable_path/../../../../Users/builder/lib"),
@@ -790,19 +888,19 @@ mod tests {
                 .description
         };
         let home = desc(&[], &["/Users/builder/work/lib"]);
-        assert!(home.contains("another user's home directory (likely a leaked build path)"));
+        assert!(home.contains("likely leaked build path (another user's home or a build cache)"));
         assert!(home.contains("/Users/builder/work/lib"));
         assert!(!home.contains("writable/transient"));
+        let cache = desc(&[], &["/Library/Caches/com.apple.xbs/lib"]);
+        assert!(cache.contains("leaked build path"), "{cache}");
 
         let tmp = desc(&[], &["/tmp/x"]);
         assert!(tmp.contains("writable/transient location: /tmp/x"));
-        assert!(!tmp.contains("another user's home"));
+        assert!(!tmp.contains("leaked build path"));
 
         let mixed = desc(&["/Users/builder/l.dylib"], &["/tmp/x"]);
         assert!(mixed.contains("writable/transient location: /tmp/x"));
-        assert!(mixed.contains(
-            "another user's home directory (likely a leaked build path): /Users/builder/l.dylib"
-        ));
+        assert!(mixed.contains("build cache): /Users/builder/l.dylib"));
     }
 
     #[test]
@@ -1215,6 +1313,24 @@ mod tests {
             b"p+\x02\x01\x01\xb0&0$\x0c\x1fcom.apple.security.cs.allow-jit\x01\x01\xff";
         assert!(der_entitlements::decode(allow_jit_der).is_some());
         fires_dlv(DLV_XML, allow_jit_der);
+    }
+
+    /// A legacy-form DER blob scores, and an empty one is no gap.
+    #[test]
+    fn legacy_der_scores() {
+        let dlv =
+            b"\x31\x37\x30\x35\x0c\x30com.apple.security.cs.disable-library-validation\x01\x01\x01";
+        let image = synth_macho_64_der(b"code", &[], None, Some(dlv), Some(CS_ADHOC));
+        let sig = MachOStructureRule.evaluate(&ctx_for(image)).unwrap();
+        assert!(sig
+            .unwrap()
+            .description
+            .contains("disable-library-validation"));
+        let empty = synth_macho_64_der(b"code", &[], None, Some(b"\x31\x00"), Some(CS_ADHOC));
+        assert!(matches!(
+            MachOStructureRule.evaluate(&ctx_for(empty)),
+            Ok(None)
+        ));
     }
 
     /// Dangerous XML beside a DER blob that won't decode fires: a real
@@ -1782,9 +1898,10 @@ mod fixture_gen {
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full,
         synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_dyld_env_signed, synth_macho_many_commands,
+        DYLD_INJECTION_DER,
     };
-    use crate::macho::{CS_ADHOC, MAX_RPATHS};
+    use crate::macho::{CS_ADHOC, CS_RUNTIME, MAX_RPATHS};
     use std::path::Path;
 
     #[test]
@@ -1888,6 +2005,24 @@ mod fixture_gen {
         );
         std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
 
+        // Suspicious: `/Userſ/Shared`, which APFS resolves to /Users/Shared (#372).
+        let (folded, _, _) = synth_macho_64_full(
+            b"\x55\x48\x89\xe5\x90folded rpath machine code padding to look real",
+            &["/usr/lib/libSystem.B.dylib"],
+            &["/User\u{17f}/Shared/lib"],
+            false,
+            None,
+        );
+        std::fs::write(root.join("suspicious/macho_rpath_folded_shared"), folded).unwrap();
+
+        // Suspicious: a /tmp dylib behind 5000 no-op load commands; the
+        // loader has no command-count cap (#372).
+        std::fs::write(
+            root.join("suspicious/macho_many_load_commands"),
+            synth_macho_many_commands(5000, "/tmp/libevil.dylib"),
+        )
+        .unwrap();
+
         // Benign: a delocate-built wheel's extension loading its bundled
         // library from the package's hidden `.dylibs` (#388).
         let (wheel, _, _) = synth_macho_64_full(
@@ -1917,6 +2052,25 @@ mod fixture_gen {
         std::fs::write(
             root.join("suspicious/macho_dyld_environment_tmp"),
             env_image,
+        )
+        .unwrap();
+
+        // Suspicious: a baked-in insert from an unflagged path only
+        // corroborates (#396).
+        let insert = synth_macho_dyld_env(&[
+            "DYLD_INSERT_LIBRARIES=@executable_path/../Resources/libins.dylib",
+        ]);
+        std::fs::write(root.join("suspicious/macho_dyld_insert_bundle"), insert).unwrap();
+
+        // Benign: the hardened runtime ignores the insert (#396).
+        let insert_runtime = synth_macho_dyld_env_signed(
+            &["DYLD_INSERT_LIBRARIES=@executable_path/../Resources/libins.dylib"],
+            None,
+            Some(CS_RUNTIME),
+        );
+        std::fs::write(
+            root.join("benign/macho_dyld_insert_runtime"),
+            insert_runtime,
         )
         .unwrap();
 
@@ -2105,6 +2259,20 @@ mod fixture_gen {
         // Suspicious: pseudo-random `__text` (~8.0 bits/byte), packed tier.
         let packed = crate::test_support::xorshift_bytes(8192);
         let (packed_text, _) = synth_macho_64(&packed);
-        std::fs::write(root.join("suspicious/macho_packed_text"), packed_text).unwrap();
+        std::fs::write(root.join("suspicious/macho_packed_text"), &packed_text).unwrap();
+
+        // Suspicious: the same, with segname `__TEXT\0x`, which the loader
+        // reads as `__TEXT` (#372).
+        let mut nul_name = packed_text.clone();
+        let at = nul_name
+            .windows(16)
+            .position(|w| w == b"__TEXT\0\0\0\0\0\0\0\0\0\0")
+            .unwrap();
+        nul_name[at + 7] = b'x';
+        std::fs::write(
+            root.join("suspicious/macho_packed_text_nul_segname"),
+            nul_name,
+        )
+        .unwrap();
     }
 }

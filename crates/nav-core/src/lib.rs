@@ -46,7 +46,7 @@ pub mod xml;
 pub mod zip;
 
 pub use bundle::BundleLayout;
-pub use context::{ContentSource, ScanContext};
+pub use context::{ContentSource, MemberLabel, ScanContext};
 pub use cpio::{CpioArchive, CpioEntry, CpioHalt, CpioLimits};
 pub use inflate::{
     gzip_decompress, gzip_decompress_consumed, gzip_decompress_partial, inflate, zlib_decompress,
@@ -71,7 +71,7 @@ pub use scan::{
     HIGH_SCORE_THRESHOLD, MEDIUM_SCORE_THRESHOLD,
 };
 pub use target::{
-    scan_target, scan_target_with_budget, BudgetLimit, BudgetLimits, BudgetOutcome, NotWalked,
-    ScanBudget, TargetKind, TargetScan,
+    scan_target, scan_target_with_budget, scan_volumes, BudgetLimit, BudgetLimits, BudgetOutcome,
+    NotWalked, ScanBudget, TargetKind, TargetScan,
 };
 pub use xar::{XarArchive, XarFile, XarHalt, XarLimits};

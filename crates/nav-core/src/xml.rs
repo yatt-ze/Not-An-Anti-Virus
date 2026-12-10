@@ -149,6 +149,13 @@ fn skip(b: &[u8], mut pos: usize, prolog: bool) -> usize {
 /// unterminated value, junk, no `?>`) is false: how CoreFoundation reads one
 /// was not measured.
 pub fn declares_utf8(b: &[u8]) -> bool {
+    declares_encoding(b, |v| {
+        v.eq_ignore_ascii_case(b"UTF-8") || v.eq_ignore_ascii_case(b"US-ASCII")
+    })
+}
+
+/// As [`declares_utf8`], with `ok` deciding which `encoding` values pass.
+pub fn declares_encoding(b: &[u8], ok: impl Fn(&[u8]) -> bool) -> bool {
     // XML's whitespace only: a form feed between attributes is junk.
     fn skip_decl_ws(b: &[u8], mut pos: usize) -> usize {
         while matches!(b.get(pos), Some(b' ' | b'\t' | b'\r' | b'\n')) {
@@ -199,9 +206,7 @@ pub fn declares_utf8(b: &[u8]) -> bool {
         };
         let value_end = value_start.saturating_add(len);
         let value = decl.get(value_start..value_end).unwrap_or_default();
-        if name.eq_ignore_ascii_case(b"encoding")
-            && !(value.eq_ignore_ascii_case(b"UTF-8") || value.eq_ignore_ascii_case(b"US-ASCII"))
-        {
+        if name.eq_ignore_ascii_case(b"encoding") && !ok(value) {
             return false;
         }
         pos = value_end.saturating_add(1);
@@ -394,7 +399,10 @@ pub struct Scanner<'a> {
     b: &'a [u8],
     pos: usize,
     saw_declaration: bool,
+    saw_misplaced_xml_decl: bool,
 }
+
+pub(crate) const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 impl<'a> Scanner<'a> {
     pub fn new(b: &'a [u8]) -> Self {
@@ -402,7 +410,15 @@ impl<'a> Scanner<'a> {
             b,
             pos: 0,
             saw_declaration: false,
+            saw_misplaced_xml_decl: false,
         }
+    }
+
+    /// Whether a processing instruction targeted `xml` (any case) anywhere
+    /// but a lowercase `<?xml` at the document's start, after any UTF-8 BOM.
+    /// libxml2 treats that as a fatal error.
+    pub fn saw_misplaced_xml_decl(&self) -> bool {
+        self.saw_misplaced_xml_decl
     }
 
     /// Whether a `<!` declaration (`<!DOCTYPE`, `<!ENTITY`, …) outside
@@ -461,6 +477,23 @@ impl<'a> Scanner<'a> {
                     c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80
                 }) {
                     return Next::Bad;
+                }
+                let target = rest.get(2..).unwrap_or_default();
+                let target_len = target
+                    .iter()
+                    .position(|&c| {
+                        !(c.is_ascii_alphanumeric()
+                            || matches!(c, b'_' | b':' | b'-' | b'.')
+                            || c >= 0x80)
+                    })
+                    .unwrap_or(target.len());
+                let at_start = self.pos == 0 || (self.pos == 3 && self.b.starts_with(UTF8_BOM));
+                if target
+                    .get(..target_len)
+                    .is_some_and(|t| t.eq_ignore_ascii_case(b"xml"))
+                    && !(at_start && rest.starts_with(b"<?xml"))
+                {
+                    self.saw_misplaced_xml_decl = true;
                 }
                 // A processing instruction ends at `?>`, not the first `>`.
                 match rest.get(2..).and_then(|r| find(r, b"?>")) {

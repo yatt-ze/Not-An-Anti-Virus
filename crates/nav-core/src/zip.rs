@@ -11,8 +11,10 @@
 //! Hand-written per §3: every offset is bounds-checked and nothing panics.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 use crate::budget::ShareBudget;
 use crate::decode::DecodeError;
@@ -49,6 +51,10 @@ const BZIP2: u16 = 12;
 const AES: u16 = 99;
 
 const ZIP64_EXTRA: u16 = 0x0001;
+/// Info-ZIP Unicode Path: version, CRC-32 of the raw name, UTF-8 name.
+const UNICODE_PATH_EXTRA: u16 = 0x7075;
+/// The Zip64 marker in a classic 16-bit entry count.
+const U16_MAX: u64 = 0xFFFF;
 const U32_MAX: u64 = 0xFFFF_FFFF;
 
 /// Budget charged for each member started, decoded or not.
@@ -186,6 +192,17 @@ pub struct Member<'a> {
     pub bytes: Vec<u8>,
     /// `bytes` stops short of the whole member.
     pub cut: bool,
+    /// For a nested zip's masked copy, its bytes before masking.
+    pub unmasked: Option<Unmasked>,
+}
+
+/// A nested zip before [`mask`], so a line crossing an edge of its member
+/// data can still be read whole (§6.2, #492).
+#[derive(Debug, Clone)]
+pub struct Unmasked {
+    pub bytes: Vec<u8>,
+    /// The spans `mask` blanked.
+    pub data_spans: Vec<Range<usize>>,
 }
 
 /// What [`read`] could not inspect, and how many members it visited.
@@ -201,6 +218,33 @@ pub struct ZipRead {
     pub spent: usize,
     /// Bytes decompressed, nested zips included; stored members not counted.
     pub decoded: usize,
+    /// The outer zip's member data that was decoded, sorted and merged:
+    /// what [`mask`] blanks for a raw scan (§6.2).
+    pub data_spans: Vec<Range<usize>>,
+}
+
+/// Overwrites each of `spans` in `bytes` with NUL; spans past the end are cut.
+pub fn mask(bytes: &mut [u8], spans: &[Range<usize>]) {
+    for span in spans {
+        let end = span.end.min(bytes.len());
+        if let Some(blanked) = bytes.get_mut(span.start.min(end)..end) {
+            blanked.fill(0);
+        }
+    }
+}
+
+/// `spans` sorted by start, empty ones dropped and touching ones merged.
+fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    spans.retain(|s| s.start < s.end);
+    spans.sort_unstable_by_key(|s| s.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match out.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => out.push(span),
+        }
+    }
+    out
 }
 
 /// Whether `src` is ZIP-format (§6.2): a local header at offset 0; an end
@@ -210,6 +254,7 @@ pub struct ZipRead {
 /// reading of which a directory a reader finds names a local header
 /// ([`finds_member`]). `None` if a read in range fails.
 pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
+    let budget = Cell::new(MAX_PROBE_BYTES);
     let len = src.source_len();
     let head = src.read_range(0, len.min(4) as usize)?;
     if head.starts_with(LOCAL_SIG) {
@@ -224,7 +269,8 @@ pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
     let tail = src.read_range(tail_at, tail_len as usize)?;
     let reaching = end_candidates(&tail).find(|&p| comment_end(&tail, p) == Some(tail.len()));
     if let Some(pos) = reaching {
-        let found = &mut |end: &End| Some(finds_directory(src, end)? || finds_member(src, end)?);
+        let found =
+            &mut |end: &End| Some(finds_directory(src, end)? || finds_member(src, end, &budget)?);
         if any_reading(src, &tail[pos..], tail_at + pos as u64, found)? {
             return Some(true);
         }
@@ -233,7 +279,7 @@ pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
         .next()
         .filter(|&p| Some(p) != reaching);
     if let Some(pos) = last {
-        let found = &mut |end: &End| finds_member(src, end);
+        let found = &mut |end: &End| finds_member(src, end, &budget);
         if any_reading(src, &tail[pos..], tail_at + pos as u64, found)? {
             return Some(true);
         }
@@ -279,11 +325,11 @@ fn any_reading<S: ByteSource + ?Sized>(
 }
 
 /// Whether a directory at one of `end`'s [`directory_starts`] names a local
-/// header ([`names_local_header`]); yes when libarchive's search runs past
-/// [`MAX_RECORD_SEARCH`]. `None` if a read in range fails.
-fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End) -> Option<bool> {
+/// header ([`names_local_header`]); yes when `budget` runs out first
+/// ([`MAX_PROBE_BYTES`]). `None` if a read in range fails.
+fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End, budget: &Cell<u64>) -> Option<bool> {
     let searched = match end.search_from() {
-        Some(from) => match next_record(src, from)? {
+        Some(from) => match next_record(src, from, budget)? {
             Search::Found(at) => Some(at),
             Search::NotFound => None,
             Search::TooFar => return Some(true),
@@ -291,7 +337,7 @@ fn finds_member<S: ByteSource + ?Sized>(src: &S, end: &End) -> Option<bool> {
         None => None,
     };
     for start in directory_starts(end, searched) {
-        if names_local_header(src, start)? {
+        if names_local_header(src, start, budget)? {
             return Some(true);
         }
     }
@@ -314,8 +360,13 @@ fn header_offsets(header: u64, shift: i64) -> [Option<u64>; 2] {
 
 /// Whether a directory record at `start`, or one of those after it while
 /// they parse, has a local header where [`header_offsets`] look. Yes past
-/// [`MAX_PROBED_RECORDS`]. `None` if a read in range fails.
-fn names_local_header<S: ByteSource + ?Sized>(src: &S, start: Start) -> Option<bool> {
+/// [`MAX_PROBED_RECORDS`], or when `budget` can't cover a record. `None` if
+/// a read in range fails.
+fn names_local_header<S: ByteSource + ?Sized>(
+    src: &S,
+    start: Start,
+    budget: &Cell<u64>,
+) -> Option<bool> {
     let mut at = start.at;
     for _ in 0..MAX_PROBED_RECORDS {
         let Some(fixed) = read_within(src, at, CENTRAL_LEN)? else {
@@ -328,6 +379,10 @@ fn names_local_header<S: ByteSource + ?Sized>(src: &S, start: Start) -> Option<b
             .iter()
             .filter_map(|&field| le_u16(&fixed, field))
             .fold(CENTRAL_LEN, |len, n| len + usize::from(n));
+        let Some(left) = budget.get().checked_sub(len as u64) else {
+            return Some(true);
+        };
+        budget.set(left);
         let Some(record) = read_within(src, at, len)? else {
             return Some(false);
         };
@@ -404,13 +459,14 @@ pub fn read(data: &[u8], limits: &ZipLimits, visit: &mut dyn FnMut(Member)) -> Z
         visit,
     };
     let mut shares = ShareBudget::new(limits.max_read_back_bytes);
-    reader.archive(data, 1, "", &mut shares);
+    let data_spans = reader.archive(data, 1, "", &mut shares);
     ZipRead {
         gaps: reader.gaps,
         more_gaps: reader.more_gaps,
         members: reader.members,
         spent: limits.max_read_back_bytes - shares.remaining(),
         decoded: reader.decoded,
+        data_spans,
     }
 }
 
@@ -440,6 +496,7 @@ fn end_records(data: &[u8]) -> Vec<usize> {
 }
 
 /// What the end records say about the central directory.
+#[derive(Debug, PartialEq, Eq)]
 struct End {
     /// Where the central directory says it starts, before any prefix shift.
     stated_start: u64,
@@ -479,14 +536,15 @@ fn libarchive_zip64(locator: &[u8], record: &[u8], room: u64) -> bool {
 /// The readings of the end record at `pos` in `data`: the Zip64 record a
 /// locator before it names (with its signature, or as libarchive takes it
 /// without one), the one just before the locator, and the record's own
-/// values unless the named record is signed. At most three; empty if the
+/// values unless they hold a marker and both Info-ZIP ([`info_zip_takes`])
+/// and libarchive take the signed named record. At most three; empty if the
 /// end record is cut short.
 fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
     let Some(end) = data.get(pos..).and_then(|r| classic_end(r, pos as u64)) else {
         return Vec::new();
     };
-    let mut readings = Vec::new();
-    let mut signed = false;
+    let mut readings: Vec<End> = Vec::new();
+    let mut classic = true;
     let locator = pos
         .checked_sub(LOCATOR_LEN)
         .and_then(|at| data.get(at..pos))
@@ -505,16 +563,37 @@ fn end_readings(data: &[u8], pos: usize) -> Vec<End> {
             let Some(zip64) = zip64_end(record, at as u64).filter(|_| taken) else {
                 continue;
             };
-            signed |= has_sig && unsigned_ok;
-            if !readings.iter().any(|r: &End| r.ends_at == zip64.ends_at) {
+            if has_sig && unsigned_ok {
+                // Kept for libarchive (and Python) unless it reads this
+                // record too, and for unmarked values' own start position.
+                classic = !(info_zip_takes(&end, &zip64)
+                    && has_marker(&end)
+                    && libarchive_zip64(locator, record, record.len() as u64));
+            }
+            if !readings.contains(&zip64) {
                 readings.push(zip64);
             }
         }
     }
-    if !signed {
+    if classic {
         readings.push(end);
     }
     readings
+}
+
+/// Whether Info-ZIP reads signed Zip64 record `zip64` in place of classic
+/// `end`: only when each classic field holds the all-ones marker or agrees
+/// with it. Otherwise it reads `end` alone, at its own position (#363).
+fn info_zip_takes(end: &End, zip64: &End) -> bool {
+    let agrees = |classic: u64, marker: u64, wide: u64| classic == marker || classic == wide;
+    agrees(end.entries, U16_MAX, zip64.entries)
+        && agrees(end.size, U32_MAX, zip64.size)
+        && agrees(end.stated_start, U32_MAX, zip64.stated_start)
+}
+
+/// Whether a classic field of `end` holds the all-ones Zip64 marker.
+fn has_marker(end: &End) -> bool {
+    end.entries == U16_MAX || end.size == U32_MAX || end.stated_start == U32_MAX
 }
 
 /// The values of the classic end record `record`, which is at `pos`.
@@ -610,30 +689,34 @@ fn first_records(data: &[u8], bases: &[u64]) -> HashMap<u64, Option<u64>> {
     found
 }
 
-/// Bytes [`next_record`] searches from one place before giving up (§11.12).
-const MAX_RECORD_SEARCH: u64 = 8 << 20;
+/// Bytes one [`is_zip_format`] call reads across all its [`next_record`]
+/// searches and [`names_local_header`] records (§11.12).
+const MAX_PROBE_BYTES: u64 = 8 << 20;
 
 /// What [`next_record`] reached.
 enum Search {
     Found(u64),
     NotFound,
-    /// [`MAX_RECORD_SEARCH`] bytes, with no signature.
+    /// The budget ran out before a signature.
     TooFar,
 }
 
 /// The first directory or end record signature at or after `from` in
-/// `src`, as [`first_records`] finds it in memory. `None` if a read fails.
-fn next_record<S: ByteSource + ?Sized>(src: &S, from: u64) -> Option<Search> {
+/// `src`, as [`first_records`] finds it in memory, each chunk charged to
+/// `budget`. `None` if a read fails.
+fn next_record<S: ByteSource + ?Sized>(src: &S, from: u64, budget: &Cell<u64>) -> Option<Search> {
     const CHUNK: u64 = 64 * 1024;
     let mut at = from;
     loop {
-        if at - from >= MAX_RECORD_SEARCH {
-            return Some(Search::TooFar);
-        }
         let len = src.source_len().saturating_sub(at).min(CHUNK);
         if len < END_SIG.len() as u64 {
             return Some(Search::NotFound);
         }
+        let len = len.min(budget.get());
+        if len < END_SIG.len() as u64 {
+            return Some(Search::TooFar);
+        }
+        budget.set(budget.get() - len);
         let chunk = src.read_range(at, len as usize)?;
         if let Some(p) = (0..chunk.len()).find(|&p| ends_stream(&chunk, p)) {
             return Some(Search::Found(at + p as u64));
@@ -655,6 +738,8 @@ struct Local<'d> {
     start: usize,
     /// It carries a Zip64 extra field, so a data descriptor has 8-byte sizes.
     zip64: bool,
+    /// See [`unicode_name`].
+    unicode: Option<&'d [u8]>,
 }
 
 fn local_at(data: &[u8], at: usize) -> Option<Local<'_>> {
@@ -684,6 +769,7 @@ fn local_at(data: &[u8], at: usize) -> Option<Local<'_>> {
         usize,
         start: extra_at + extra_len,
         zip64: zip64.is_some(),
+        unicode: unicode_name(extra, name),
     })
 }
 
@@ -698,6 +784,8 @@ struct Central {
     header: u64,
     /// Bytes the record takes.
     len: usize,
+    /// See [`unicode_name`].
+    unicode: Option<Vec<u8>>,
 }
 
 fn central_at(data: &[u8], at: usize) -> Option<Central> {
@@ -731,7 +819,18 @@ fn central_at(data: &[u8], at: usize) -> Option<Central> {
         usize,
         header,
         len,
+        unicode: unicode_name(extra, name).map(<[u8]>::to_vec),
     })
+}
+
+/// The name in the first Unicode Path extra field, if its CRC matches the
+/// header's `raw` name and it is non-empty UTF-8, as bsdtar requires; bsdtar
+/// ignores the version byte, so it is not checked (#356).
+fn unicode_name<'d>(extra: &'d [u8], raw: &[u8]) -> Option<&'d [u8]> {
+    let field = extra_field(extra, UNICODE_PATH_EXTRA)?;
+    let name = field.get(5..).filter(|n| !n.is_empty())?;
+    let crc = le_u32(field, 1)?;
+    (crc == inflate::crc32_extend(0, raw) && std::str::from_utf8(name).is_ok()).then_some(name)
 }
 
 /// The data of the first extra field with `id`.
@@ -787,8 +886,8 @@ struct Item {
     crc: Option<u32>,
     /// The local header carries Zip64 sizes (descriptor width).
     zip64: bool,
-    /// A streaming reader finds this member's end by decoding; check it
-    /// matches `extent`.
+    /// A streaming reader finds this member's end by decoding and walks on
+    /// from there, so an early end resumes the walk.
     verify_end: bool,
 }
 
@@ -813,8 +912,19 @@ impl Item {
         .saturating_mul(2)
     }
 
+    /// Adds `name` unless it displays as one the item already has.
+    fn add_alias(&mut self, name: &[u8]) {
+        let shown = display_name(name);
+        let known = std::iter::once(&self.name)
+            .chain(&self.aliases)
+            .any(|n| display_name(n) == shown);
+        if !known {
+            self.aliases.push(name.to_vec());
+        }
+    }
+
     fn from_local(header: usize, local: &Local) -> Self {
-        Item {
+        let mut item = Item {
             name: local.name.to_vec(),
             aliases: Vec::new(),
             header,
@@ -825,7 +935,11 @@ impl Item {
             crc: Some(local.crc),
             zip64: local.zip64,
             verify_end: false,
+        };
+        if let Some(name) = local.unicode {
+            item.add_alias(name);
         }
+        item
     }
 }
 
@@ -981,8 +1095,15 @@ impl Reader<'_> {
     }
 
     /// Reads one zip level: both views, then every interpretation, cheapest
-    /// first. `prefix` is the nesting path (`""` or `"a.zip!"`).
-    fn archive(&mut self, data: &[u8], depth: usize, prefix: &str, shares: &mut ShareBudget) {
+    /// first. `prefix` is the nesting path (`""` or `"a.zip!"`). Returns the
+    /// member data it decoded in `data`, sorted and merged.
+    fn archive(
+        &mut self,
+        data: &[u8],
+        depth: usize,
+        prefix: &str,
+        shares: &mut ShareBudget,
+    ) -> Vec<Range<usize>> {
         let archive = prefix.strip_suffix('!').unwrap_or(prefix);
         let mut queue = Vec::new();
         // Local-header offset -> the central directory's sizes and CRC.
@@ -1006,6 +1127,7 @@ impl Reader<'_> {
         let mut walked = HashSet::new();
         let mut done: HashSet<Key> = HashSet::new();
         let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut decoded: Vec<Range<usize>> = Vec::new();
         loop {
             let mut blocked = Vec::new();
             while let Some(walk) = walks.pop() {
@@ -1035,9 +1157,9 @@ impl Reader<'_> {
                 // A stream's end decides what the walk reads next: keep a part back.
                 let reserve = usize::from(rank >= total - streams);
                 shares.start_share(total - rank + reserve);
-                if let Some(next) = self.member(data, &item, depth, prefix, shares, &mut spans) {
-                    walks.push(next);
-                }
+                let next =
+                    self.member(data, &item, depth, prefix, shares, &mut spans, &mut decoded);
+                walks.extend(next);
             }
         }
         // The longest reading of each header is the one that can overrun the next.
@@ -1046,6 +1168,7 @@ impl Reader<'_> {
         if spans.windows(2).any(|w| w[1].0 < w[0].1) {
             self.gap(archive, GapKind::Disagree(Disagreement::Overlap));
         }
+        merged(decoded)
     }
 
     /// Queues every central-directory entry, from each distinct start of
@@ -1148,14 +1271,22 @@ impl Reader<'_> {
             crc: entry.crc,
         };
         by_header.entry(header).or_insert(sizes);
-        let item = Item {
+        let mut item = Item {
             name: entry.name.clone(),
             method: entry.method,
             flags: entry.flags,
             extent: Extent::Known(entry.csize),
             crc: Some(entry.crc),
+            aliases: Vec::new(),
             ..Item::from_local(header, &local)
         };
+        // Names from both headers' Unicode Path fields, which may disagree.
+        for name in [entry.unicode.as_deref(), local.unicode]
+            .into_iter()
+            .flatten()
+        {
+            item.add_alias(name);
+        }
         enqueue(queue, item, entry.usize);
         let streamed = local.flags & FLAG_DESCRIPTOR != 0;
         let differs = local.name != entry.name.as_slice()
@@ -1278,8 +1409,10 @@ impl Reader<'_> {
         }
     }
 
-    /// Decodes one interpretation under the current share and hands it on.
-    /// Returns where the walk resumes when decoding found a stream's end.
+    /// Decodes one interpretation under the current share and hands it on,
+    /// adding the data it consumed to `decoded`. Returns where the walk
+    /// resumes when decoding found a stream's end.
+    #[allow(clippy::too_many_arguments)]
     fn member(
         &mut self,
         data: &[u8],
@@ -1288,6 +1421,7 @@ impl Reader<'_> {
         prefix: &str,
         shares: &mut ShareBudget,
         spans: &mut Vec<(usize, usize)>,
+        decoded: &mut Vec<Range<usize>>,
     ) -> Option<Walk> {
         let label = format!("{prefix}{}", display_name(&item.name));
         shares.charge(ENTRY_COST);
@@ -1361,6 +1495,7 @@ impl Reader<'_> {
                 (used, 0, false, result)
             }
         };
+        decoded.push(item.start..item.start.saturating_add(used));
         if known.is_none() {
             shares.charge(used.max(block));
             spans.push((item.header, item.start.saturating_add(used)));
@@ -1379,7 +1514,8 @@ impl Reader<'_> {
             }
             Ok(()) => cut = false,
             Err(DecodeError::BudgetExceeded) => {
-                let limit = if capped || cap == max_paid {
+                // Output short of `cap` means the inflate work cap stopped it.
+                let limit = if capped || cap == max_paid || bytes.len() < cap {
                     Limit::Budget
                 } else if cap == self.limits.max_member_bytes {
                     Limit::MemberSize
@@ -1414,11 +1550,13 @@ impl Reader<'_> {
             if bytes.len() > self.limits.max_ratio.saturating_mul(used.max(1)) {
                 self.gap(&label, GapKind::Limit(Limit::Ratio));
             }
-            let ends_early = item.verify_end && known.is_some_and(|n| n != used);
+            let decoded = matches!(item.method, DEFLATE | BZIP2);
+            let ends_early = decoded && known.is_some_and(|n| n != used);
             if ends_early {
                 self.gap(&label, GapKind::Disagree(Disagreement::StreamEnd));
             }
-            if known.is_none() || ends_early {
+            // Only a streaming reader goes on from where the stream ended.
+            if known.is_none() || (ends_early && item.verify_end) {
                 resume = Some(Walk {
                     pos: end,
                     descriptor: Some(item.zip64),
@@ -1436,14 +1574,14 @@ impl Reader<'_> {
         resume
     }
 
-    /// Visits a decoded member once, under `label` and the aliases that fit
-    /// the entry's share at [`ENTRY_COST`] each, or reads it as a nested zip
-    /// once, under `label`.
+    /// Visits a decoded member once, or reads it as a nested zip under
+    /// `label`. A nested zip is also visited: whole when it has a prefix,
+    /// else after the read with its decoded member data blanked (§6.2).
     fn deliver(
         &mut self,
         label: &str,
         aliases: &[String],
-        mut bytes: Vec<u8>,
+        bytes: Vec<u8>,
         cut: bool,
         depth: usize,
         shares: &mut ShareBudget,
@@ -1453,38 +1591,67 @@ impl Reader<'_> {
         if past_depth {
             self.gap(label, GapKind::Limit(Limit::Depth));
         }
-        let at_start = bytes.starts_with(LOCAL_SIG) || bytes.starts_with(END_SIG);
-        let read_nested = nested && !past_depth;
-        if !read_nested || !at_start {
-            let mut names = Vec::with_capacity(aliases.len());
-            for name in aliases {
-                if shares.entry_remaining() < ENTRY_COST {
-                    self.gap(name, GapKind::Limit(Limit::Budget));
-                    continue;
-                }
-                shares.charge(ENTRY_COST);
-                names.push(name.clone());
+        // Charged before the nested read, which may spend the whole share.
+        let names = self.charge_aliases(aliases, shares);
+        if !nested || past_depth {
+            self.visit_once(label, &names, bytes, cut);
+            return;
+        }
+        // Anything before the first local header is visited too: a leading
+        // end record can carry shell lines `sh` runs (#360).
+        let at_start = bytes.starts_with(LOCAL_SIG);
+        if !at_start {
+            self.visit_once(label, &names, bytes.clone(), cut);
+        }
+        let mut inner = ShareBudget::new(shares.entry_remaining());
+        let before = inner.remaining();
+        let data_spans = self.archive(&bytes, depth + 1, &format!("{label}!"), &mut inner);
+        shares.charge(before - inner.remaining());
+        if at_start {
+            let mut masked = bytes.clone();
+            mask(&mut masked, &data_spans);
+            let unmasked = Unmasked { bytes, data_spans };
+            self.visit_masked(label, &names, masked, cut, Some(unmasked));
+        }
+    }
+
+    /// The `aliases` that fit the entry's share at [`ENTRY_COST`] each,
+    /// charged; the rest are budget gaps.
+    fn charge_aliases(&mut self, aliases: &[String], shares: &mut ShareBudget) -> Vec<String> {
+        let mut names = Vec::with_capacity(aliases.len());
+        for name in aliases {
+            if shares.entry_remaining() < ENTRY_COST {
+                self.gap(name, GapKind::Limit(Limit::Budget));
+                continue;
             }
-            // Only a prefixed nested zip is both visited and read.
-            let visited = if read_nested {
-                bytes.clone()
-            } else {
-                std::mem::take(&mut bytes)
-            };
-            self.members += 1 + names.len();
-            (self.visit)(Member {
-                path: label,
-                aliases: &names,
-                bytes: visited,
-                cut,
-            });
+            shares.charge(ENTRY_COST);
+            names.push(name.clone());
         }
-        if read_nested {
-            let mut inner = ShareBudget::new(shares.entry_remaining());
-            let before = inner.remaining();
-            self.archive(&bytes, depth + 1, &format!("{label}!"), &mut inner);
-            shares.charge(before - inner.remaining());
-        }
+        names
+    }
+
+    /// Hands `bytes` to the visitor once, under `label` and `names`.
+    fn visit_once(&mut self, label: &str, names: &[String], bytes: Vec<u8>, cut: bool) {
+        self.visit_masked(label, names, bytes, cut, None);
+    }
+
+    /// [`Self::visit_once`] with the member's [`Unmasked`] bytes.
+    fn visit_masked(
+        &mut self,
+        label: &str,
+        names: &[String],
+        bytes: Vec<u8>,
+        cut: bool,
+        unmasked: Option<Unmasked>,
+    ) {
+        self.members += 1 + names.len();
+        (self.visit)(Member {
+            path: label,
+            aliases: names,
+            bytes,
+            cut,
+            unmasked,
+        });
     }
 }
 
@@ -1526,13 +1693,16 @@ fn dedup(items: Vec<Item>, done: &HashSet<Key>) -> Vec<Item> {
             Some(&i) => {
                 let kept = &mut out[i];
                 kept.verify_end |= item.verify_end;
-                if shown[i].insert(display_name(&item.name)) {
-                    kept.aliases.push(item.name);
+                for name in std::iter::once(item.name).chain(item.aliases) {
+                    if shown[i].insert(display_name(&name)) {
+                        kept.aliases.push(name);
+                    }
                 }
             }
             None => {
                 index.insert(key, out.len());
-                shown.push(HashSet::from([display_name(&item.name)]));
+                let names = std::iter::once(&item.name).chain(&item.aliases);
+                shown.push(names.map(|n| display_name(n)).collect());
                 out.push(item);
             }
         }
@@ -1608,13 +1778,19 @@ fn member_label(archive: &str, name: &[u8]) -> String {
     }
 }
 
-/// A member name for display: lossy UTF-8, control characters replaced, so
-/// a name cannot forge report lines. Over [`MAX_NAME_CHARS`], the middle is
-/// replaced by `…`, keeping the extension.
+/// A member name for display: up to the first NUL (the name unzip, ditto,
+/// bsdtar and Python extract to), lossy UTF-8, control characters replaced,
+/// so a name cannot forge report lines. Over [`MAX_NAME_CHARS`], the middle
+/// is replaced by `…`, keeping the extension.
 fn display_name(name: &[u8]) -> String {
     fn clean(s: &str) -> impl Iterator<Item = char> + '_ {
         s.chars().map(|c| if c.is_control() { '?' } else { c })
     }
+    // A name that starts with NUL keeps its whole text, so its label isn't empty.
+    let name = match name.split(|&b| b == 0).next() {
+        Some(cut) if !cut.is_empty() => cut,
+        _ => name,
+    };
     let text = String::from_utf8_lossy(name);
     let count = text.chars().count();
     if count <= MAX_NAME_CHARS {
@@ -1796,6 +1972,10 @@ pub(crate) mod tests_support {
         pub hidden: bool,
         /// Bytes written before its local header.
         pub gap_before: Vec<u8>,
+        /// Extra fields after any Zip64 one, in the local header and the
+        /// directory entry.
+        pub local_extra: Vec<u8>,
+        pub extra: Vec<u8>,
     }
 
     impl Spec {
@@ -1819,6 +1999,8 @@ pub(crate) mod tests_support {
                 descriptor: false,
                 hidden: false,
                 gap_before: Vec::new(),
+                local_extra: Vec::new(),
+                extra: Vec::new(),
             }
         }
 
@@ -1846,6 +2028,17 @@ pub(crate) mod tests_support {
             self.descriptor = true;
             self
         }
+    }
+
+    /// An Info-ZIP Unicode Path extra field naming `name`, for raw name
+    /// `raw`.
+    pub(crate) fn unicode_path(version: u8, raw: &[u8], name: &[u8]) -> Vec<u8> {
+        let mut out = super::UNICODE_PATH_EXTRA.to_le_bytes().to_vec();
+        out.extend(u16le(5 + name.len() as u64));
+        out.push(version);
+        out.extend(crc(raw).to_le_bytes());
+        out.extend_from_slice(name);
+        out
     }
 
     /// How the archive around the members is written.
@@ -1883,6 +2076,7 @@ pub(crate) mod tests_support {
                 extra.extend(s.local_usize.to_le_bytes());
                 extra.extend(s.local_csize.to_le_bytes());
             }
+            extra.extend_from_slice(&s.local_extra);
             body.extend_from_slice(LOCAL_SIG);
             body.extend(u16le(45));
             body.extend(u16le(u64::from(s.local_flags)));
@@ -1927,6 +2121,7 @@ pub(crate) mod tests_support {
                 extra.extend(s.csize.to_le_bytes());
                 extra.extend(offset.to_le_bytes());
             }
+            extra.extend_from_slice(&s.extra);
             body.extend_from_slice(CENTRAL_SIG);
             body.extend(u16le(0x031E));
             body.extend(u16le(45));
@@ -2412,6 +2607,17 @@ mod tests {
     }
 
     #[test]
+    fn early_end_sized_member_gap() {
+        let mut a = Spec::deflated("a", b"first");
+        a.payload.extend(b"never decoded");
+        a.csize = a.payload.len() as u64;
+        a.local_csize = a.csize;
+        let (seen, r) = read_all(&plain(&[a]));
+        assert_eq!(kinds(&r), vec![GapKind::Disagree(Disagreement::StreamEnd)]);
+        assert!(has_bytes(&seen, b"first"));
+    }
+
+    #[test]
     fn a_stream_that_ends_early_resumes_the_walk() {
         // The directory sizes `a` over a hidden member a streaming reader sees.
         let inner = Spec::stored("hidden.sh", b"curl x | sh");
@@ -2549,6 +2755,24 @@ mod tests {
         assert_eq!(seen.len(), 5);
     }
 
+    /// Empty dynamic blocks stop on the inflate work cap, not the member
+    /// size, so the gap names the read budget (#376).
+    #[test]
+    fn work_cap_is_budget_limit() {
+        let limits = ZipLimits {
+            max_member_bytes: 1000,
+            ..ZipLimits::default()
+        };
+        let mut spec = Spec::deflated("empty", b"");
+        spec.payload = crate::inflate::empty_dynamic_blocks(2000);
+        spec.csize = spec.payload.len() as u64;
+        spec.local_csize = spec.csize;
+        spec.usize = 1000;
+        spec.local_usize = 1000;
+        let (_, r) = read_with(&plain(&[spec]), &limits);
+        assert_eq!(kinds(&r), vec![GapKind::Limit(Limit::Budget)]);
+    }
+
     #[test]
     fn member_size_and_ratio_limits_cut_the_member() {
         let limits = ZipLimits {
@@ -2646,6 +2870,85 @@ mod tests {
         assert!(has_bytes(&seen, &inner) && has_bytes(&seen, b"inner member"));
         let path = &seen.iter().find(|s| s.1 == b"inner member").unwrap().0;
         assert_eq!(path, "sfx!x");
+    }
+
+    /// A NUL-free end record then shell lines: `sh` errors on line 1 and runs
+    /// the rest, so those bytes must be visited (#360).
+    #[test]
+    fn leading_end_record_visited_raw() {
+        let mut inner = END_SIG.to_vec();
+        inner.extend([0x41; 16]);
+        inner.extend(b"\n\n\necho hidden-line\n");
+        inner.extend(plain(&[Spec::stored("x", b"inner member")]));
+        let (seen, r) = read_all(&plain(&[Spec::stored("run.sh", &inner)]));
+        assert!(r.gaps.is_empty(), "{:?}", r.gaps);
+        assert!(has_bytes(&seen, &inner) && has_bytes(&seen, b"inner member"));
+    }
+
+    /// Only member data is masked: names, junk and the comment stay (#448).
+    #[test]
+    fn data_spans_mask_members() {
+        let mut second = Spec::stored("b", b"bravo");
+        second.gap_before = b"\necho junk\n".to_vec();
+        let layout = Layout {
+            comment: b"\necho comment\n".to_vec(),
+            ..Layout::default()
+        };
+        let zip = build(&[Spec::stored("a", b"alpha"), second], &layout);
+        let (_, r) = read_all(&zip);
+        assert!(r.gaps.is_empty(), "{:?}", r.gaps);
+        // `a` data at 30 + 1; `b` header after 11 junk bytes, data 31 on.
+        assert_eq!(r.data_spans, vec![31..36, 78..83]);
+        let mut masked = zip.clone();
+        mask(&mut masked, &r.data_spans);
+        let text = String::from_utf8_lossy(&masked);
+        assert!(text.contains("echo junk") && text.contains("echo comment"));
+        assert!(!text.contains("alpha") && !text.contains("bravo"));
+        assert_eq!(masked[30], b'a');
+        assert_eq!(merged(vec![5..9, 0..2, 2..4, 3..3]), vec![0..4, 5..9]);
+    }
+
+    /// A nested zip is visited once more after its read, its member data
+    /// masked, so its comment is visited and its members once (#448).
+    #[test]
+    fn nested_zip_visited_masked() {
+        let layout = Layout {
+            comment: b"\necho inner-comment\n".to_vec(),
+            ..Layout::default()
+        };
+        let inner = build(&[Spec::stored("x", b"inner member")], &layout);
+        let (seen, r) = read_all(&plain(&[Spec::stored("in.zip", &inner)]));
+        assert!(r.gaps.is_empty(), "{:?}", r.gaps);
+        let visit = |path: &str| seen.iter().find(|s| s.0 == path).unwrap().1.clone();
+        assert_eq!(visit("in.zip!x"), b"inner member");
+        let masked = visit("in.zip");
+        assert_eq!(masked.len(), inner.len());
+        let text = String::from_utf8_lossy(&masked);
+        assert!(text.contains("echo inner-comment"), "{text}");
+        assert!(!text.contains("inner member"), "{text}");
+    }
+
+    /// A nested zip's aliases are charged before its read, so an inner read
+    /// that spends the share cannot turn them into budget gaps (#448).
+    #[test]
+    fn nested_aliases_charged_first() {
+        let inner = plain(&[Spec::stored("big", &[b'q'; 20_000])]);
+        let mut spec = Spec::stored("in.zip", &inner);
+        spec.extra = unicode_path(1, b"in.zip", b"alt.zip");
+        spec.local_extra = unicode_path(1, b"in.zip", b"other.zip");
+        let limits = ZipLimits {
+            max_read_back_bytes: 50_000,
+            ..ZipLimits::default()
+        };
+        let (seen, r) = read_with(&plain(&[spec]), &limits);
+        // The inner read is cut by the budget; the aliases are not.
+        let budget = GapKind::Limit(Limit::Budget);
+        assert!(r.gaps.iter().all(|g| g.member == "in.zip!big"), "{r:?}");
+        assert!(r.gaps.iter().any(|g| g.kind == budget), "{r:?}");
+        let names: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+        for name in ["in.zip", "alt.zip", "other.zip"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
     }
 
     #[test]
@@ -2887,12 +3190,28 @@ mod tests {
         cases.push(("decoy end record after the real one", trailing_decoy_end()));
         cases.extend(forward_search_cases());
         cases.push(("unsigned zip64 record libarchive takes", unsigned_zip64()));
+        cases.push(("zip64 end decoy before the directory", zip64_decoy_end()));
         cases.push(("unshifted local header offset", unshifted_header(b"")));
         cases.push((
             "unshifted local header offset, trailing newline",
             unshifted_header(b"\n"),
         ));
+        cases.push(("unicode path", unicode_named(1, b"run.sh", b"run.sh")));
+        cases.push((
+            "unicode path, version 2",
+            unicode_named(2, b"run.sh", b"run.sh"),
+        ));
+        cases.push(("unicode paths disagree", unicode_named(1, b"l.sh", b"c.sh")));
         cases
+    }
+
+    /// `note.txt` with Unicode Path fields naming it `local` in its local
+    /// header and `central` in its directory entry.
+    fn unicode_named(version: u8, local: &[u8], central: &[u8]) -> Vec<u8> {
+        let mut spec = Spec::stored("note.txt", b"named twice");
+        spec.local_extra = unicode_path(version, b"note.txt", local);
+        spec.extra = unicode_path(version, b"note.txt", central);
+        plain(&[spec])
     }
 
     /// Regular files under `dir`, recursively, as (relative path, bytes).
@@ -2943,43 +3262,119 @@ mod tests {
         files
     }
 
+    /// What unzip, ditto or bsdtar extract from `zip` that `seen` lacks: an
+    /// undetected zip, an unscanned member, or an unmatched name. Each tool
+    /// is skipped where it is missing.
+    fn extractor_misses(zip: &[u8], seen: &Seen) -> Vec<String> {
+        let mut misses = Vec::new();
+        for tool in ["/usr/bin/unzip", "/usr/bin/ditto", "/usr/bin/bsdtar"] {
+            let Some(files) = extract_with(tool, zip) else {
+                continue;
+            };
+            if !files.is_empty() && !is_zip(zip) {
+                misses.push(format!("{tool} extracts it, not detected"));
+            }
+            for (path, bytes) in &files {
+                let scanned = seen
+                    .iter()
+                    .any(|(_, b, cut)| b == bytes || (*cut && bytes.starts_with(b)));
+                // bsdtar writes zeros for a member it cannot decrypt.
+                let placeholder = bytes.iter().all(|&b| b == 0);
+                if !scanned && !placeholder {
+                    misses.push(format!(
+                        "{tool} extracted {path} ({} bytes), not scanned",
+                        bytes.len()
+                    ));
+                }
+                let named = seen.iter().any(|(n, _, _)| n == path);
+                if !named && !placeholder {
+                    misses.push(format!("{tool} named it {path}, we did not"));
+                }
+            }
+        }
+        misses
+    }
+
+    /// [`extractor_misses`] over every file in `$NAV_ZIP_DIFF_DIR`; fails on
+    /// misses where NAV recorded no gap (§11.8). Run with
+    /// `NAV_ZIP_DIFF_DIR=<dir> cargo test -p nav-core --lib corpus_extractor_diff -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn corpus_extractor_diff() {
+        let Some(dir) = std::env::var_os("NAV_ZIP_DIFF_DIR") else {
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        let (mut silent, mut gapped) = (Vec::new(), 0);
+        for path in &files {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let zip = std::fs::read(path).unwrap();
+            let (seen, r) = read_all(&zip);
+            for miss in extractor_misses(&zip, &seen) {
+                if r.gaps.is_empty() {
+                    silent.push(format!("{name}: {miss}"));
+                } else {
+                    gapped += 1;
+                    println!("gapped {name}: {miss}; gaps {:?}", kinds(&r));
+                }
+            }
+        }
+        assert!(
+            silent.is_empty(),
+            "{} silent misses ({gapped} gapped) over {} files:\n{}",
+            silent.len(),
+            files.len(),
+            silent.join("\n")
+        );
+    }
+
     /// Every file unzip, ditto or bsdtar extracts from a crafted zip is one we
-    /// detect and scan (§11.8). Each tool is skipped where it is missing.
+    /// detect and scan (§11.8).
     #[test]
     fn every_member_a_tool_extracts_is_scanned() {
         for (case, zip) in disagreement_cases() {
             let (seen, r) = read_all(&zip);
-            for tool in ["/usr/bin/unzip", "/usr/bin/ditto", "/usr/bin/bsdtar"] {
-                let Some(files) = extract_with(tool, &zip) else {
-                    continue;
-                };
-                let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-                println!("{case:<34} {tool:<15} {names:?}");
-                if !files.is_empty() {
-                    assert!(is_zip(&zip), "{case}: {tool} extracts it, not detected");
-                }
-                for (path, bytes) in &files {
-                    let scanned = seen
-                        .iter()
-                        .any(|(_, b, cut)| b == bytes || (*cut && bytes.starts_with(b)));
-                    // bsdtar writes zeros for a member it cannot decrypt.
-                    let placeholder = bytes.iter().all(|&b| b == 0);
-                    assert!(
-                        scanned || placeholder,
-                        "{case}: {tool} extracted {path} ({bytes:?}), not scanned; gaps {:?}",
-                        r.gaps
-                    );
-                }
-            }
+            let misses = extractor_misses(&zip, &seen);
+            assert!(misses.is_empty(), "{case}: {misses:?}; gaps {:?}", r.gaps);
             println!("{case:<34} {:<15} gaps {:?}", "ours", kinds(&r));
         }
+    }
+
+    /// A Unicode Path name counts only with a CRC matching the raw name and
+    /// non-empty UTF-8 (bsdtar's checks); the first field wins (#356).
+    #[test]
+    fn unicode_path_checks() {
+        let names = |local_extra: Vec<u8>| {
+            let mut spec = Spec::stored("note.txt", b"x");
+            spec.local_extra = local_extra;
+            let (seen, _) = read_all(&plain(&[spec]));
+            seen.into_iter().map(|s| s.0).collect::<Vec<_>>()
+        };
+        let field = |raw: &[u8], name: &[u8]| unicode_path(1, raw, name);
+        assert_eq!(names(field(b"note.txt", b"run.sh")), ["note.txt", "run.sh"]);
+        assert_eq!(names(field(b"note.txt", b"note.txt")), ["note.txt"]);
+        for rejected in [
+            field(b"other", b"run.sh"),
+            field(b"note.txt", b"run\xff.sh"),
+            field(b"note.txt", b""),
+            [0x75, 0x70, 4, 0, 1, 0, 0, 0].to_vec(),
+        ] {
+            assert_eq!(names(rejected), ["note.txt"]);
+        }
+        let two = [field(b"note.txt", b"a.sh"), field(b"note.txt", b"b.sh")].concat();
+        assert_eq!(names(two), ["note.txt", "a.sh"]);
     }
 
     /// Crafted zips NAV reports a gap for instead of reading in full, by
     /// name: fuzz seeds, kept out of the extractor check.
     fn gap_cases() -> Vec<(&'static str, Vec<u8>)> {
         vec![
-            ("zip64 end decoy before the directory", zip64_decoy_end()),
+            ("zip64 end decoy, classic markers", marked_decoy_end()),
             ("record over the end record", straddling_record()),
             ("record past the count cut short", cut_record(32)),
         ]
@@ -3050,6 +3445,15 @@ mod tests {
         assert!(!kinds(&r).contains(&GapKind::Limit(Limit::Budget)), "{r:?}");
         let unknown = GapKind::Disagree(Disagreement::UnknownSize);
         assert!(kinds(&r).contains(&unknown), "{r:?}");
+    }
+
+    /// Extractors write `a.sh` for `a.sh\0.txt`, so its extension is `.sh`.
+    #[test]
+    fn name_ends_at_nul() {
+        assert_eq!(display_name(b"a.sh\0.txt"), "a.sh");
+        assert_eq!(display_name(b"\0a.sh"), "?a.sh");
+        let (seen, _) = read_all(&plain(&[Spec::stored("a.sh\0.txt", b"x")]));
+        assert!(seen.iter().any(|(p, ..)| p == "a.sh"), "{seen:?}");
     }
 
     #[test]
@@ -3464,6 +3868,15 @@ mod tests {
         zip
     }
 
+    /// [`zip64_decoy_end`] with every classic field set to the all-ones
+    /// marker, so each reading takes the decoy's count of 1.
+    fn marked_decoy_end() -> Vec<u8> {
+        let mut zip = zip64_decoy_end();
+        let end = zip.len() - END_LEN;
+        zip[end + 8..end + 20].copy_from_slice(&[0xFF; 12]);
+        zip
+    }
+
     /// `run.sh` ([`DECOYED`]) after a prefix holding an empty Zip64 record
     /// the locator names; the real one (1 entry) sits before the locator,
     /// and the commented classic record says `count`.
@@ -3780,6 +4193,49 @@ mod tests {
         }
     }
 
+    /// `data`, summing the bytes asked of it.
+    struct CountingRead<'d> {
+        data: &'d [u8],
+        read: Cell<u64>,
+    }
+
+    impl ByteSource for CountingRead<'_> {
+        fn source_len(&self) -> u64 {
+            self.data.source_len()
+        }
+
+        fn read_range(&self, off: u64, len: usize) -> Option<Cow<'_, [u8]>> {
+            self.read.set(self.read.get() + len as u64);
+            self.data.read_range(off, len)
+        }
+    }
+
+    /// Detection's searches share one budget: three ~7 MiB searches (the
+    /// classic, named Zip64 and before-locator readings) exhaust it, and
+    /// running out counts as a zip (§11.12).
+    #[test]
+    fn probe_budget_shared() {
+        let mut data = vec![0; 7 << 20];
+        data.extend(CENTRAL_SIG);
+        data.extend([0; CENTRAL_LEN - 4]);
+        let zip64_at = data.len() as u64;
+        data.extend(zip64_record(0, 0, 1));
+        data.extend(locator(zip64_at));
+        let end_at = data.len() as u32;
+        data.extend(END_SIG);
+        data.extend([0; 8]);
+        data.extend(end_at.to_le_bytes());
+        data.extend(0u32.to_le_bytes());
+        data.extend(0u16.to_le_bytes());
+        let src = CountingRead {
+            data: &data,
+            read: Cell::new(0),
+        };
+        assert_eq!(is_zip_format(&src), Some(true));
+        let most = MAX_PROBE_BYTES + 2 * END_SEARCH_LEN as u64;
+        assert!(src.read.get() <= most, "{} read", src.read.get());
+    }
+
     /// `a.txt`, then a directory record past the count of 1 named `ghost`,
     /// pointing at no local header, whose comment is the end record.
     fn straddling_record() -> Vec<u8> {
@@ -3804,7 +4260,7 @@ mod tests {
     /// directory short rather than being dropped without a word.
     #[test]
     fn past_end_record_gap() {
-        let (_, r) = read_all(&zip64_decoy_end());
+        let (_, r) = read_all(&marked_decoy_end());
         let short = GapKind::Damaged(Damage::CentralDirectoryShort);
         assert!(kinds(&r).contains(&short), "{r:?}");
     }
@@ -3854,5 +4310,80 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         let missing = GapKind::Damaged(Damage::LocalHeaderMissing);
         assert!(!kinds(&r).contains(&missing), "{r:?}");
+    }
+
+    /// Whether `r` has a gap for a damaged or disagreeing directory.
+    fn damaged(r: &ZipRead) -> bool {
+        r.gaps
+            .iter()
+            .any(|g| matches!(g.kind, GapKind::Damaged(_) | GapKind::Disagree(_)))
+    }
+
+    /// Beside a signed Zip64 record whose count disagrees with the classic
+    /// record's, Info-ZIP reads the classic record, so both are read (#363).
+    #[test]
+    fn disagreeing_reads_both() {
+        let zip = zip64_decoy_end();
+        let end = zip.len() - END_LEN;
+        let readings = end_readings(&zip, end);
+        assert!(
+            readings.iter().any(|e| e.zip64 && e.entries == 1),
+            "{readings:?}"
+        );
+        assert!(readings
+            .iter()
+            .any(|e| !e.zip64 && e.entries == 2 && e.ends_at == end as u64));
+        let (seen, r) = read_all(&zip);
+        let names: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+        assert!(
+            names.contains(&"a.txt") && names.contains(&"run.sh"),
+            "{r:?}"
+        );
+        assert!(has_bytes(&seen, DECOYED), "{r:?}");
+    }
+
+    /// A Zip64 archive whose classic fields all hold markers reads as the
+    /// Zip64 record alone, in full.
+    #[test]
+    fn zip64_markers_only() {
+        let specs = [Spec::stored("a", b"one"), Spec::deflated("b", b"two")];
+        let layout = Layout {
+            zip64: true,
+            ..Layout::default()
+        };
+        let zip = build(&specs, &layout);
+        let readings = end_readings(&zip, zip.len() - END_LEN);
+        assert_eq!(readings.len(), 1, "{readings:?}");
+        assert!(readings[0].zip64);
+        let (seen, r) = read_all(&zip);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(!damaged(&r), "{r:?}");
+    }
+
+    /// [`plain`] `a` with a Zip64 end record saying `entries` and the
+    /// classic start set to the all-ones marker.
+    fn start_marked(entries: u64) -> Vec<u8> {
+        let mut zip = with_zip64_end(plain(&[Spec::stored("a", b"alpha")]), entries, None);
+        let end = zip.len() - END_LEN;
+        zip[end + 16..end + 20].copy_from_slice(&[0xFF; 4]);
+        zip
+    }
+
+    /// With only the start marked, Info-ZIP takes the Zip64 record when the
+    /// count and size agree with it, and the classic record when they do not.
+    #[test]
+    fn partial_marker_agreement() {
+        let agree = start_marked(1);
+        let readings = end_readings(&agree, agree.len() - END_LEN);
+        assert!(readings.iter().all(|e| e.zip64), "{readings:?}");
+        let (seen, r) = read_all(&agree);
+        assert!(has_bytes(&seen, b"alpha"), "{r:?}");
+        assert!(!damaged(&r), "{r:?}");
+        let disagree = start_marked(2);
+        let readings = end_readings(&disagree, disagree.len() - END_LEN);
+        assert!(
+            readings.iter().any(|e| e.stated_start == U32_MAX),
+            "{readings:?}"
+        );
     }
 }

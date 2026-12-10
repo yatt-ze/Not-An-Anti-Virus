@@ -55,7 +55,7 @@ macOS's built-in defences turned on.
 
 ## Status
 
-NAV is in **early development** (v0.25.0).
+NAV is in **early development** (v0.26.0).
 
 - [x] `navctl scan`: a verdict for a file, a folder or a `.app` bundle
 - [x] `navctl rules test`: the full signal-by-signal breakdown, as text or JSON
@@ -210,16 +210,28 @@ tolerate IDs they don't recognise as the ruleset evolves.
 | **Scripts** | Shell, AppleScript, JavaScript and `.command` files with `curl \| sh`, base64 piped into an interpreter, and similar loader patterns |
 | **Persistence** | LaunchAgent/LaunchDaemon plists in staging locations, unusual run-at-load + keep-alive + short-interval combinations, or an inline downloader as the program to run |
 | **Installer packages** | `.pkg` structure, signature, Distribution scripts and install-script contents, inspected without executing installer scripts or payloads |
-| **Archives** | ZIP files (documents such as `.docx` included) are read in memory and their contents scanned; `navctl` mounts a disk image read-only in a private scratch directory and scans its volumes (`--no-mount` to skip); anything NAV could not read is reported as not fully checked rather than clean |
+| **Archives** | ZIP files (documents such as `.docx` included) are read in memory and their contents scanned; `navctl` mounts a disk image read-only in a private scratch directory and scans its volumes, including up to 16 found in a scanned folder, one at a time (`--max-images` to change, `--no-mount` to skip); anything NAV could not read is reported as not fully checked rather than clean |
 
 Run `navctl rules list` for the full set of rule IDs.
 
 **Conservative scoring is deliberate.** A high-risk verdict needs signals
 from at least two different categories; no single generic signal can trigger
 it alone. Across the several hundred thousand files of ordinary software
-scanned during development, NAV has so far recorded zero false positives. That is a result on the corpus tested, not a
-guarantee about every file or environment. NAV would rather leave a borderline
-case for you to assess than present a weak signal as certainty.
+scanned during development, none has reached `notify + suggest quarantine`.
+A few reach `notify` on purpose, because on disk they look exactly like what
+NAV is built to catch:
+
+- an ad-hoc-signed app that also asks for the entitlements that disable
+  library validation and allow `DYLD_` environment variables. Some games
+  sold outside the Mac App Store ship like this, but it is also how a
+  code-injection loader is built, and nothing in the files tells the two
+  apart ([#454](https://github.com/yatt-ze/Not-An-Anti-Virus/issues/454))
+- an app that embeds a `wget … | sudo bash` command
+  ([#317](https://github.com/yatt-ze/Not-An-Anti-Virus/issues/317))
+
+These are results on the software tested, not a guarantee about every file or
+environment. NAV would rather leave a borderline case for you to assess than
+present a weak signal as certainty.
 
 ## Reporting false positives and misses
 
@@ -281,9 +293,11 @@ add coverage, drop a file (or a `.app` directory) into `fixtures/benign/` or
 
 Before merging a change that can move scores, compare it against real
 software on your machine. This builds `origin/main` and your working tree,
-scans `/usr/bin`, `/Applications`, Homebrew's Cellar, `~/.cargo/bin` and Steam
-with both, and exits 2 if any file's verdict or coverage got worse, or a file
-went missing:
+scans `/usr/bin`, `/Library/Apple`, `/System/Library/CoreServices`,
+`/Applications`, Homebrew's Cellar, `~/.cargo/bin` and Steam with both
+(after one discarded warm-up pass, so `codesign`'s revocation cache is
+warm for both), and exits 2 if any file's verdict or coverage got worse,
+or a file went missing:
 
 ```sh
 cargo xtask corpus compare            # or pass your own roots

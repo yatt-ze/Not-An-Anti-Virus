@@ -168,6 +168,9 @@ pub struct TargetScan {
     pub not_walked: NotWalked,
     /// Whether the scan fit inside its budget, or was cut short (and how).
     pub budget: BudgetOutcome,
+    /// Bytes charged against [`ScanBudget::max_total_bytes`]; 0 for a
+    /// single-file target, which the budget does not cover.
+    pub bytes_used: u64,
 }
 
 /// Counts of directory entries a target walk did not enter or follow (#159).
@@ -249,6 +252,26 @@ pub fn scan_target_with_budget(
     recursive: bool,
     budget: &ScanBudget,
 ) -> io::Result<TargetScan> {
+    scan_target_in(path, recursive, budget, &[])
+}
+
+/// Scans `mounts`, a directory holding mounted disk-image volumes, in full.
+/// `volumes` are those volumes' mount points: a file directly inside one is
+/// marked as at an image root (§6.2).
+pub fn scan_volumes(
+    mounts: &Path,
+    volumes: &[PathBuf],
+    budget: &ScanBudget,
+) -> io::Result<TargetScan> {
+    scan_target_in(mounts, true, budget, volumes)
+}
+
+fn scan_target_in(
+    path: &Path,
+    recursive: bool,
+    budget: &ScanBudget,
+    volumes: &[PathBuf],
+) -> io::Result<TargetScan> {
     // Follow a symlink named as the target itself (the user's intent); ones
     // met mid-traversal are not followed (see `collect_files`).
     let meta = std::fs::metadata(path)?;
@@ -267,6 +290,7 @@ pub fn scan_target_with_budget(
             unreadable: Vec::new(),
             not_walked: NotWalked::default(),
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         });
     }
 
@@ -279,7 +303,8 @@ pub fn scan_target_with_budget(
                 let rel = p.strip_prefix(path).unwrap_or(p);
                 !bundle::is_signature_manifest(&anchor, rel)
             });
-        let (mut results, byte_limit, _, facts) = scan_members(&anchor, path, &to_scan, budget);
+        let (mut results, byte_limit, bytes_used, facts) =
+            scan_members(&anchor, path, &to_scan, budget, &[]);
         apply_bundle_signals(&mut results, facts, path, layout.main_executable.as_deref());
         if layout.info_plist_unread {
             flag_guessed_main(&mut results, path, layout.main_executable.as_deref());
@@ -293,6 +318,7 @@ pub fn scan_target_with_budget(
             unreadable: walk.unreadable,
             not_walked: walk.not_walked,
             budget: outcome(walk.limits, byte_limit),
+            bytes_used,
         });
     }
 
@@ -305,7 +331,8 @@ pub fn scan_target_with_budget(
 
     let anchor = Arc::new(ScanRoot::open(path)?);
     let walk = collect_files(&anchor, path, recursive, budget)?;
-    let (results, byte_limit, _) = scan_within_bytes(&anchor, path, &walk.files, budget);
+    let (results, byte_limit, bytes_used) =
+        scan_within_bytes(&anchor, path, &walk.files, budget, volumes);
     Ok(TargetScan {
         root: path.to_path_buf(),
         kind: TargetKind::Directory,
@@ -315,6 +342,7 @@ pub fn scan_target_with_budget(
         unreadable: walk.unreadable,
         not_walked: walk.not_walked,
         budget: outcome(walk.limits, byte_limit),
+        bytes_used,
     })
 }
 
@@ -343,8 +371,9 @@ fn scan_within_bytes(
     base: &Path,
     files: &[PathBuf],
     budget: &ScanBudget,
+    volumes: &[PathBuf],
 ) -> (Vec<ScanResult>, Option<BudgetLimit>, u64) {
-    let (results, hit, used, _) = scan_members(anchor, base, files, budget);
+    let (results, hit, used, _) = scan_members(anchor, base, files, budget, volumes);
     (results, hit, used)
 }
 
@@ -355,6 +384,7 @@ fn scan_members(
     base: &Path,
     files: &[PathBuf],
     budget: &ScanBudget,
+    volumes: &[PathBuf],
 ) -> (Vec<ScanResult>, Option<BudgetLimit>, u64, Vec<MemberFacts>) {
     let rules = default_ruleset();
     let mut results = Vec::new();
@@ -368,9 +398,12 @@ fn scan_members(
         let admit = |len: u64| first || len.min(MAX_STREAM_BYTES) <= left;
         // Not under `base` can't happen; the absolute path then fails to open.
         let rel = f.strip_prefix(base).unwrap_or(f);
-        let Some(ctx) = ScanContext::load_beneath(anchor, rel, f.clone(), left, admit) else {
+        let Some(mut ctx) = ScanContext::load_beneath(anchor, rel, f.clone(), left, admit) else {
             return (results, Some(BudgetLimit::TotalBytes), used, facts);
         };
+        ctx.image_root = f
+            .parent()
+            .is_some_and(|dir| volumes.iter().any(|v| v == dir));
         results.push(scan_context(&ctx, &rules));
         facts.push(member_facts(&ctx));
         used += left - ctx.allowance_left();
@@ -933,6 +966,11 @@ mod tests {
             scan.budget,
             BudgetOutcome::Exhausted(BudgetLimit::TotalBytes.into())
         );
+        assert!(
+            (len..=budget.max_total_bytes).contains(&scan.bytes_used),
+            "{}",
+            scan.bytes_used
+        );
     }
 
     /// The files under `dir` scanned within `budget`: results, limit, spent.
@@ -946,7 +984,7 @@ mod tests {
         };
         let anchor = Arc::new(ScanRoot::open(dir).unwrap());
         let walk = collect_files(&anchor, dir, true, &budget).unwrap();
-        scan_within_bytes(&anchor, dir, &walk.files, &budget)
+        scan_within_bytes(&anchor, dir, &walk.files, &budget, &[])
     }
 
     /// A file whose reads would pass the budget is cut at it: the reads
@@ -1273,7 +1311,7 @@ mod tests {
         let anchor = Arc::new(ScanRoot::open(root).unwrap());
         let walk = collect_files(&anchor, root, true, &budget).unwrap();
         swap();
-        scan_within_bytes(&anchor, root, &walk.files, &budget).0
+        scan_within_bytes(&anchor, root, &walk.files, &budget, &[]).0
     }
 
     /// The listed path's result: unreadable, and nothing from outside.
@@ -1362,5 +1400,49 @@ mod tests {
                 .unwrap();
             assert_ne!(r.recommendation, Recommendation::NoAction, "{r:?}");
         }
+    }
+
+    /// Only a regular Mach-O directly in a volume root fires, in any volume
+    /// of a numbered image; the same file deeper, or as a link, does not.
+    #[test]
+    fn volume_root_files() {
+        const MACHO: &[u8] = b"\xcf\xfa\xed\xfe\x07\x00\x00\x01\x03\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+        let dir = TempDir::new("volume-root");
+        let volumes: Vec<PathBuf> = ["a", "b"].iter().map(|v| dir.path().join(v)).collect();
+        for v in &volumes {
+            fs::create_dir_all(v.join("bin")).unwrap();
+            fs::write(v.join("bin/tool"), MACHO).unwrap();
+        }
+        fs::write(volumes[0].join("loose"), MACHO).unwrap();
+        fs::write(volumes[1].join("second"), MACHO).unwrap();
+        fs::write(volumes[1].join("notes.txt"), b"text").unwrap();
+        std::os::unix::fs::symlink(volumes[0].join("loose"), volumes[1].join("alias")).unwrap();
+
+        let fired = |scan: &TargetScan| -> Vec<String> {
+            let mut names: Vec<String> = scan
+                .results
+                .iter()
+                .filter(|r| {
+                    r.signals
+                        .iter()
+                        .any(|s| s.id == "disk-image-root-executable")
+                })
+                .map(|r| {
+                    r.path
+                        .strip_prefix(dir.path())
+                        .unwrap()
+                        .display()
+                        .to_string()
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        let scan = scan_volumes(dir.path(), &volumes, &ScanBudget::default()).unwrap();
+        assert_eq!(fired(&scan), ["a/loose", "b/second"]);
+
+        // Without volume roots, the same tree gives no signal.
+        let plain = scan_target(dir.path(), true).unwrap();
+        assert!(fired(&plain).is_empty());
     }
 }

@@ -40,8 +40,9 @@ pub fn scan_result_json(result: &ScanResult) -> Result<String, serde_json::Error
 /// without a program prefix; empty when there were none. Informational
 /// only: they do not change the exit code (§8). `all_links` adds the count
 /// of links and special files that stay inside the target; links that
-/// resolve outside it are always noted.
-pub fn not_walked_notes(scan: &TargetScan, all_links: bool) -> Vec<String> {
+/// resolve outside it are always noted. `on_images` words that note for a
+/// walk whose results include mounted disk images' volumes.
+pub fn not_walked_notes(scan: &TargetScan, all_links: bool, on_images: bool) -> Vec<String> {
     let nw = scan.not_walked;
     let root = scan.root.display();
     let mut notes = Vec::new();
@@ -57,13 +58,18 @@ pub fn not_walked_notes(scan: &TargetScan, all_links: bool) -> Vec<String> {
         ));
     }
     if nw.links_outside > 0 {
-        let (noun, verb) = if nw.links_outside == 1 {
-            ("symlink", "points")
+        let (noun, verb, pronoun) = if nw.links_outside == 1 {
+            ("symlink", "points", "it is")
         } else {
-            ("symlinks", "point")
+            ("symlinks", "point", "they are")
+        };
+        let image = if on_images {
+            format!(" or the disk image {pronoun} on")
+        } else {
+            String::new()
         };
         notes.push(format!(
-            "{} {noun} {verb} outside {root}, not followed.",
+            "{} {noun} {verb} outside {root}{image}, not followed.",
             nw.links_outside
         ));
     }
@@ -478,6 +484,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result()], // complete + NoAction
             budget,
+            bytes_used: 0,
         };
         assert_eq!(
             for_target(&mk(BudgetOutcome::Within)),
@@ -505,6 +512,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result()], // complete + NoAction
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert!(!scan.coverage_complete());
         assert_eq!(for_target(&scan), INDETERMINATE);
@@ -531,6 +539,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![high_risk, partial_no_action],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert!(scan.coverage_complete());
         assert_eq!(for_target(&scan), HIGH_RISK);
@@ -556,6 +565,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![notify, partial_no_action],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert_eq!(for_target(&scan), SUSPICIOUS);
     }
@@ -577,6 +587,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![sample_result(), partial_no_action],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert_eq!(for_target(&scan), INDETERMINATE);
     }
@@ -598,6 +609,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![high_risk],
             budget: BudgetOutcome::Exhausted(BudgetLimit::Files.into()),
+            bytes_used: 0,
         };
         assert_eq!(for_target(&scan), HIGH_RISK);
     }
@@ -619,6 +631,7 @@ mod tests {
             not_walked: Default::default(),
             results: vec![notify],
             budget: BudgetOutcome::Within,
+            bytes_used: 0,
         };
         assert!(!scan.coverage_complete());
         assert_eq!(for_target(&scan), SUSPICIOUS);
