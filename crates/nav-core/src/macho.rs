@@ -904,6 +904,7 @@ fn parse_thin(data: &[u8], base: usize, is_64: bool, be: bool, is_fat: bool) -> 
                 segments_complete = false;
             }
         }
+        // First match only: dyld refuses a second segment named `__TEXT` up to a NUL (§5.2, #507).
         if is_segment && text_range.is_none() {
             text_range = text_segment_range(&r, off, is_64, base);
         } else if is_dylib_load_command(cmd) || cmd == LC_RPATH {
