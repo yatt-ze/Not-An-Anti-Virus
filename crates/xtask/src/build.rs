@@ -1,11 +1,13 @@
-//! Git worktree and `cargo build` helpers shared by the `corpus` and
-//! `malware` compare commands.
+//! Git worktree, commit bundle and `cargo build` helpers shared by the
+//! compare commands and the VM runners.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
+
+use crate::vm::validate_sha;
 
 /// Removes a detached git worktree on drop, including on error paths.
 struct Worktree<'a> {
@@ -148,3 +150,64 @@ pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
     std::fs::copy(&built, &navctl_base).context("copying base navctl")?;
     Ok((navctl_base, navctl_new))
 }
+
+/// Per-run temporary bundle refs `(new, base)` under `refs/<ns>/<secs>/`.
+fn bundle_refs(ns: &str, secs: u64) -> (String, String) {
+    (
+        format!("refs/{ns}/{secs}/new"),
+        format!("refs/{ns}/{secs}/base"),
+    )
+}
+
+/// Resolves `rev` to a full commit id in `repo`.
+pub fn resolve_sha(repo: &Path, rev: &str) -> Result<String> {
+    let sha = git(
+        repo,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    )?;
+    validate_sha(&sha)?;
+    Ok(sha)
+}
+
+/// Deletes the temporary bundle refs on drop.
+struct BundleRefs<'a>(&'a Path, [String; 2]);
+
+impl Drop for BundleRefs<'_> {
+    fn drop(&mut self) {
+        for r in &self.1 {
+            if git(self.0, &["update-ref", "-d", r]).is_err() {
+                eprintln!("warning: could not delete ref {r}");
+            }
+        }
+    }
+}
+
+/// Writes a bundle holding both commits to `path`, using temporary refs under
+/// `refs/<ns>/<secs>/`. The guest fetches `refs/<ns>/*`.
+pub fn make_bundle(
+    repo: &Path,
+    ns: &str,
+    new: &str,
+    base: &str,
+    path: &Path,
+    secs: u64,
+) -> Result<()> {
+    let (ref_new, ref_base) = bundle_refs(ns, secs);
+    let _refs = BundleRefs(repo, [ref_new.clone(), ref_base.clone()]);
+    git(repo, &["update-ref", &ref_new, new])?;
+    git(repo, &["update-ref", &ref_base, base])?;
+    git(
+        repo,
+        &[
+            "bundle",
+            "create",
+            &path.to_string_lossy(),
+            &ref_new,
+            &ref_base,
+        ],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

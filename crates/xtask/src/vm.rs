@@ -1,5 +1,5 @@
 //! Tart VM plumbing shared by the host-side VM runners (§11.1a, §11.1b):
-//! throwaway-clone lifecycle, guest file copy, and commit bundles.
+//! throwaway-clone lifecycle and guest file copy.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -7,8 +7,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-
-use crate::build::git;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
@@ -92,14 +90,6 @@ pub fn tart() -> Command {
     Command::new("tart")
 }
 
-/// Per-run temporary bundle refs `(new, base)` under `refs/<ns>/<secs>/`.
-fn bundle_refs(ns: &str, secs: u64) -> (String, String) {
-    (
-        format!("refs/{ns}/{secs}/new"),
-        format!("refs/{ns}/{secs}/base"),
-    )
-}
-
 /// Runs `cmd` with null stdio; true if it exits 0 within `limit` (killed after).
 fn ok_within(cmd: &mut Command, limit: Duration) -> bool {
     let Ok(mut child) = cmd
@@ -126,56 +116,6 @@ fn ok_within(cmd: &mut Command, limit: Duration) -> bool {
 
 fn tart_ok(args: &[&str]) -> bool {
     ok_within(tart().args(args), Duration::from_secs(120))
-}
-
-/// Resolves `rev` to a full commit id in `repo`.
-pub fn resolve_sha(repo: &Path, rev: &str) -> Result<String> {
-    let sha = git(
-        repo,
-        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
-    )?;
-    validate_sha(&sha)?;
-    Ok(sha)
-}
-
-/// Deletes the temporary bundle refs on drop.
-struct BundleRefs<'a>(&'a Path, [String; 2]);
-
-impl Drop for BundleRefs<'_> {
-    fn drop(&mut self) {
-        for r in &self.1 {
-            if git(self.0, &["update-ref", "-d", r]).is_err() {
-                eprintln!("warning: could not delete ref {r}");
-            }
-        }
-    }
-}
-
-/// Writes a bundle holding both commits to `path`, using temporary refs under
-/// `refs/<ns>/<secs>/`. The guest fetches `refs/<ns>/*`.
-pub fn make_bundle(
-    repo: &Path,
-    ns: &str,
-    new: &str,
-    base: &str,
-    path: &Path,
-    secs: u64,
-) -> Result<()> {
-    let (ref_new, ref_base) = bundle_refs(ns, secs);
-    let _refs = BundleRefs(repo, [ref_new.clone(), ref_base.clone()]);
-    git(repo, &["update-ref", &ref_new, new])?;
-    git(repo, &["update-ref", &ref_base, base])?;
-    git(
-        repo,
-        &[
-            "bundle",
-            "create",
-            &path.to_string_lossy(),
-            &ref_new,
-            &ref_base,
-        ],
-    )?;
-    Ok(())
 }
 
 /// Removes a file on drop.
@@ -273,54 +213,4 @@ pub fn check_tart() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sha_validation() {
-        assert!(validate_sha(&"a".repeat(40)).is_ok());
-        assert!(validate_sha(&"A".repeat(40)).is_err());
-        assert!(validate_sha("abc").is_err());
-        assert!(validate_sha(&format!("{}g", "a".repeat(39))).is_err());
-    }
-
-    #[test]
-    fn names_and_stale_filter() {
-        assert_eq!(vm_name("nav-bench-run-", 5), "nav-bench-run-5");
-        let list = "nav-bench-golden\nnav-bench-run-1\n nav-bench-run-5 \nother\n";
-        assert_eq!(
-            stale_vms(list, "nav-bench-run-", "nav-bench-run-5"),
-            ["nav-bench-run-1"]
-        );
-    }
-
-    #[test]
-    fn refs_are_per_run() {
-        let (n, b) = bundle_refs("xtask-malware-vm", 7);
-        assert_eq!(n, "refs/xtask-malware-vm/7/new");
-        assert_eq!(b, "refs/xtask-malware-vm/7/base");
-    }
-
-    #[test]
-    fn ok_within_reports_status_and_kills_hangs() {
-        assert!(ok_within(&mut Command::new("true"), Duration::from_secs(5)));
-        assert!(!ok_within(
-            &mut Command::new("false"),
-            Duration::from_secs(5)
-        ));
-        let t = Instant::now();
-        let mut sleep = Command::new("sleep");
-        sleep.arg("30");
-        assert!(!ok_within(&mut sleep, Duration::from_millis(300)));
-        assert!(t.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn exit_mapping() {
-        assert_eq!(map_exit(Some(0)), 0);
-        assert_eq!(map_exit(Some(2)), 2);
-        assert_eq!(map_exit(Some(1)), 1);
-        assert_eq!(map_exit(Some(137)), 1);
-        assert_eq!(map_exit(None), 1);
-    }
-}
+mod tests;

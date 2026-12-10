@@ -12,10 +12,9 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Subcommand};
 
 use super::manifest::Manifest;
-use crate::build::{git, resolve_dirs};
+use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
 use crate::vm::{
-    check_tart, copy_in, make_bundle, map_exit, resolve_sha, tart, vm_name, wait_for_agent,
-    warn_stale_vms, TempFile, VmGuard,
+    check_tart, copy_in, map_exit, tart, vm_name, wait_for_agent, warn_stale_vms, TempFile, VmGuard,
 };
 
 const VM_PREFIX: &str = "nav-benign-run-";
