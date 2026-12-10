@@ -82,47 +82,72 @@ struct Sink {
 /// target's `out` and failure/stderr records to `<out>.err`.
 pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Vec<Summary>> {
     let start = Instant::now();
-    let chunks = &planned.chunks;
-    let total = chunks.len();
-    let jobs = match jobs {
-        Some(0) => bail!("--jobs must be at least 1"),
-        Some(n) => n,
-        None => std::thread::available_parallelism().map_or(1, |n| n.get()),
-    }
-    .min(total.max(1));
-
+    let total = planned.chunks.len();
+    let jobs = worker_count(jobs, total)?;
     let mut sinks = Vec::new();
     let mut navctls = Vec::new();
     for t in targets {
-        let navctl = super::absolute(t.navctl)?;
-        let budget = unlimited_budget_args(&navctl)?;
-        if budget.is_empty() {
-            println!(
-                "note: {} has no budget flags; large bundles may stop at its default budget",
-                navctl.display()
-            );
-        }
-        navctls.push((navctl, budget));
-        let out = super::absolute(t.out)?;
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        let err_path = PathBuf::from(format!("{}.err", out.display()));
-        sinks.push(Mutex::new(Sink {
-            out: BufWriter::new(File::create(&out).with_context(|| out.display().to_string())?),
-            err: BufWriter::new(
-                File::create(&err_path).with_context(|| err_path.display().to_string())?,
-            ),
-            err_path,
-            summary: Summary::default(),
-        }));
+        let (navctl, sink) = open_target(t)?;
+        navctls.push(navctl);
+        sinks.push(sink);
     }
     println!(
         "{total} chunk(s) x {} build(s) on {jobs} worker(s)",
         targets.len()
     );
+    run_pool(jobs, planned, &navctls, &sinks)?;
+    let summaries = finish_sinks(targets, sinks)?;
+    println!("elapsed {:.1?}", start.elapsed());
+    Ok(summaries)
+}
 
+/// Worker threads: `jobs` or the available parallelism, capped at `total`
+/// chunks. `Some(0)` is an error.
+fn worker_count(jobs: Option<usize>, total: usize) -> Result<usize> {
+    let jobs = match jobs {
+        Some(0) => bail!("--jobs must be at least 1"),
+        Some(n) => n,
+        None => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    };
+    Ok(jobs.min(total.max(1)))
+}
+
+/// A navctl binary and the budget flags it supports.
+type Navctl = (PathBuf, Vec<String>);
+
+/// Resolves the target's navctl and budget flags and opens its output and
+/// `.err` files.
+fn open_target(t: &Target) -> Result<(Navctl, Mutex<Sink>)> {
+    let navctl = super::absolute(t.navctl)?;
+    let budget = unlimited_budget_args(&navctl)?;
+    if budget.is_empty() {
+        println!(
+            "note: {} has no budget flags; large bundles may stop at its default budget",
+            navctl.display()
+        );
+    }
+    let out = super::absolute(t.out)?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let err_path = PathBuf::from(format!("{}.err", out.display()));
+    let sink = Sink {
+        out: BufWriter::new(File::create(&out).with_context(|| out.display().to_string())?),
+        err: BufWriter::new(
+            File::create(&err_path).with_context(|| err_path.display().to_string())?,
+        ),
+        err_path,
+        summary: Summary::default(),
+    };
+    Ok(((navctl, budget), Mutex::new(sink)))
+}
+
+/// Runs the chunks on `jobs` threads, every navctl on a chunk before the
+/// next chunk. Stops early and returns the first spawn or write error.
+fn run_pool(jobs: usize, planned: &Plan, navctls: &[Navctl], sinks: &[Mutex<Sink>]) -> Result<()> {
+    let chunks = &planned.chunks;
+    let total = chunks.len();
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let failure: Mutex<Option<anyhow::Error>> = Mutex::new(None);
@@ -135,7 +160,7 @@ pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Ve
                 if failure.lock().unwrap().is_some() {
                     break;
                 }
-                for ((navctl, budget), sink) in navctls.iter().zip(&sinks) {
+                for ((navctl, budget), sink) in navctls.iter().zip(sinks) {
                     if let Err(e) = run_chunk(navctl, budget, planned.mount_images, chunk, sink) {
                         failure.lock().unwrap().get_or_insert(e);
                         return;
@@ -148,10 +173,12 @@ pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Ve
             });
         }
     });
-    if let Some(e) = failure.into_inner().unwrap() {
-        return Err(e);
-    }
+    failure.into_inner().unwrap().map_or(Ok(()), Err)
+}
 
+/// Flushes each sink, prints its totals and returns the summaries in target
+/// order.
+fn finish_sinks(targets: &[Target], sinks: Vec<Mutex<Sink>>) -> Result<Vec<Summary>> {
     let mut summaries = Vec::new();
     for (t, sink) in targets.iter().zip(sinks) {
         let mut sink = sink.into_inner().unwrap();
@@ -168,7 +195,6 @@ pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Ve
         );
         summaries.push(s);
     }
-    println!("elapsed {:.1?}", start.elapsed());
     Ok(summaries)
 }
 
