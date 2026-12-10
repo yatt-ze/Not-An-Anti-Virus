@@ -8,9 +8,9 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context, Result};
 
 use super::manifest::{record_text, Item, Kind};
-use crate::malware::fetch::{unique_name, Cleanup};
 use crate::malware::hash::file_digest;
 use crate::malware::{Problem, Report};
+use crate::tmp::{unique_name, Cleanup};
 
 /// curl's `--max-filesize`: 16 GiB, so a hijacked URL cannot fill the VM disk.
 const MAX_DOWNLOAD: &str = "17179869184";

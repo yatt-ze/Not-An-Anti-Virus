@@ -2,8 +2,7 @@ use super::*;
 use crate::benign::fetch::bundle_commit;
 use crate::benign::manifest::Manifest;
 use crate::malware::hash::file_digest;
-use crate::malware::test_util::TempDir;
-use crate::test_util::git;
+use crate::test_util::{git, TempDir};
 
 fn item(kind: &str, url: &str) -> Item {
     let text =

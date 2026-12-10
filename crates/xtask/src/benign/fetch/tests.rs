@@ -2,9 +2,8 @@ use std::cell::Cell;
 
 use super::*;
 use crate::benign::manifest::Manifest;
-use crate::malware::test_util::TempDir;
-use crate::test_util::git;
 use crate::test_util::sha_hex;
+use crate::test_util::{git, TempDir};
 
 fn manifest(extra: &str) -> String {
     format!(

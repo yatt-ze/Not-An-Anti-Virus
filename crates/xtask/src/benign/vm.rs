@@ -11,9 +11,9 @@ use clap::{Args, Subcommand};
 
 use super::manifest::Manifest;
 use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::tmp::Cleanup;
 use crate::vm::{
     boot, check_tart, collect_results, copy_in, copy_text, map_exit, prepare_compare, tart,
-    TempFile,
 };
 
 const VM_PREFIX: &str = "nav-benign-run-";
@@ -191,7 +191,7 @@ fn survey(a: SurveyArgs) -> Result<ExitCode> {
     }
     let (_, out_dir) = resolve_dirs(&repo, None, REF_NS)?;
     let bundle = out_dir.join("src.bundle");
-    let _bundle_file = TempFile(bundle.clone());
+    let _bundle_file = Cleanup::file(bundle.clone());
     make_bundle(&repo, REF_NS, &commit, &commit, &bundle, secs)?;
 
     let guard = boot(VM_PREFIX, &a.golden, secs, a.keep, &out_dir)?;

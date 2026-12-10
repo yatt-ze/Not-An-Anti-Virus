@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, ensure, Context, Result};
 
 use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::tmp::Cleanup;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
@@ -124,15 +125,6 @@ fn ok_within(cmd: &mut Command, limit: Duration) -> bool {
 
 fn tart_ok(args: &[&str]) -> bool {
     ok_within(tart().args(args), Duration::from_secs(120))
-}
-
-/// Removes a file on drop.
-pub struct TempFile(pub PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 /// Stops and (unless `keep`) deletes the VM on drop. `child`, when set, must
@@ -307,7 +299,7 @@ pub struct CompareRun {
     pub base: String,
     pub out_dir: PathBuf,
     pub bundle: PathBuf,
-    _bundle_file: TempFile,
+    _bundle_file: Cleanup,
 }
 
 /// Resolves `branch` and `base` (fetching `origin/*` first), notes a dirty
@@ -337,7 +329,7 @@ pub fn prepare_compare(
     };
     let (_, out_dir) = resolve_dirs(&repo, Some(&out_arg), ns)?;
     let bundle = out_dir.join("src.bundle");
-    let bundle_file = TempFile(bundle.clone());
+    let bundle_file = Cleanup::file(bundle.clone());
     make_bundle(&repo, ns, &new_sha, &base_sha, &bundle, secs)?;
     Ok(CompareRun {
         secs,

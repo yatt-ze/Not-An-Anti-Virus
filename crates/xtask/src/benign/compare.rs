@@ -13,8 +13,8 @@ use crate::build::{build_pair, git, resolve_dirs, PairSpec};
 use crate::corpus::plan::{Chunk, Plan};
 use crate::corpus::scan::{run as scan, Target};
 use crate::corpus::{diff, parse};
-use crate::malware::fetch::{unique_name, Cleanup};
 use crate::malware::Problem;
+use crate::tmp::{unique_name, Cleanup};
 
 /// File name an item is staged under: the URL's last segment, with the
 /// kind's extension appended unless the name already ends with it (a tar may
