@@ -8,20 +8,25 @@
 //! is mounted and rendered like a bundle (§6.2, [`crate::diskimage`]); one a
 //! folder or bundle walk finds is mounted in turn ([`crate::walk_images`]).
 
-use std::path::{Path, PathBuf};
+mod json;
+#[cfg(test)]
+mod tests;
 
-use nav_core::model::lossy_path;
+use std::path::Path;
+
 use std::process::ExitCode;
 
 use nav_core::{
     not_walked_notes, scan_target_with_budget, with_schema_version, BudgetLimit, BudgetLimits,
-    BudgetOutcome, CoverageGap, ScanBudget, TargetKind, TargetScan, SCAN_JSON_SCHEMA_VERSION,
+    BudgetOutcome, CoverageGap, ScanBudget, TargetKind, TargetScan,
 };
 
 use crate::diskimage::{self, ImageReport, ImageScan};
 use crate::exit;
 use crate::render::{self, Style, View};
 use crate::walk_images::{self, WalkImages};
+
+use json::{json_error, print_multi_json, print_scan_summary_json};
 
 /// What to do with the named target after trying to mount it.
 enum Prepared {
@@ -396,115 +401,6 @@ pub fn run_rules_list() -> ExitCode {
     exit::code(exit::CLEAN)
 }
 
-/// Report a JSON serialization failure as an operational error (§8).
-fn json_error(e: &serde_json::Error) -> ExitCode {
-    nav_core::safe_eprintln!("navctl: cannot serialize JSON output: {e}");
-    exit::code(exit::OPERATIONAL_ERROR)
-}
-
-fn print_multi_json(
-    scan: &TargetScan,
-    image: Option<&ImageReport>,
-    walk: Option<&WalkImages>,
-) -> Result<(), serde_json::Error> {
-    nav_core::raw_println!(
-        "{}",
-        serde_json::to_string_pretty(&multi_json(scan, image, walk)?)?
-    );
-    Ok(())
-}
-
-/// Print the final `scan --json` line: [`scan_summary_json`] on one line.
-fn print_scan_summary_json(
-    scan: &TargetScan,
-    image: Option<&ImageReport>,
-    walk: Option<&WalkImages>,
-) -> Result<(), serde_json::Error> {
-    nav_core::raw_println!("{}", scan_summary_json(scan, image, walk)?);
-    Ok(())
-}
-
-/// The `scan --json` target summary: [`target_json`] plus `files`, the
-/// number of per-file lines before it. Only this line has a top-level `kind` key.
-fn scan_summary_json(
-    scan: &TargetScan,
-    image: Option<&ImageReport>,
-    walk: Option<&WalkImages>,
-) -> Result<serde_json::Value, serde_json::Error> {
-    let mut v = target_json(scan, image, walk)?;
-    if let serde_json::Value::Object(map) = &mut v {
-        map.insert("files".into(), scan.results.len().into());
-    }
-    Ok(v)
-}
-
-/// The multi-target `rules test --json` envelope: [`target_json`] plus
-/// `results`.
-fn multi_json(
-    scan: &TargetScan,
-    image: Option<&ImageReport>,
-    walk: Option<&WalkImages>,
-) -> Result<serde_json::Value, serde_json::Error> {
-    let mut v = target_json(scan, image, walk)?;
-    if let serde_json::Value::Object(map) = &mut v {
-        map.insert("results".into(), serde_json::to_value(&scan.results)?);
-    }
-    Ok(v)
-}
-
-/// Target-level coverage fields, without per-file results. An image adds
-/// `volumes` and `mount_gaps`, which also clear `coverage_complete`; a walk
-/// that mounts adds `images_mounted`, `images_not_mounted` and `mount_gaps`,
-/// and either of the last two non-empty clears it too.
-fn target_json(
-    scan: &TargetScan,
-    image: Option<&ImageReport>,
-    walk: Option<&WalkImages>,
-) -> Result<serde_json::Value, serde_json::Error> {
-    let kind = match (image, scan.kind) {
-        (Some(_), _) => "disk-image",
-        (None, TargetKind::Bundle) => "bundle",
-        _ => "directory",
-    };
-    let gaps_ok = image.is_none_or(|r| r.gaps.is_empty())
-        && walk.is_none_or(|w| w.gaps.is_empty() && w.unmounted.is_empty());
-    let paths = |ps: &[PathBuf]| ps.iter().map(lossy_path::to_value).collect::<Vec<_>>();
-    let mut v = serde_json::json!({
-        "schema_version": SCAN_JSON_SCHEMA_VERSION,
-        "target": lossy_path::to_value(&scan.root),
-        "kind": kind,
-        "primary": scan.primary.as_ref().map(lossy_path::to_value),
-        "skipped_resources": paths(&scan.skipped),
-        "coverage_complete": scan.coverage_complete() && gaps_ok,
-        "budget_limits": budget_labels(scan),
-        "unreadable": paths(&scan.unreadable),
-        "subdirs_not_entered": scan.not_walked.subdirs,
-        "links_and_special_not_followed": scan.not_walked.links_and_special,
-        "links_outside_target": scan.not_walked.links_outside,
-        "recommendation": serde_json::to_value(scan.recommendation())?,
-    });
-    if let (Some(report), serde_json::Value::Object(map)) = (image, &mut v) {
-        map.insert("volumes".into(), report.volumes.into());
-        map.insert("mount_gaps".into(), report.gaps.clone().into());
-    }
-    if let (Some(walk), serde_json::Value::Object(map)) = (walk, &mut v) {
-        map.insert("images_mounted".into(), paths(&walk.mounted).into());
-        let unmounted: Vec<_> = walk
-            .unmounted
-            .iter()
-            .map(|(p, why)| serde_json::json!({"path": lossy_path::to_value(p), "reason": why}))
-            .collect();
-        map.insert("images_not_mounted".into(), unmounted.into());
-        let gaps: Vec<_> = walk
-            .gaps
-            .iter()
-            .map(|(p, gap)| format!("{}: {gap}", p.display()))
-            .collect();
-        map.insert("mount_gaps".into(), gaps.into());
-    }
-    Ok(v)
-}
-
 /// The stderr partial-coverage warning for a budget stop, or `None` if the
 /// scan fit its budget (§11.12).
 fn budget_warning(scan: &TargetScan, path: &Path) -> Option<String> {
@@ -542,7 +438,7 @@ fn unreadable_note(scan: &TargetScan) -> Option<String> {
 
 /// Labels of every budget limit `scan` hit, in declaration order; empty
 /// when within budget.
-fn budget_labels(scan: &TargetScan) -> Vec<&'static str> {
+pub(super) fn budget_labels(scan: &TargetScan) -> Vec<&'static str> {
     match scan.budget {
         BudgetOutcome::Within => Vec::new(),
         BudgetOutcome::Exhausted(limits) => limit_labels(limits),
@@ -559,167 +455,5 @@ fn budget_limit_label(limit: BudgetLimit) -> &'static str {
         BudgetLimit::TotalBytes => "max-total-bytes",
         BudgetLimit::Depth => "max-depth",
         BudgetLimit::Entries => "max-entries",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nav_core::{EvidenceConfidence, Recommendation, ScanCompleteness, ScanResult};
-    use std::path::PathBuf;
-    use std::time::SystemTime;
-
-    fn sample_result() -> ScanResult {
-        ScanResult {
-            path: PathBuf::from("/tmp/sample"),
-            score: 0,
-            confidence: EvidenceConfidence::Low,
-            completeness: ScanCompleteness::Complete,
-            coverage_gaps: Vec::new(),
-            signals: Vec::new(),
-            recommendation: Recommendation::NoAction,
-            engine_version: "test".to_string(),
-            evaluated_at: SystemTime::UNIX_EPOCH,
-        }
-    }
-
-    #[test]
-    fn with_schema_version_adds_field_alongside_existing_ones() {
-        let value = with_schema_version(&sample_result()).unwrap();
-        assert_eq!(value["schema_version"], SCAN_JSON_SCHEMA_VERSION);
-        // Original fields still present — schema_version is additive.
-        assert_eq!(value["score"], 0);
-    }
-
-    #[test]
-    fn multi_json_carries_schema_version() {
-        let scan = TargetScan {
-            root: PathBuf::from("/tmp"),
-            kind: TargetKind::Directory,
-            primary: None,
-            skipped: Vec::new(),
-            unreadable: Vec::new(),
-            not_walked: Default::default(),
-            results: vec![sample_result()],
-            budget: nav_core::BudgetOutcome::Within,
-            bytes_used: 0,
-        };
-        let value = multi_json(&scan, None, None).unwrap();
-        assert_eq!(value["schema_version"], SCAN_JSON_SCHEMA_VERSION);
-    }
-
-    /// The scan summary has `files` and `kind` but no `results`.
-    #[test]
-    fn scan_summary_counts_files() {
-        let mut scan = empty_scan(Vec::new());
-        scan.results = vec![sample_result(), sample_result()];
-        let value = scan_summary_json(&scan, None, None).unwrap();
-        assert_eq!(value["files"], 2);
-        assert_eq!(value["kind"], "directory");
-        assert_eq!(value["schema_version"], SCAN_JSON_SCHEMA_VERSION);
-        assert!(value.get("results").is_none());
-    }
-
-    /// A budget-exhausted target is never a clean exit, even when every file it
-    /// managed to scan was individually complete and clean — "couldn't finish"
-    /// is not "clean" at the target level (§8, §11.8/§11.12).
-    #[test]
-    fn partial_coverage_makes_the_target_exit_indeterminate() {
-        let mk = |budget| TargetScan {
-            root: PathBuf::from("/tmp"),
-            kind: TargetKind::Directory,
-            primary: None,
-            skipped: Vec::new(),
-            unreadable: Vec::new(),
-            not_walked: Default::default(),
-            results: vec![sample_result()], // complete + NoAction
-            budget,
-            bytes_used: 0,
-        };
-        assert_eq!(
-            exit::for_target(&mk(BudgetOutcome::Within)),
-            exit::CLEAN,
-            "a fully covered clean target exits clean"
-        );
-        assert_eq!(
-            exit::for_target(&mk(BudgetOutcome::Exhausted(BudgetLimit::Files.into()))),
-            exit::INDETERMINATE,
-            "a target cut short by the budget is indeterminate, not clean"
-        );
-    }
-
-    fn empty_scan(unreadable: Vec<PathBuf>) -> TargetScan {
-        TargetScan {
-            root: PathBuf::from("/tmp"),
-            kind: TargetKind::Directory,
-            primary: None,
-            skipped: Vec::new(),
-            unreadable,
-            not_walked: Default::default(),
-            results: Vec::new(),
-            budget: nav_core::BudgetOutcome::Within,
-            bytes_used: 0,
-        }
-    }
-
-    /// `multi_json` must stay safe on an empty-results scan — it backs the
-    /// `rules test --json` branch for a target whose only content is
-    /// unreadable subdirectories, which never reaches `print_rules_test_multi`
-    /// (whose `worst().expect(..)` would panic on empty `results`).
-    #[test]
-    fn multi_json_on_empty_results_reports_incomplete_coverage() {
-        let scan = empty_scan(vec![PathBuf::from("/tmp/locked")]);
-        let value = multi_json(&scan, None, None).unwrap();
-        assert_eq!(value["results"], serde_json::json!([]));
-        assert_eq!(value["coverage_complete"], false);
-        assert_eq!(value["unreadable"], serde_json::json!(["/tmp/locked"]));
-    }
-
-    /// Non-UTF-8 paths in every path-bearing field give valid JSON.
-    #[cfg(unix)]
-    #[test]
-    fn multi_json_serializes_non_utf8_paths_lossily() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        let bad = |s: &[u8]| PathBuf::from(OsStr::from_bytes(s));
-        let mut result = sample_result();
-        result.path = bad(b"/tmp/r\xff");
-        let scan = TargetScan {
-            root: bad(b"/tmp/root\xff"),
-            kind: TargetKind::Bundle,
-            primary: Some(bad(b"/tmp/root\xff/p\xfe")),
-            skipped: vec![bad(b"/tmp/s\xfe")],
-            unreadable: vec![bad(b"/tmp/u\xff\xfe")],
-            not_walked: Default::default(),
-            results: vec![result],
-            budget: nav_core::BudgetOutcome::Within,
-            bytes_used: 0,
-        };
-        let text =
-            serde_json::to_string_pretty(&multi_json(&scan, None, None).expect("serializes"))
-                .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["target"], "/tmp/root\u{FFFD}");
-        assert_eq!(v["primary"], "/tmp/root\u{FFFD}/p\u{FFFD}");
-        assert_eq!(
-            v["skipped_resources"],
-            serde_json::json!(["/tmp/s\u{FFFD}"])
-        );
-        assert_eq!(
-            v["unreadable"],
-            serde_json::json!(["/tmp/u\u{FFFD}\u{FFFD}"])
-        );
-        assert_eq!(v["results"][0]["path"], "/tmp/r\u{FFFD}");
-    }
-    #[test]
-    fn budget_lists_limits() {
-        let mut scan = empty_scan(Vec::new());
-        scan.budget =
-            BudgetOutcome::Exhausted([BudgetLimit::TotalBytes, BudgetLimit::Files].into());
-        let warning = budget_warning(&scan, &scan.root).unwrap();
-        assert!(
-            warning.contains("(max-files, max-total-bytes)"),
-            "{warning}"
-        );
     }
 }
