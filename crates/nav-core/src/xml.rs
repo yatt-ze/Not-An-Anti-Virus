@@ -1,5 +1,5 @@
 //! Shared bounded XML primitives — tag boundaries, names, attributes, entity
-//! decoding — used by both `plist.rs` and `xar.rs` so there is one XML
+//! decoding — used by both `plist.rs` and `xar/` so there is one XML
 //! implementation on the attacker-controlled path, not two.
 //!
 //! §3/§11.9 discipline: no panics, every offset bounds-checked, and **bounded
