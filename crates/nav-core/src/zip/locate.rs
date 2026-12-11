@@ -230,8 +230,8 @@ pub(super) fn first_records(data: &[u8], bases: &[u64]) -> HashMap<u64, Option<u
     found
 }
 
-/// Bytes one [`is_zip_format`] call reads across all its [`next_record`]
-/// searches and [`names_local_header`] records (§11.12).
+/// Bytes one [`is_zip_format`](super::is_zip_format) call reads across all its [`next_record`]
+/// searches and `detect::names_local_header` records (§11.12).
 pub(super) const MAX_PROBE_BYTES: u64 = 8 << 20;
 
 /// What [`next_record`] reached.

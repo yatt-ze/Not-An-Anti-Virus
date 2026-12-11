@@ -146,7 +146,7 @@ fn is_xz(raw: &[u8]) -> bool {
 /// What [`ReadBudget::read_entry_partial`] charges for `file`'s input: its heap
 /// length, or for a bzip2 stream at least one block of its declared size.
 /// `Err` for an entry that cannot be located, or is xz (reading it costs
-/// nothing). `data` as for [`read_entry`].
+/// nothing). `data` as for [`read_entry`](super::read_entry).
 pub fn entry_cost(
     data: &[u8],
     archive: &XarArchive,
@@ -181,7 +181,7 @@ fn may_nest(raw: &[u8]) -> bool {
 /// The allowance a read of `file` needs to take all its input: [`entry_cost`]
 /// times 3 for a [`ReadBudget::read_entry_nested`] read of a zlib entry
 /// (`nested`), else times 2. Errors as `entry_cost`; `data` as for
-/// [`read_entry`] ([`ReadBudget::entry_allowance`] probes past a prefix).
+/// [`read_entry`](super::read_entry) ([`ReadBudget::entry_allowance`] probes past a prefix).
 pub fn entry_allowance(
     data: &[u8],
     archive: &XarArchive,
@@ -199,7 +199,8 @@ fn allowance(header: &[u8], len: usize, nested: bool) -> Result<usize, XarEntryE
     Ok(cost.saturating_mul(parts))
 }
 
-/// Decodes one entry's raw heap bytes under `limits`; results as [`read_entry_partial`].
+/// Decodes one entry's raw heap bytes under `limits`; results as
+/// [`read_entry_partial`](super::read_entry_partial).
 pub(super) fn decode_entry(
     raw: &[u8],
     limits: &XarLimits,
@@ -621,6 +622,8 @@ impl ReadBudget {
     /// work, nothing if the entry cannot be located, is xz, or does not fit.
     /// An entry longer than that half is cut, and then always reports
     /// `Undecodable(BudgetExceeded)` with non-empty bytes, or `Err`.
+    ///
+    /// [`read_entry_partial`]: super::read_entry_partial
     pub fn read_entry_partial(
         &mut self,
         src: &(impl ByteSource + ?Sized),
