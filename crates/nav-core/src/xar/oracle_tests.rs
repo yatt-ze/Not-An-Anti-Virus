@@ -116,12 +116,6 @@ fn expand(template: &str) -> Vec<u8> {
     out
 }
 
-fn utf16le(s: &str) -> Vec<u8> {
-    let mut out = vec![0xFF, 0xFE];
-    out.extend(s.encode_utf16().flat_map(|u| u.to_le_bytes()));
-    out
-}
-
 /// A sha1-checksummed xar: zlib TOC, then the heap (TOC checksum, GOOD, EVIL).
 fn build_xar(toc: &[u8]) -> Vec<u8> {
     let z = stored_zlib(toc);
@@ -415,11 +409,12 @@ fn cases() -> Vec<Case> {
     ];
     let mut u16c = case("encoding utf16", &scripts("@G@"));
     let decl = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
-    u16c.toc = utf16le(&String::from_utf8(u16c.toc).expect("ascii").replacen(
-        "<?xml version=\"1.0\"?>",
-        decl,
-        1,
-    ));
+    let toc = String::from_utf8(u16c.toc).expect("ascii");
+    u16c.toc = crate::test_support::utf16(
+        &toc.replacen("<?xml version=\"1.0\"?>", decl, 1),
+        false,
+        true,
+    );
     v.push(u16c);
     v
 }
