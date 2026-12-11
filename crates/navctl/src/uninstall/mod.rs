@@ -20,9 +20,10 @@ use nav_service::{
 
 use crate::exit;
 use crate::lifecycle::{
-    brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, shell_word, Failure,
-    Receipt, ReceiptState, Who,
+    brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, Failure, Receipt,
+    ReceiptState, Who,
 };
+use crate::shellquote::shell_word;
 use crate::ui::Ui;
 use crate::update::sweep_update_leftovers;
 

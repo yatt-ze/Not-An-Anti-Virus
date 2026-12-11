@@ -15,3 +15,25 @@ fn shell_quoting() {
     assert_eq!(q("a=b"), "a=b");
     assert_eq!(q("-x y"), "'./-x y'");
 }
+
+/// Strings go through the same rules as paths: a comma and a leading `=`
+/// are quoted, an empty string is `''`, control bytes are ANSI-C.
+#[test]
+fn word_quoting() {
+    assert_eq!(shell_word("/a/b-c.d"), "/a/b-c.d");
+    assert_eq!(shell_word("/a b"), "'/a b'");
+    assert_eq!(shell_word("/a'b"), "'/a'\\''b'");
+    assert_eq!(shell_word("/a,b"), "'/a,b'");
+    assert_eq!(shell_word("=x"), "'=x'");
+    assert_eq!(shell_word(""), "''");
+    assert_eq!(shell_word("/a\nb"), "$'/a\\x0ab'");
+}
+
+#[test]
+fn home_relative() {
+    assert!(is_home_relative("~/.local/bin/navctl"));
+    assert!(!is_home_relative("~/a b"));
+    assert!(!is_home_relative("~/a,b"));
+    assert!(!is_home_relative("/x"));
+    assert!(!is_home_relative("~x/y"));
+}

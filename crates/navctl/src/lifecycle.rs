@@ -8,6 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+
+use crate::shellquote;
 use sha2::{Digest, Sha256};
 
 pub(crate) const RECEIPT_REL: &str = ".local/share/nav/install-receipt.json";
@@ -72,21 +74,6 @@ pub(crate) fn is_root() -> bool {
         return true;
     }
     crate::service::is_root()
-}
-
-/// True if `s` needs no quoting as a shell word (a leading `~` expands).
-pub(crate) fn plain_word(s: &str) -> bool {
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+@:,=~".contains(c))
-}
-
-/// `s` as one shell word, single-quoted unless plain.
-pub(crate) fn shell_word(s: &str) -> String {
-    if plain_word(s) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
 }
 
 pub(crate) enum ReceiptState {
@@ -170,12 +157,12 @@ impl Who {
         for h in [&self.home, &self.home_canon] {
             if let Ok(rest) = p.strip_prefix(h) {
                 let t = format!("~/{}", rest.display());
-                if plain_word(&t) {
+                if shellquote::is_home_relative(&t) {
                     return t;
                 }
             }
         }
-        shell_word(&p.display().to_string())
+        shellquote::shell_arg(p)
     }
 
     /// `p` is inside the user's home, with symlinks resolved.

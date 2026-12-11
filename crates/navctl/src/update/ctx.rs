@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::lifecycle::{
-    io_text, is_root, san, sha256_file, shell_word, Failure, Receipt, ReceiptState, Who,
-};
+use crate::lifecycle::{io_text, is_root, san, sha256_file, Failure, Receipt, ReceiptState, Who};
+
+use crate::shellquote::shell_word;
 
 use super::SCRIPT_URL;
 

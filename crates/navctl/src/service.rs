@@ -11,7 +11,8 @@ use nav_service::{
 };
 
 use crate::exit;
-use crate::lifecycle::{san, shell_word, Failure};
+use crate::lifecycle::{san, Failure};
+use crate::shellquote::shell_word;
 use crate::ui::Ui;
 
 /// `sudo <this navctl> service <sub>`, by full path: sudo's PATH may lack it.

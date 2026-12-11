@@ -21,13 +21,31 @@ pub(crate) fn shell_arg(p: &Path) -> String {
     if matches!(terminal_safe(s), std::borrow::Cow::Owned(_)) {
         return ansi_quote(&bytes);
     }
-    let plain = |(i, c): (usize, char)| {
-        c.is_ascii_alphanumeric() || "_./:@%+-".contains(c) || (i > 0 && (c == '~' || c == '='))
-    };
-    if !s.is_empty() && s.chars().enumerate().all(plain) {
+    if is_plain(s) {
         return s.to_string();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Whether `s` needs no quoting: non-empty, only safe characters, and no
+/// leading `~` or `=`.
+fn is_plain(s: &str) -> bool {
+    let plain = |(i, c): (usize, char)| {
+        c.is_ascii_alphanumeric() || "_./:@%+-".contains(c) || (i > 0 && (c == '~' || c == '='))
+    };
+    !s.is_empty() && s.chars().enumerate().all(plain)
+}
+
+/// `s` as one shell word, quoted as [`shell_arg`] quotes a path.
+pub(crate) fn shell_word(s: &str) -> String {
+    shell_arg(Path::new(s))
+}
+
+/// Whether `t` is `~/…` and the part after the `~` is plain, so the shell
+/// expands it to the home directory without quoting.
+pub(crate) fn is_home_relative(t: &str) -> bool {
+    t.strip_prefix("~/")
+        .is_some_and(|rest| is_plain(&format!("/{rest}")))
 }
 
 /// `bytes` as a bash/zsh `$'...'` word: printable ASCII as is, `\\` and `'`
