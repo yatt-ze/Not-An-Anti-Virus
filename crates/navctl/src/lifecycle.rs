@@ -195,5 +195,10 @@ pub(crate) fn pid_alive(pid: libc::pid_t) -> bool {
     r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
+/// `s` as a positive pid, or `None`.
+pub(crate) fn parse_pid(s: &str) -> Option<libc::pid_t> {
+    s.parse().ok().filter(|p| *p > 0)
+}
+
 #[cfg(test)]
 mod tests;

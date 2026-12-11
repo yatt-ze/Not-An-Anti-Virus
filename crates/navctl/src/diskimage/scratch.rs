@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use crate::lifecycle::{parse_pid, pid_alive};
+
 use super::hdiutil::{attachments, detach, Attachment};
 use super::signal::cancelled;
 
@@ -169,13 +171,7 @@ pub(super) fn owner_pid(name: &OsStr) -> Option<i32> {
     if rest.is_empty() {
         return None;
     }
-    pid.parse().ok().filter(|p| *p > 0)
-}
-
-fn pid_alive(pid: i32) -> bool {
-    // SAFETY: kill with signal 0 only checks the pid; no signal is sent.
-    let r = unsafe { libc::kill(pid, 0) };
-    r == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    parse_pid(pid)
 }
 
 /// Detaches the attachments of, and removes, run directories under `root`

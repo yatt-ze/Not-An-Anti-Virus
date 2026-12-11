@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use crate::lifecycle::{pid_alive, Who};
+use crate::lifecycle::{parse_pid, pid_alive, Who};
 
 /// Name prefix of `update`'s scratch directory, `<prefix><pid>.<n>`.
 pub(crate) const SCRATCH_PREFIX: &str = ".navctl-update.";
@@ -54,8 +54,5 @@ pub(super) fn leftover_pid(name: &str, scratch: bool) -> Option<libc::pid_t> {
     } else {
         name.strip_prefix(RECEIPT_TMP_PREFIX)?
     };
-    digits(pid)
-        .then(|| pid.parse().ok())
-        .flatten()
-        .filter(|&p| p > 0)
+    digits(pid).then(|| parse_pid(pid)).flatten()
 }
