@@ -1,8 +1,10 @@
 #!/bin/bash
 # Adversarial reproductions for navctl's disk-image mount lifecycle (§6.2).
 # macOS only. Observes and prints; it asserts nothing and changes no code.
+# Kept for the cases tests/scan_disk_image.rs does not cover (hangs, races,
+# scratch tampering); see #545.
 #
-#   scripts/diskimage-lifecycle-repro.sh target/debug/navctl [case ...]
+#   docs/reviews/diskimage-lifecycle-repro.sh target/debug/navctl [case ...]
 #
 # Everything it creates lives in one work directory under /tmp. On exit,
 # however it ends, it kills its navctl/hdiutil children, detaches every
@@ -19,7 +21,7 @@ set -u
 [ $# -ge 1 ] || { echo "usage: $0 <navctl> [case ...]" >&2; exit 2; }
 NAVCTL=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 shift
-REPO=$(cd "$(dirname "$0")/.." && pwd -P)
+REPO=$(cd "$(dirname "$0")/../.." && pwd -P)
 DROPPER=$REPO/crates/nav-core/fixtures/suspicious/dropper.sh
 WORK=$(cd "$(mktemp -d /tmp/navrepro.XXXXXX)" && pwd -P)
 HD=/usr/bin/hdiutil
