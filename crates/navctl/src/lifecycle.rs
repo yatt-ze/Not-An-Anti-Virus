@@ -138,6 +138,29 @@ pub(crate) struct Who {
 }
 
 impl Who {
+    /// A `Who` for `home`, with its canonical form.
+    pub(crate) fn new(root: bool, uid: Option<u32>, home: PathBuf) -> Who {
+        let home_canon = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+        Who {
+            root,
+            uid,
+            home,
+            home_canon,
+        }
+    }
+
+    /// The invoking user, with the home directory from `$HOME`, which must
+    /// be absolute.
+    pub(crate) fn from_home() -> Result<Who, Failure> {
+        match std::env::var_os("HOME").map(PathBuf::from) {
+            Some(h) if h.is_absolute() => Ok(Who::new(false, None, h)),
+            _ => Err(Failure::new(
+                "HOME is not set to an absolute path",
+                "Set HOME to your home directory and rerun.",
+            )),
+        }
+    }
+
     pub(crate) fn receipt_path(&self) -> PathBuf {
         self.home.join(RECEIPT_REL)
     }

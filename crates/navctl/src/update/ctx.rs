@@ -92,23 +92,8 @@ pub(super) fn resolve_ctx() -> Result<Ctx, Failure> {
         )
         .cmd("navctl update".into()));
     }
-    let home = match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(h) if h.is_absolute() => h,
-        _ => {
-            return Err(Failure::new(
-                "HOME is not set to an absolute path",
-                "Set HOME to your home directory and rerun.",
-            ))
-        }
-    };
-    let home_canon = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
     Ok(Ctx {
-        who: Who {
-            root: false,
-            uid: None,
-            home,
-            home_canon,
-        },
+        who: Who::from_home()?,
         exe,
     })
 }

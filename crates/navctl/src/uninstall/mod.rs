@@ -123,9 +123,9 @@ fn drop_to_user(env: &Env) -> Result<(), Failure> {
 
 fn resolve_env(exe: &Path) -> Result<Env, Failure> {
     let root = is_root();
-    let (uid, gid, home) = if root {
+    let (who, gid) = if root {
         match sudo_user() {
-            Ok((u, g, h)) => (Some(u), Some(g), h),
+            Ok((u, g, h)) => (Who::new(true, Some(u), h), Some(g)),
             Err(m) => {
                 return Err(
                     Failure::new(m, "Run it through sudo from your own account:").cmd(format!(
@@ -136,17 +136,8 @@ fn resolve_env(exe: &Path) -> Result<Env, Failure> {
             }
         }
     } else {
-        match std::env::var_os("HOME").map(PathBuf::from) {
-            Some(h) if h.is_absolute() => (None, None, h),
-            _ => {
-                return Err(Failure::new(
-                    "HOME is not set to an absolute path",
-                    "Set HOME to your home directory and rerun.",
-                ))
-            }
-        }
+        (Who::from_home()?, None)
     };
-    let home_canon = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
 
     #[cfg(debug_assertions)]
     let fake = std::env::var_os("NAV_TEST_SERVICE_ROOT").map(PathBuf::from);
@@ -157,12 +148,7 @@ fn resolve_env(exe: &Path) -> Result<Env, Failure> {
         None => (Layout::system(), false),
     };
     Ok(Env {
-        who: Who {
-            root,
-            uid,
-            home,
-            home_canon,
-        },
+        who,
         gid,
         layout,
         fake_service,
