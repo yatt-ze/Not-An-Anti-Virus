@@ -19,6 +19,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::bytes::{be_u32, be_u64};
 use crate::source::ByteSource;
 
 // Magic read big-endian from the first four bytes. A little-endian file (every
@@ -1348,16 +1349,6 @@ fn name_matches(field: &[u8], needle: &[u8]) -> bool {
 /// bytes before the first NUL count, so `__TEXT\0x` is `__TEXT` (#372).
 fn c_name_is(field: &[u8], needle: &[u8]) -> bool {
     field.split(|&b| b == 0).next() == Some(needle)
-}
-
-fn be_u32(data: &[u8], off: usize) -> Option<u32> {
-    let bytes: [u8; 4] = data.get(off..off.checked_add(4)?)?.try_into().ok()?;
-    Some(u32::from_be_bytes(bytes))
-}
-
-fn be_u64(data: &[u8], off: usize) -> Option<u64> {
-    let bytes: [u8; 8] = data.get(off..off.checked_add(8)?)?.try_into().ok()?;
-    Some(u64::from_be_bytes(bytes))
 }
 
 /// Endianness-aware bounded reader over a byte slice.

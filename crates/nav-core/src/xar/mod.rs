@@ -16,6 +16,7 @@
 //! Hand-written per §3. XML goes through [`crate::xml`], shared with the plist
 //! reader so there is only one XML implementation to fuzz.
 
+use crate::bytes::{be_u16, be_u32, be_u64};
 use crate::decode::DecodeError;
 use crate::inflate;
 
@@ -347,24 +348,6 @@ pub fn read_entry_partial(
 
 fn usize_or_max(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
-}
-
-fn be_u16(d: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(
-        d.get(off..off.checked_add(2)?)?.try_into().ok()?,
-    ))
-}
-
-fn be_u32(d: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(
-        d.get(off..off.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
-fn be_u64(d: &[u8], off: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(
-        d.get(off..off.checked_add(8)?)?.try_into().ok()?,
-    ))
 }
 
 #[cfg(test)]

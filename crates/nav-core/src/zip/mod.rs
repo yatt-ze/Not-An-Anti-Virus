@@ -13,6 +13,8 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::bytes::{le_u16, le_u32, le_u64};
+
 mod detect;
 mod locate;
 mod reader;
@@ -251,24 +253,6 @@ fn sig_at(data: &[u8], at: usize, sig: &[u8]) -> bool {
     at.checked_add(sig.len())
         .and_then(|end| data.get(at..end))
         .is_some_and(|b| b == sig)
-}
-
-fn le_u16(d: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        d.get(at..at.checked_add(2)?)?.try_into().ok()?,
-    ))
-}
-
-fn le_u32(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        d.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
-fn le_u64(d: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        d.get(at..at.checked_add(8)?)?.try_into().ok()?,
-    ))
 }
 
 #[cfg(test)]
