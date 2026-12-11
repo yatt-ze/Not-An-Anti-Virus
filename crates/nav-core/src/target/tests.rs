@@ -1,5 +1,9 @@
+use super::walk::walk_files;
 use super::*;
+use crate::context::{ScanContext, MAX_STREAM_BYTES};
 use crate::model::CoverageGap;
+use crate::rules::default_ruleset;
+use crate::scan::scan_context;
 use crate::test_support::TempDir;
 use std::fs;
 
