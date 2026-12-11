@@ -11,7 +11,7 @@ use nav_core::{
     ScanResult, TargetScan,
 };
 
-use crate::diskimage::{self, ImageScan};
+use crate::diskimage::{self, ImageReport, ImageScan};
 
 /// Images one walk mounts unless `--max-images` says otherwise.
 pub const DEFAULT_MAX_IMAGES: usize = 16;
@@ -94,6 +94,28 @@ fn found(scan: &TargetScan) -> Vec<usize> {
         .collect()
 }
 
+/// What a walk has used so far.
+struct Progress {
+    /// Counts each image's own result until its members replace it.
+    files: usize,
+    bytes: u64,
+    spent: Duration,
+    tried: usize,
+    /// An image did not detach, so no further one may be mounted.
+    stuck: bool,
+}
+
+impl Progress {
+    /// The budget left for the next image, whose own slot goes to its members.
+    fn left(&self, budget: &ScanBudget) -> ScanBudget {
+        ScanBudget {
+            max_files: budget.max_files.saturating_sub(self.files - 1),
+            max_total_bytes: budget.max_total_bytes.saturating_sub(self.bytes),
+            ..*budget
+        }
+    }
+}
+
 /// [`mount_found`] with `mount` standing in for [`diskimage::scan_image`];
 /// it returns the outcome and the mount time it spent.
 fn mount_each(
@@ -103,50 +125,24 @@ fn mount_each(
     mut mount: impl FnMut(&Path, &ScanBudget) -> (ImageScan, Duration),
 ) -> Result<WalkImages, Interrupted> {
     let mut walk = WalkImages::default();
-    // Counts each image's own result until its members replace it.
-    let mut files = scan.results.len() + scan.skipped.len();
-    let mut bytes = scan.bytes_used;
-    let mut spent = Duration::ZERO;
-    let mut tried = 0;
-    let mut stuck = false;
+    let mut used = Progress {
+        files: scan.results.len() + scan.skipped.len(),
+        bytes: scan.bytes_used,
+        spent: Duration::ZERO,
+        tried: 0,
+        stuck: false,
+    };
     let mut members: Vec<(usize, Vec<ScanResult>)> = Vec::new();
     for i in found(scan) {
         let path = scan.results[i].path.clone();
-        // The image's own slot goes to its members.
-        let left = ScanBudget {
-            max_files: budget.max_files.saturating_sub(files - 1),
-            max_total_bytes: budget.max_total_bytes.saturating_sub(bytes),
-            ..*budget
-        };
-        let stop = if stuck {
-            Some("an earlier image did not detach".into())
-        } else if tried >= limits.max_images {
-            let s = if limits.max_images == 1 { "" } else { "s" };
-            Some(format!(
-                "limit of {} disk image{s} per scan reached (--max-images)",
-                limits.max_images
-            ))
-        } else if spent >= limits.mount_time {
-            Some(format!(
-                "{} s of mount time per scan used up",
-                limits.mount_time.as_secs()
-            ))
-        } else if left.max_files == 0 {
-            exhaust(scan, BudgetLimit::Files);
-            Some("scan budget reached (max-files)".into())
-        } else if left.max_total_bytes == 0 {
-            exhaust(scan, BudgetLimit::TotalBytes);
-            Some("scan budget reached (max-total-bytes)".into())
-        } else {
-            None
-        };
-        if let Some(why) = stop {
+        let left = used.left(budget);
+        if let Some(why) = stop_reason(scan, &used, limits, &left) {
             leave(&mut scan.results[i], why, &mut walk);
             continue;
         }
-        tried += 1;
+        used.tried += 1;
         let (outcome, took) = mount(&path, &left);
-        spent += took;
+        used.spent += took;
         let released = match &outcome {
             ImageScan::Scanned(report) => report.released,
             ImageScan::Unmounted { released, .. } => *released,
@@ -154,7 +150,7 @@ fn mount_each(
         };
         if !released {
             // At most one of the walk's images may be attached (§6.2).
-            stuck = true;
+            used.stuck = true;
             let gap = "did not detach after its scan; no further images were mounted";
             walk.gaps.push((path.clone(), gap.into()));
         }
@@ -173,25 +169,8 @@ fn mount_each(
                 return Err(Interrupted { signal, released })
             }
         };
-        let image = report.scan;
-        files = files - 1 + image.results.len() + image.skipped.len();
-        bytes += image.bytes_used;
-        if let BudgetOutcome::Exhausted(limits) = image.budget {
-            limits.iter().for_each(|l| exhaust(scan, l));
-        }
-        scan.unreadable.extend(image.unreadable);
-        scan.skipped.extend(image.skipped);
-        scan.not_walked.subdirs += image.not_walked.subdirs;
-        scan.not_walked.links_and_special += image.not_walked.links_and_special;
-        scan.not_walked.links_outside += image.not_walked.links_outside;
-        walk.gaps
-            .extend(report.gaps.into_iter().map(|g| (path.clone(), g)));
-        if image.results.is_empty() {
-            walk.gaps
-                .push((path.clone(), "no files found on the image".into()));
-        }
-        walk.mounted.push(path);
-        members.push((i, image.results));
+        let results = merge_image(scan, &mut walk, &mut used, path, report);
+        members.push((i, results));
     }
     for (i, results) in members.into_iter().rev() {
         scan.results.splice(i..=i, results);
@@ -200,6 +179,68 @@ fn mount_each(
     scan.unreadable.dedup();
     scan.skipped.sort();
     Ok(walk)
+}
+
+/// Why the next image is not mounted, or `None` to mount it. A budget stop
+/// is also recorded on `scan`.
+fn stop_reason(
+    scan: &mut TargetScan,
+    used: &Progress,
+    limits: Limits,
+    left: &ScanBudget,
+) -> Option<String> {
+    if used.stuck {
+        Some("an earlier image did not detach".into())
+    } else if used.tried >= limits.max_images {
+        let s = if limits.max_images == 1 { "" } else { "s" };
+        Some(format!(
+            "limit of {} disk image{s} per scan reached (--max-images)",
+            limits.max_images
+        ))
+    } else if used.spent >= limits.mount_time {
+        Some(format!(
+            "{} s of mount time per scan used up",
+            limits.mount_time.as_secs()
+        ))
+    } else if left.max_files == 0 {
+        exhaust(scan, BudgetLimit::Files);
+        Some("scan budget reached (max-files)".into())
+    } else if left.max_total_bytes == 0 {
+        exhaust(scan, BudgetLimit::TotalBytes);
+        Some("scan budget reached (max-total-bytes)".into())
+    } else {
+        None
+    }
+}
+
+/// Folds a mounted image's coverage into `scan` and `walk`, counts its
+/// files and bytes in `used`, and returns its results to splice in.
+fn merge_image(
+    scan: &mut TargetScan,
+    walk: &mut WalkImages,
+    used: &mut Progress,
+    path: PathBuf,
+    report: ImageReport,
+) -> Vec<ScanResult> {
+    let image = report.scan;
+    used.files = used.files - 1 + image.results.len() + image.skipped.len();
+    used.bytes += image.bytes_used;
+    if let BudgetOutcome::Exhausted(limits) = image.budget {
+        limits.iter().for_each(|l| exhaust(scan, l));
+    }
+    scan.unreadable.extend(image.unreadable);
+    scan.skipped.extend(image.skipped);
+    scan.not_walked.subdirs += image.not_walked.subdirs;
+    scan.not_walked.links_and_special += image.not_walked.links_and_special;
+    scan.not_walked.links_outside += image.not_walked.links_outside;
+    walk.gaps
+        .extend(report.gaps.into_iter().map(|g| (path.clone(), g)));
+    if image.results.is_empty() {
+        walk.gaps
+            .push((path.clone(), "no files found on the image".into()));
+    }
+    walk.mounted.push(path);
+    image.results
 }
 
 /// Adds `limit` to `scan`'s budget outcome.
