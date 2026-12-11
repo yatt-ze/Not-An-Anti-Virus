@@ -2,12 +2,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use crate::lifecycle::Failure;
 use crate::ui::Ui;
 
 use super::ctx::Ctx;
+use super::quiet;
 use super::{parse_version, REPO, SCRIPT_URL};
 
 const CURL: &str = "/usr/bin/curl";
@@ -29,11 +29,9 @@ fn release_base(version: &str) -> (String, &'static str) {
 /// Runs curl by absolute path, ignoring `.curlrc`; `Err` carries nothing
 /// worth showing, since curl's own text is for terminals.
 fn curl(args: &[&str], proto: &str) -> Result<Vec<u8>, ()> {
-    let out = Command::new(CURL)
+    let out = quiet(CURL)
         .args(["-q", "--proto", proto, "--tlsv1.2", "-fsSL"])
         .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .map_err(|_| ())?;
     out.status.success().then_some(out.stdout).ok_or(())

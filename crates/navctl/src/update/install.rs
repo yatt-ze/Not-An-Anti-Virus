@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde::Serialize;
 
@@ -12,6 +12,7 @@ use crate::lifecycle::{denied, io_text, san, sha256_file, Failure};
 
 use super::ctx::{Ctx, Managed};
 use super::leftovers::{RECEIPT_TMP_PREFIX, SCRATCH_PREFIX};
+use super::quiet;
 use super::verify::{bad_download, reported_version};
 
 const TAR: &str = "/usr/bin/tar";
@@ -60,12 +61,7 @@ impl Drop for Scratch {
 
 /// Unpacks `navctl` from the archive into `stage` and returns its path.
 pub(super) fn extract(archive: &Path, stage: &Path, asset: &str) -> Result<PathBuf, Failure> {
-    let list = Command::new(TAR)
-        .arg("-tzf")
-        .arg(archive)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
+    let list = quiet(TAR).arg("-tzf").arg(archive).output();
     match list {
         Ok(o) if o.status.success() && o.stdout.trim_ascii_end() == b"navctl" => {}
         _ => return Err(bad_download(format!("unexpected contents in {asset}"))),
@@ -76,15 +72,13 @@ pub(super) fn extract(archive: &Path, stage: &Path, asset: &str) -> Result<PathB
             "Nothing was changed.",
         )
     })?;
-    let ok = Command::new(TAR)
+    let ok = quiet(TAR)
         .arg("-xzf")
         .arg(archive)
         .arg("-C")
         .arg(stage)
         .arg("navctl")
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if !ok {

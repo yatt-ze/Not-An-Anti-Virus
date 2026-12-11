@@ -15,7 +15,8 @@ mod leftovers;
 mod tests;
 mod verify;
 
-use std::process::ExitCode;
+use std::ffi::OsStr;
+use std::process::{Command, ExitCode, Stdio};
 
 use crate::exit;
 use crate::lifecycle::{load_receipt, Failure};
@@ -26,6 +27,14 @@ use fetch::{download_release, latest_version};
 use install::{make_scratch, replace_binary, stage_binary};
 pub(crate) use leftovers::sweep_update_leftovers;
 use verify::verify_download;
+
+/// A command with stdin and stderr closed, so nothing it prints reaches the
+/// terminal; callers set stdout.
+fn quiet(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
 
 const REPO: &str = "yatt-ze/Not-An-Anti-Virus";
 const SCRIPT_URL: &str =

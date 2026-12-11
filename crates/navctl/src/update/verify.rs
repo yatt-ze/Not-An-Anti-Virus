@@ -3,13 +3,14 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::lifecycle::{io_text, san, sha256_file, Failure};
 use crate::ui::Ui;
 
+use super::quiet;
 use super::{parse_version, REPO, REPORT_URL};
 
 /// Exact `--cert-identity` for `gh attestation verify` (§13).
@@ -73,11 +74,7 @@ enum Attest {
 
 fn attest(archive: &Path) -> Result<Attest, Failure> {
     let skip = |why: &str| Ok(Attest::Skipped(why.to_string()));
-    let version = Command::new("gh")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
+    let version = quiet("gh").arg("--version").output();
     let Ok(version) = version else {
         return skip(&format!(
             "install gh {}.{}.{}+ to also verify the build attestation",
@@ -102,23 +99,19 @@ fn attest(archive: &Path) -> Result<Attest, Failure> {
             ghver.0, ghver.1, ghver.2, MIN_GH.0, MIN_GH.1, MIN_GH.2
         ));
     }
-    let logged_in = Command::new("gh")
+    let logged_in = quiet("gh")
         .args(["auth", "status"])
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if !logged_in {
         return skip("run gh auth login to also verify the build attestation");
     }
-    let ok = Command::new("gh")
+    let ok = quiet("gh")
         .args(["attestation", "verify"])
         .arg(archive)
         .args(["--repo", REPO, "--cert-identity", SIGNER])
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if !ok {
@@ -145,11 +138,9 @@ pub(super) fn reported_version(bin: &Path) -> Option<String> {
         limit = Duration::from_millis(ms);
     }
     let deadline = Instant::now() + limit;
-    let mut child = Command::new(bin)
+    let mut child = quiet(bin)
         .arg("--version")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
