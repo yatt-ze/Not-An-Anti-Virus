@@ -7,10 +7,19 @@
 use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::beneath::ScanRoot;
+
+mod identity;
+mod origin;
+
+use identity::restricted_on_boot_volume;
+pub use identity::ObjectIdentity;
+use origin::anchor;
+pub use origin::{ContentSource, MemberLabel};
+pub(crate) use origin::{NestedZip, Origin};
 
 /// Cap on how much of a file is read into memory for content rules. Static
 /// analysis never needs the whole file, and an unbounded read of hostile input
@@ -25,121 +34,6 @@ pub const STREAM_CHUNK: usize = 1024 * 1024; // 1 MiB
 
 /// Most bytes [`ScanContext::for_each_window`] will stream in one call.
 pub const MAX_STREAM_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
-
-/// A best-effort stable identity for a file on disk, captured at load so an
-/// external check (codesign/spctl), which must run by path, can confirm the
-/// path still names the object read (§11.7). The re-check runs *after* the
-/// tool, so it narrows, not closes, that window. ctime catches an in-place
-/// rewrite with mtime restored and a rename swap-and-back (#380), down to the
-/// filesystem's timestamp granularity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ObjectIdentity {
-    pub dev: u64,
-    pub inode: u64,
-    pub size: u64,
-    pub mtime_secs: i64,
-    pub mtime_nanos: i64,
-    pub ctime_secs: i64,
-    pub ctime_nanos: i64,
-}
-
-impl ObjectIdentity {
-    /// Snapshot the identity of the file at `path`, or `None` if it can't be
-    /// stat'd (missing, permission, race).
-    pub fn of_path(path: &Path) -> Option<Self> {
-        Some(Self::from_metadata(&std::fs::metadata(path).ok()?))
-    }
-
-    fn from_metadata(md: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            dev: md.dev(),
-            inode: md.ino(),
-            size: md.size(),
-            mtime_secs: md.mtime(),
-            mtime_nanos: md.mtime_nsec(),
-            ctime_secs: md.ctime(),
-            ctime_nanos: md.ctime_nsec(),
-        }
-    }
-}
-
-/// Whether an opened file carries `SF_RESTRICTED` (SIP-protected) and lives
-/// on the same volume as `/`: a foreign volume's flags prove nothing.
-#[cfg(target_os = "macos")]
-fn restricted_on_boot_volume(md: &std::fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt;
-    const SF_RESTRICTED: u32 = 0x0008_0000;
-    static ROOT_DEV: OnceLock<Option<u64>> = OnceLock::new();
-    md.st_flags() & SF_RESTRICTED != 0
-        && *ROOT_DEV.get_or_init(|| std::fs::metadata("/").ok().map(|m| m.st_dev()))
-            == Some(md.st_dev())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn restricted_on_boot_volume(_md: &std::fs::Metadata) -> bool {
-    false
-}
-
-/// Where a [`ScanContext`]'s bytes came from. Rules must consult this before
-/// reading meaning into `path`: container-extracted content has no file behind
-/// it, so a filesystem check would be testing a label this crate invented.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentSource {
-    /// `path` names a real file read from disk.
-    File,
-    /// Bytes extracted from inside a container (§5.2, §6.1). `path` is a display
-    /// label like `installer.pkg!Scripts/preinstall` and names nothing on disk,
-    /// so path/filesystem rules must report `NotApplicable`.
-    Embedded,
-}
-
-/// Names a container member: shown as `container!member`, while rules that
-/// test the name read `member` alone (#420).
-#[derive(Debug, Clone)]
-pub struct MemberLabel {
-    container: PathBuf,
-    member: String,
-}
-
-impl MemberLabel {
-    pub fn new(container: &Path, member: impl Into<String>) -> Self {
-        MemberLabel {
-            container: container.to_path_buf(),
-            member: member.into(),
-        }
-    }
-
-    /// The member `name` beneath this one: `container!member/name`.
-    pub fn join(&self, name: &str) -> Self {
-        MemberLabel::new(&self.container, format!("{}/{name}", self.member))
-    }
-}
-
-/// Where a loaded file sits: `rel`, symlink-free, beneath a held root.
-#[derive(Debug, Clone)]
-pub(crate) struct Origin {
-    pub(crate) root: Arc<ScanRoot>,
-    pub(crate) rel: PathBuf,
-}
-
-/// Resolve `path` once (a named symlink is the caller's intent) and split it
-/// into its held parent and leaf name.
-fn anchor(path: &Path) -> Option<Origin> {
-    let real = path.canonicalize().ok()?;
-    let rel = PathBuf::from(real.file_name()?);
-    let root = Arc::new(ScanRoot::open(real.parent()?).ok()?);
-    Some(Origin { root, rel })
-}
-
-/// A nested zip's masked copy before masking, and the cut-line budget every
-/// nested copy in one zip read shares (§6.2, #492).
-pub(crate) struct NestedZip {
-    pub(crate) unmasked: Arc<crate::zip::Unmasked>,
-    /// Read then written back, not atomically: the members of one zip read
-    /// are scanned in turn by its visitor.
-    pub(crate) cut_budget: Arc<AtomicUsize>,
-}
 
 pub struct ScanContext {
     /// The file this content came from, or — when `source` is
