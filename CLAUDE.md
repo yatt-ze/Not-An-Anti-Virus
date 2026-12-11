@@ -61,6 +61,9 @@ New code follows these; existing code is being moved to match (#496–#499).
 - **Tests live in their own file.** A module's unit tests go in
   `<mod>/tests.rs`, declared with `#[cfg(test)] mod tests;`, not in an
   inline `mod tests { ... }` block (precedent: `xar/oracle_tests.rs`).
+- **A module with child files lives in `<mod>/mod.rs`**, never as
+  `<mod>.rs` beside a `<mod>/` directory — even when the only child is
+  `tests.rs`.
 - **One rule per file, named after its rule id** (`foo-bar` →
   `foo_bar.rs`). Code shared within a rule family goes in the family's
   `mod.rs` (e.g. `rules/codesign/mod.rs`); code shared across families gets
