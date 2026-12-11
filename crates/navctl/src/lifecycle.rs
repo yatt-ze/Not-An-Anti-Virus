@@ -8,9 +8,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::shellquote;
-use sha2::{Digest, Sha256};
 
 pub(crate) const RECEIPT_REL: &str = ".local/share/nav/install-receipt.json";
 pub(crate) const RECEIPT_MAX: u64 = 64 * 1024;
