@@ -1,10 +1,10 @@
 //! Removing the installer's PATH line from the user's rc file (§8, §13).
 
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use crate::fsutil::write_new_file;
 use crate::lifecycle::{io_text, san, Failure, Receipt};
 use crate::ui::Ui;
 
@@ -71,14 +71,7 @@ fn rewrite(path: &Path, data: &[u8], meta: &fs::Metadata) -> std::io::Result<()>
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(format!(".{name}.nav-uninstall.{}", std::process::id()));
     let result = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(data)?;
-        f.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o7777))?;
-        f.sync_all()?;
+        write_new_file(&tmp, data, Some(meta.mode() & 0o7777))?;
         fs::rename(&tmp, path)
     })();
     if result.is_err() {

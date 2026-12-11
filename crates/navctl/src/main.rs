@@ -6,6 +6,7 @@
 
 mod diskimage;
 mod exit;
+mod fsutil;
 mod lifecycle;
 mod output;
 mod render;

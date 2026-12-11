@@ -1,13 +1,13 @@
 //! Unpacking the download and writing the receipt and new files into place.
 
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use serde::Serialize;
 
+use crate::fsutil::{create_private_dir, write_new_file};
 use crate::lifecycle::{denied, io_text, san, sha256_file, Failure};
 
 use super::ctx::{Ctx, Managed};
@@ -46,9 +46,7 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let p = dir.join(format!("{SCRATCH_PREFIX}{}.{nanos}", std::process::id()));
-        let mut b = fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(&p)?;
+        create_private_dir(&p)?;
         Ok(Scratch(p))
     }
 }
@@ -94,18 +92,6 @@ pub(super) fn extract(archive: &Path, stage: &Path, asset: &str) -> Result<PathB
             "navctl in {asset} is not a regular file"
         ))),
     }
-}
-
-/// Writes `data` to `path` through a new file with mode 0600; the caller
-/// renames it into place.
-pub(super) fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(data)?;
-    f.sync_all()
 }
 
 /// Creates the staging directory in `dir`, with the failure `update` shows
@@ -194,7 +180,7 @@ pub(super) fn replace_binary(
     });
     let receipt_tmp =
         receipt_path.with_file_name(format!("{RECEIPT_TMP_PREFIX}{}", std::process::id()));
-    write_new(&receipt_tmp, text.as_bytes()).map_err(|e| {
+    write_new_file(&receipt_tmp, text.as_bytes(), None).map_err(|e| {
         let _ = fs::remove_file(&receipt_tmp);
         let shown = ctx.who.show(receipt_path.parent().unwrap_or(&receipt_path));
         let next = if denied(&e) {

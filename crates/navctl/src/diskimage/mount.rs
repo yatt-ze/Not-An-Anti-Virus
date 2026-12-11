@@ -2,8 +2,6 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-#[cfg(target_os = "macos")]
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,6 +9,9 @@ use nav_core::process::path_arg;
 #[cfg(target_os = "macos")]
 use nav_core::process::{run_capped, Captured};
 use nav_core::{scan_volumes, PlistValue, ScanBudget, TargetScan};
+
+#[cfg(target_os = "macos")]
+use crate::fsutil::create_private_dir;
 
 use super::attach::{efi_gap, parse_attach, Attached};
 use super::clone::clear_flags;
@@ -225,7 +226,7 @@ pub(super) fn merge_efi(
 fn mount_efi(n: usize, dev: &str, mounts: &Path) -> Result<Result<PathBuf, String>, String> {
     let made = random_hex().map(|r| mounts.join(format!("efi.{r}")));
     let Ok(mp) = made.and_then(|mp| {
-        std::fs::DirBuilder::new().mode(0o700).create(&mp)?;
+        create_private_dir(&mp)?;
         Ok(mp)
     }) else {
         return Ok(Err("could not create its mount point".into()));

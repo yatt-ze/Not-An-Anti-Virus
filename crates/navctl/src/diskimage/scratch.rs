@@ -3,11 +3,12 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use crate::fsutil::create_private_dir;
 use crate::lifecycle::{parse_pid, pid_alive};
 
 use super::hdiutil::{attachments, detach, Attachment};
@@ -26,7 +27,7 @@ const LOCK_PENDING: &str = "lock.new";
 /// reports mount points.
 pub(super) fn scratch_root() -> io::Result<PathBuf> {
     let root = user_temp_dir()?.join(SCRATCH_DIR_NAME);
-    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+    match create_private_dir(&root) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
@@ -73,7 +74,7 @@ fn user_temp_dir() -> io::Result<PathBuf> {
 /// directory while it holds the returned lock file.
 pub(super) fn create_run_dir(root: &Path) -> io::Result<(PathBuf, File)> {
     let dir = root.join(format!("{}-{}", std::process::id(), random_hex()?));
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    create_private_dir(&dir)?;
     match lock_run_dir(&dir) {
         Ok(lock) => Ok((dir, lock)),
         Err(e) => {
@@ -106,9 +107,7 @@ fn lock_run_dir(dir: &Path) -> io::Result<File> {
         return Err(io::Error::other("cannot lock the run directory"));
     }
     std::fs::rename(&pending, dir.join(LOCK_FILE))?;
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(dir.join(MOUNT_DIR))?;
+    create_private_dir(&dir.join(MOUNT_DIR))?;
     Ok(lock)
 }
 
