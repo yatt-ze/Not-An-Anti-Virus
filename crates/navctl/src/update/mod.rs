@@ -15,21 +15,17 @@ mod leftovers;
 mod tests;
 mod verify;
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::ExitCode;
 
 use crate::exit;
-use crate::lifecycle::{denied, io_text, load_receipt, san, sha256_file, Failure};
+use crate::lifecycle::{load_receipt, Failure};
 use crate::ui::Ui;
 
 use ctx::{require_current, resolve_ctx, Ctx};
-use fetch::{curl, latest_version, release_base, ARCHIVE_MAX, SUMS_MAX};
-use install::{extract, render_receipt, write_new, ReceiptOut, Scratch};
+use fetch::{download_release, latest_version};
+use install::{make_scratch, replace_binary, stage_binary};
 pub(crate) use leftovers::sweep_update_leftovers;
-use leftovers::RECEIPT_TMP_PREFIX;
-use verify::{attest, bad_download, reported_version, verify_checksum, Attest};
+use verify::verify_download;
 
 const REPO: &str = "yatt-ze/Not-An-Anti-Virus";
 const SCRIPT_URL: &str =
@@ -128,179 +124,17 @@ fn execute(ui: &Ui, check: bool, json: bool) -> Result<(), Failure> {
 
     let state = load_receipt(&ctx.who);
     let managed = require_current(&ctx, &state)?;
-    let r = managed.receipt;
     let exe = &ctx.exe;
     let dir = exe.parent().unwrap_or(exe);
     sweep_update_leftovers(&ctx.who, dir);
-    let scratch = Scratch::create(dir).map_err(|e| {
-        let next = if denied(&e) {
-            format!(
-                "Nothing was changed. Fix the permissions on {}, then run:",
-                ctx.who.show(dir)
-            )
-        } else {
-            "Nothing was changed. Fix that, then run:".into()
-        };
-        Failure::new(
-            format!(
-                "cannot write to {}: {}",
-                ctx.who.show(dir),
-                san(&io_text(&e))
-            ),
-            next,
-        )
-        .cmd(ctx.rerun(false))
-    })?;
+    let scratch = make_scratch(&ctx, dir)?;
 
     ui.head(&format!("Updating navctl {version} {} {latest}", arrow(ui)));
     let asset = format!("navctl-{latest}-{}.tar.gz", managed.target);
-    let (base, proto) = release_base(&latest);
-    let archive = scratch.0.join(&asset);
-    let sums = scratch.0.join("SHA256SUMS");
-    let fetch = |name: &str, dest: &Path, max: u64| {
-        let max = max.to_string();
-        curl(
-            &[
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                "900",
-                "--max-filesize",
-                &max,
-                "-o",
-                &dest.to_string_lossy(),
-                &format!("{base}/{name}"),
-            ],
-            proto,
-        )
-        .map(|_| ())
-        .map_err(|()| {
-            Failure::new(
-                format!("could not download {name}"),
-                "Nothing was changed. Check your connection, then run:",
-            )
-            .cmd(ctx.rerun(false))
-        })
-    };
-    fetch(&asset, &archive, ARCHIVE_MAX)?;
-    fetch("SHA256SUMS", &sums, SUMS_MAX)?;
-    let size = fs::metadata(&archive).map_or(0, |m| m.len());
-    ui.step(&format!(
-        "Downloaded {}",
-        Ui::paint(ui.out_color, "2", &format!("({:.1} MB)", size as f64 / 1e6))
-    ));
-    verify_checksum(&sums, &archive, &asset)?;
-    ui.step("Verified SHA-256 checksum");
-    match attest(&archive)? {
-        Attest::Verified => ui.step("Verified build attestation"),
-        Attest::Skipped(why) => ui.note(&format!("Only the checksum was checked ({why})")),
-    }
-    let staged = extract(&archive, &scratch.0.join("stage"), &asset)?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).map_err(|e| {
-        Failure::new(
-            format!("could not prepare the download: {}", san(&io_text(&e))),
-            "Nothing was changed.",
-        )
-    })?;
-    let reported = reported_version(&staged);
-    if reported.as_deref() != Some(&format!("navctl {latest}")) {
-        return Err(match reported {
-            Some(got) => bad_download(format!(
-                "downloaded navctl reports '{}', expected 'navctl {latest}'",
-                san(&got)
-            )),
-            None => Failure::new("the downloaded navctl does not run", "Nothing was changed."),
-        });
-    }
-    let sha = sha256_file(&staged).map_err(|e| {
-        Failure::new(
-            format!("could not read the download: {}", san(&io_text(&e))),
-            "Nothing was changed.",
-        )
-    })?;
-
-    // The new receipt is staged first so that nothing after the binary
-    // rename can fail for want of space or permission.
-    let receipt_path = ctx.who.receipt_path();
-    let binary_path = exe.to_string_lossy();
-    let text = render_receipt(&ReceiptOut {
-        schema: 1,
-        version: &latest,
-        target: managed.target,
-        binary_path: &binary_path,
-        binary_sha256: &sha,
-        path_edit: r.path_edit.as_deref(),
-    });
-    let receipt_tmp =
-        receipt_path.with_file_name(format!("{RECEIPT_TMP_PREFIX}{}", std::process::id()));
-    write_new(&receipt_tmp, text.as_bytes()).map_err(|e| {
-        let _ = fs::remove_file(&receipt_tmp);
-        let shown = ctx.who.show(receipt_path.parent().unwrap_or(&receipt_path));
-        let next = if denied(&e) {
-            format!("Nothing was changed. Fix the permissions on {shown}, then run:")
-        } else {
-            "Nothing was changed. Fix that, then run:".into()
-        };
-        Failure::new(
-            format!("cannot write the install receipt: {}", san(&io_text(&e))),
-            next,
-        )
-        .cmd(ctx.rerun(false))
-    })?;
-    let drop_tmp = |_: &Failure| {
-        let _ = fs::remove_file(&receipt_tmp);
-    };
-
-    // Keep the old binary reachable until the receipt is in place.
-    let backup = scratch.0.join("old");
-    if let Err(e) = fs::hard_link(exe, &backup).or_else(|_| fs::copy(exe, &backup).map(|_| ())) {
-        let f = Failure::new(
-            format!(
-                "could not back up the current navctl: {}",
-                san(&io_text(&e))
-            ),
-            "Nothing was changed. Fix that, then run:",
-        )
-        .cmd(ctx.rerun(false));
-        drop_tmp(&f);
-        return Err(f);
-    }
-    if let Err(e) = fs::rename(&staged, exe) {
-        let next = if denied(&e) {
-            format!(
-                "Nothing was changed. Fix the permissions on {}, then run:",
-                ctx.who.show(dir)
-            )
-        } else {
-            "Nothing was changed. Fix that, then run:".into()
-        };
-        let f = Failure::new(
-            format!(
-                "could not replace {}: {}",
-                ctx.who.show(exe),
-                san(&io_text(&e))
-            ),
-            next,
-        )
-        .cmd(ctx.rerun(false));
-        drop_tmp(&f);
-        return Err(f);
-    }
-    if let Err(e) = fs::rename(&receipt_tmp, &receipt_path) {
-        let _ = fs::remove_file(&receipt_tmp);
-        let restored = fs::rename(&backup, exe).is_ok();
-        let msg = format!("could not write the install receipt: {}", san(&io_text(&e)));
-        return Err(if restored {
-            Failure::new(msg, "The old navctl was restored. Fix that, then run:")
-                .cmd(ctx.rerun(false))
-        } else {
-            Failure::new(
-                msg,
-                "The new navctl is in place but the receipt is stale. Reinstall with:",
-            )
-            .cmd(ctx.reinstall_cmd())
-        });
-    }
+    let (archive, sums) = download_release(&ctx, ui, &scratch.0, &asset, &latest)?;
+    verify_download(ui, &archive, &sums, &asset)?;
+    let (staged, sha) = stage_binary(&archive, &scratch.0, &asset, &latest)?;
+    replace_binary(&ctx, &managed, &latest, &staged, &sha, &scratch.0)?;
     ui.step(&format!("Replaced {}", ctx.who.show(exe)));
     ui.out("");
     ui.head(&format!("Updated navctl {version} {} {latest}", arrow(ui)));

@@ -2,16 +2,17 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-use crate::lifecycle::{io_text, san, Failure};
+use crate::lifecycle::{denied, io_text, san, sha256_file, Failure};
 
-use super::leftovers::SCRATCH_PREFIX;
-use super::verify::bad_download;
+use super::ctx::{Ctx, Managed};
+use super::leftovers::{RECEIPT_TMP_PREFIX, SCRATCH_PREFIX};
+use super::verify::{bad_download, reported_version};
 
 const TAR: &str = "/usr/bin/tar";
 
@@ -111,4 +112,161 @@ pub(super) fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
         .open(path)?;
     f.write_all(data)?;
     f.sync_all()
+}
+
+/// Creates the staging directory in `dir`, with the failure `update` shows
+/// when it cannot.
+pub(super) fn make_scratch(ctx: &Ctx, dir: &Path) -> Result<Scratch, Failure> {
+    Scratch::create(dir).map_err(|e| {
+        let next = if denied(&e) {
+            format!(
+                "Nothing was changed. Fix the permissions on {}, then run:",
+                ctx.who.show(dir)
+            )
+        } else {
+            "Nothing was changed. Fix that, then run:".into()
+        };
+        Failure::new(
+            format!(
+                "cannot write to {}: {}",
+                ctx.who.show(dir),
+                san(&io_text(&e))
+            ),
+            next,
+        )
+        .cmd(ctx.rerun(false))
+    })
+}
+
+/// Unpacks the archive under `scratch/stage`, checks the binary reports
+/// `navctl {latest}`, and returns its path and SHA-256. Nothing outside
+/// `scratch` is touched.
+pub(super) fn stage_binary(
+    archive: &Path,
+    scratch: &Path,
+    asset: &str,
+    latest: &str,
+) -> Result<(PathBuf, String), Failure> {
+    let staged = extract(archive, &scratch.join("stage"), asset)?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).map_err(|e| {
+        Failure::new(
+            format!("could not prepare the download: {}", san(&io_text(&e))),
+            "Nothing was changed.",
+        )
+    })?;
+    let reported = reported_version(&staged);
+    if reported.as_deref() != Some(&format!("navctl {latest}")) {
+        return Err(match reported {
+            Some(got) => bad_download(format!(
+                "downloaded navctl reports '{}', expected 'navctl {latest}'",
+                san(&got)
+            )),
+            None => Failure::new("the downloaded navctl does not run", "Nothing was changed."),
+        });
+    }
+    let sha = sha256_file(&staged).map_err(|e| {
+        Failure::new(
+            format!("could not read the download: {}", san(&io_text(&e))),
+            "Nothing was changed.",
+        )
+    })?;
+    Ok((staged, sha))
+}
+
+/// Swaps `staged` in for the running binary and rewrites the receipt last,
+/// keeping the old binary in `scratch` until the receipt is in place; on a
+/// failed receipt rename the old binary is put back.
+pub(super) fn replace_binary(
+    ctx: &Ctx,
+    managed: &Managed,
+    latest: &str,
+    staged: &Path,
+    sha: &str,
+    scratch: &Path,
+) -> Result<(), Failure> {
+    let exe = &ctx.exe;
+    let dir = exe.parent().unwrap_or(exe);
+    // The new receipt is staged first so that nothing after the binary
+    // rename can fail for want of space or permission.
+    let receipt_path = ctx.who.receipt_path();
+    let binary_path = exe.to_string_lossy();
+    let text = render_receipt(&ReceiptOut {
+        schema: 1,
+        version: latest,
+        target: managed.target,
+        binary_path: &binary_path,
+        binary_sha256: sha,
+        path_edit: managed.receipt.path_edit.as_deref(),
+    });
+    let receipt_tmp =
+        receipt_path.with_file_name(format!("{RECEIPT_TMP_PREFIX}{}", std::process::id()));
+    write_new(&receipt_tmp, text.as_bytes()).map_err(|e| {
+        let _ = fs::remove_file(&receipt_tmp);
+        let shown = ctx.who.show(receipt_path.parent().unwrap_or(&receipt_path));
+        let next = if denied(&e) {
+            format!("Nothing was changed. Fix the permissions on {shown}, then run:")
+        } else {
+            "Nothing was changed. Fix that, then run:".into()
+        };
+        Failure::new(
+            format!("cannot write the install receipt: {}", san(&io_text(&e))),
+            next,
+        )
+        .cmd(ctx.rerun(false))
+    })?;
+    let drop_tmp = |_: &Failure| {
+        let _ = fs::remove_file(&receipt_tmp);
+    };
+
+    // Keep the old binary reachable until the receipt is in place.
+    let backup = scratch.join("old");
+    if let Err(e) = fs::hard_link(exe, &backup).or_else(|_| fs::copy(exe, &backup).map(|_| ())) {
+        let f = Failure::new(
+            format!(
+                "could not back up the current navctl: {}",
+                san(&io_text(&e))
+            ),
+            "Nothing was changed. Fix that, then run:",
+        )
+        .cmd(ctx.rerun(false));
+        drop_tmp(&f);
+        return Err(f);
+    }
+    if let Err(e) = fs::rename(staged, exe) {
+        let next = if denied(&e) {
+            format!(
+                "Nothing was changed. Fix the permissions on {}, then run:",
+                ctx.who.show(dir)
+            )
+        } else {
+            "Nothing was changed. Fix that, then run:".into()
+        };
+        let f = Failure::new(
+            format!(
+                "could not replace {}: {}",
+                ctx.who.show(exe),
+                san(&io_text(&e))
+            ),
+            next,
+        )
+        .cmd(ctx.rerun(false));
+        drop_tmp(&f);
+        return Err(f);
+    }
+    if let Err(e) = fs::rename(&receipt_tmp, &receipt_path) {
+        let _ = fs::remove_file(&receipt_tmp);
+        let restored = fs::rename(&backup, exe).is_ok();
+        let msg = format!("could not write the install receipt: {}", san(&io_text(&e)));
+        return Err(if restored {
+            Failure::new(msg, "The old navctl was restored. Fix that, then run:")
+                .cmd(ctx.rerun(false))
+        } else {
+            Failure::new(
+                msg,
+                "The new navctl is in place but the receipt is stale. Reinstall with:",
+            )
+            .cmd(ctx.reinstall_cmd())
+        });
+    }
+    Ok(())
 }

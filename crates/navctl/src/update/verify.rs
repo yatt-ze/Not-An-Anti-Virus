@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::lifecycle::{io_text, san, sha256_file, Failure};
+use crate::ui::Ui;
 
 use super::{parse_version, REPO, REPORT_URL};
 
@@ -32,7 +33,7 @@ fn is_hex_digest(s: &str) -> bool {
 }
 
 /// Checks the archive against the one `SHA256SUMS` line naming `asset`.
-pub(super) fn verify_checksum(sums: &Path, archive: &Path, asset: &str) -> Result<(), Failure> {
+fn verify_checksum(sums: &Path, archive: &Path, asset: &str) -> Result<(), Failure> {
     let text =
         fs::read_to_string(sums).map_err(|_| bad_download("SHA256SUMS is not text".into()))?;
     let mut wants = text.lines().filter_map(|l| {
@@ -64,13 +65,13 @@ pub(super) fn verify_checksum(sums: &Path, archive: &Path, asset: &str) -> Resul
 }
 
 /// What the attestation check did.
-pub(super) enum Attest {
+enum Attest {
     Verified,
     /// Not run; the text says what would enable it.
     Skipped(String),
 }
 
-pub(super) fn attest(archive: &Path) -> Result<Attest, Failure> {
+fn attest(archive: &Path) -> Result<Attest, Failure> {
     let skip = |why: &str| Ok(Attest::Skipped(why.to_string()));
     let version = Command::new("gh")
         .arg("--version")
@@ -174,4 +175,21 @@ pub(super) fn reported_version(bin: &Path) -> Option<String> {
     status
         .success()
         .then(|| String::from_utf8_lossy(&buf).trim_end().to_string())
+}
+
+/// Checks the archive against `SHA256SUMS`, then its build attestation when
+/// `gh` can, reporting each step on `ui`.
+pub(super) fn verify_download(
+    ui: &Ui,
+    archive: &Path,
+    sums: &Path,
+    asset: &str,
+) -> Result<(), Failure> {
+    verify_checksum(sums, archive, asset)?;
+    ui.step("Verified SHA-256 checksum");
+    match attest(archive)? {
+        Attest::Verified => ui.step("Verified build attestation"),
+        Attest::Skipped(why) => ui.note(&format!("Only the checksum was checked ({why})")),
+    }
+    Ok(())
 }
