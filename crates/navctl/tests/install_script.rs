@@ -9,6 +9,9 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+mod common;
+use common::{err, out, script};
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ARM: &str = "aarch64-apple-darwin";
 const X86: &str = "x86_64-apple-darwin";
@@ -79,21 +82,8 @@ fn run_pty(cmd: &mut Command, answer: &str) -> (bool, String) {
     (ok, text.replace("\r\n", "\n"))
 }
 
-fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn run(cmd: &mut Command) -> Output {
     cmd.output().unwrap()
-}
-
-fn out(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn err(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 fn mode(p: &Path) -> u32 {
