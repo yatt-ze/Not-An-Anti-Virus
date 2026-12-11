@@ -615,7 +615,7 @@ fn golden_path() -> PathBuf {
 /// or introducing an unexpectedly high-severity signal.
 ///
 /// Gated to macOS: off-macOS the codesign/spctl rules return
-/// `RuleOutcome::NotApplicable` (scanner.md §5.2), so scans come back
+/// `RuleOutcome::NotApplicable` (§5.2), so scans come back
 /// `Partial` rather than `Complete`, and Mach-O/`.app`/`.pkg` fixtures would
 /// snapshot differently than on the real target platform (roadmap.md §12
 /// treats a golden-file format as Phase 0a scaffolding, on the assumption

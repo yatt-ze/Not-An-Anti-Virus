@@ -175,7 +175,7 @@ All Boundary: a user-chosen tool path runs that binary, and the service paths ar
 | Opt-in auto-quarantine | scanner.md §7 | Boundary (acts on files without confirmation) |
 | Allowlist / denylist | scanner.md §8; roadmap.md Phase 3 | Detection |
 | Container limits (defaults in the §6.2 table; config ranges not yet chosen, #196) | scanner.md §6.2 | Resource |
-| Opt-in `CloudFeedProvider` | scanner.md | Privacy |
+| Opt-in `CloudFeedProvider` | heuristics.md §5.6 | Privacy |
 | Full process args (redaction opt-out) | platform.md | Privacy |
 | Event log retention | roadmap.md Phase 3 | Privacy |
 | Notification opt-out | platform.md §9.2 | Operational |
