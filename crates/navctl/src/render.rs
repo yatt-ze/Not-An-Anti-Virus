@@ -564,8 +564,36 @@ fn dim_all(style: Style, lines: Vec<String>) -> Vec<String> {
 /// `scan` of a folder: results grouped by tier, then notes.
 pub fn scan_folder(view: &View, verbose: bool) -> String {
     let style = view.style;
-    let results = &view.scan.results;
-    let mut by_tier: Vec<(Tier, Vec<&ScanResult>)> = Vec::new();
+    let by_tier = group_by_tier(view);
+    let w = path_column_width(view, &by_tier, verbose);
+    let mut blocks = vec![vec![format!(
+        "Scanned {} in {}",
+        files(view.scan.results.len()),
+        view.root()
+    )]];
+    blocks.extend(tier_blocks(view, &by_tier, verbose, w));
+    // A row shows one reason; point to the rest.
+    let scored = by_tier
+        .iter()
+        .filter(|(t, _)| rows_shown(*t, verbose))
+        .any(|(_, rs)| rs.iter().any(|r| r.score > 0));
+    if scored {
+        let next = Next {
+            text: "Every reason behind a score: ".into(),
+            cmd: Some("navctl rules test <file>".into()),
+        };
+        blocks.push(vec![next.render(style)]);
+    }
+    blocks.push(target_notes(view, true));
+    join_blocks(blocks)
+}
+
+/// A tier and its results, worst score first.
+type TierGroup<'a> = (Tier, Vec<&'a ScanResult>);
+
+/// The non-empty tiers of `view`'s results, most serious first.
+fn group_by_tier<'a>(view: &View<'a>) -> Vec<TierGroup<'a>> {
+    let mut by_tier = Vec::new();
     for tier in [
         Tier::HighRisk,
         Tier::Suspicious,
@@ -573,30 +601,45 @@ pub fn scan_folder(view: &View, verbose: bool) -> String {
         Tier::Minor,
         Tier::Clean,
     ] {
-        let mut rs: Vec<&ScanResult> = results.iter().filter(|r| Tier::of(r) == tier).collect();
+        let mut rs: Vec<&ScanResult> = view
+            .scan
+            .results
+            .iter()
+            .filter(|r| Tier::of(r) == tier)
+            .collect();
         rs.sort_by_key(|r| (Reverse(r.score), view.label(&r.path)));
         if !rs.is_empty() {
             by_tier.push((tier, rs));
         }
     }
-    let rows_shown = |t: Tier| t != Tier::Clean && (t != Tier::Minor || verbose);
-    let w = by_tier
+    by_tier
+}
+
+/// Whether a folder `scan` lists `t`'s files as rows.
+fn rows_shown(t: Tier, verbose: bool) -> bool {
+    t != Tier::Clean && (t != Tier::Minor || verbose)
+}
+
+/// Width of the path column: the longest listed label, capped.
+fn path_column_width(view: &View, by_tier: &[TierGroup], verbose: bool) -> usize {
+    by_tier
         .iter()
-        .filter(|(t, _)| rows_shown(*t))
+        .filter(|(t, _)| rows_shown(*t, verbose))
         .flat_map(|(_, rs)| rs.iter().map(|r| width(&view.label(&r.path))))
         .max()
         .unwrap_or(0)
-        .min(PATH_CAP);
+        .min(PATH_CAP)
+}
 
-    let mut blocks = vec![vec![format!(
-        "Scanned {} in {}",
-        files(results.len()),
-        view.root()
-    )]];
+/// A block per listed tier, the `--verbose` clean list, then one block of
+/// one-line summaries for the tiers not listed.
+fn tier_blocks(view: &View, by_tier: &[TierGroup], verbose: bool, w: usize) -> Vec<Vec<String>> {
+    let style = view.style;
+    let mut blocks = Vec::new();
     let mut tail = Vec::new();
-    for (tier, rs) in &by_tier {
+    for (tier, rs) in by_tier {
         let n = rs.len();
-        if rows_shown(*tier) {
+        if rows_shown(*tier, verbose) {
             let mut lines =
                 vec![tier.lead(style, &format!("{} - {}", tier.group_word(), files(n)))];
             lines.extend(folder_rows(view, *tier, rs, w));
@@ -623,20 +666,7 @@ pub fn scan_folder(view: &View, verbose: bool) -> String {
         }
     }
     blocks.push(tail);
-    // A row shows one reason; point to the rest.
-    let scored = by_tier
-        .iter()
-        .filter(|(t, _)| rows_shown(*t))
-        .any(|(_, rs)| rs.iter().any(|r| r.score > 0));
-    if scored {
-        let next = Next {
-            text: "Every reason behind a score: ".into(),
-            cmd: Some("navctl rules test <file>".into()),
-        };
-        blocks.push(vec![next.render(style)]);
-    }
-    blocks.push(target_notes(view, true));
-    join_blocks(blocks)
+    blocks
 }
 
 /// Rows of one folder group: path column, then reason (and score), or the
@@ -719,12 +749,11 @@ pub fn scan_unit(view: &View, verbose: bool) -> String {
     } else {
         "app"
     };
-    let n = scan.results.len();
     if tier == Tier::Clean && !verbose {
         let line = format!(
             "{} {}",
             headline(view, tier, &root, false),
-            style.dim(&format!("({unit}, {})", files(n)))
+            style.dim(&format!("({unit}, {})", files(scan.results.len())))
         );
         return join_blocks(vec![
             vec![line],
@@ -733,8 +762,22 @@ pub fn scan_unit(view: &View, verbose: bool) -> String {
     }
     let tagged = tier.alert() && view.unit_incomplete();
     let mut lines = vec![headline(view, tier, &root, tagged)];
+    lines.extend(unit_member_lines(view, unit, verbose));
+    if tier.alert() {
+        lines.push(format!(
+            "  Full breakdown: {}",
+            style.paint("36", &terminal_safe(&command("rules test", &scan.root)))
+        ));
+    }
+    join_blocks(vec![lines, target_notes(view, bundle_links(view, verbose))])
+}
+
+/// The summary line of a bundle or image, then the members it lists and
+/// the counts of the ones it does not.
+fn unit_member_lines(view: &View, unit: &str, verbose: bool) -> Vec<String> {
+    let scan = view.scan;
     let by = |t: Tier| scan.results.iter().filter(|r| Tier::of(r) == t).count();
-    let mut summary = format!("{}, {}", capital(unit), files(n));
+    let mut summary = format!("{}, {}", capital(unit), files(scan.results.len()));
     for t in [Tier::HighRisk, Tier::Suspicious, Tier::NotChecked] {
         match (t, by(t)) {
             (_, 0) => {}
@@ -751,7 +794,7 @@ pub fn scan_unit(view: &View, verbose: bool) -> String {
         .collect();
     members.sort_by_key(|r| (Tier::of(r), Reverse(r.score), view.label(&r.path)));
     let colon = if members.is_empty() { "" } else { ":" };
-    lines.push(format!("  {summary}{colon}"));
+    let mut lines = vec![format!("  {summary}{colon}")];
     for r in &members {
         lines.push(format!("  {}", view.name(r)));
         lines.extend(member_lines(view, r));
@@ -774,13 +817,7 @@ pub fn scan_unit(view: &View, verbose: bool) -> String {
             lines.extend(clean.iter().map(|r| format!("    {}", view.name(r))));
         }
     }
-    if tier.alert() {
-        lines.push(format!(
-            "  Full breakdown: {}",
-            style.paint("36", &terminal_safe(&command("rules test", &scan.root)))
-        ));
-    }
-    join_blocks(vec![lines, target_notes(view, bundle_links(view, verbose))])
+    lines
 }
 
 /// Links that stay inside a bundle or image are noted only with `--verbose`.
@@ -854,7 +891,6 @@ fn file_body(view: &View, r: &ScanResult, tier: Tier) -> Vec<String> {
 pub fn rules_test(view: &View) -> String {
     let scan = view.scan;
     let style = view.style;
-    let single = scan.kind == TargetKind::File && view.image.is_none();
     let tier = view.unit_tier();
     let worst = scan.worst().expect("non-empty results");
     let completeness = match worst.completeness {
@@ -864,23 +900,8 @@ pub fn rules_test(view: &View) -> String {
     let dot = style.dot();
     let completeness = format!("completeness {}", completeness_str(completeness));
 
-    if single {
-        let r = &scan.results[0];
-        let mut head = vec![
-            headline(
-                view,
-                tier,
-                &view.root(),
-                tier.alert() && view.unit_incomplete(),
-            ),
-            style.dim(&format!("  Score {} {dot} {completeness}", r.score)),
-        ];
-        let body = block_body(view, r, 2);
-        if !body.is_empty() {
-            head.push(String::new());
-            head.extend(body);
-        }
-        return join_blocks(vec![head, target_notes(view, true)]);
+    if scan.kind == TargetKind::File && view.image.is_none() {
+        return rules_test_file(view, tier, &completeness);
     }
 
     let unit = match (view.image, scan.kind) {
@@ -904,14 +925,52 @@ pub fn rules_test(view: &View) -> String {
             worst.score
         )),
     ];
+    let mut blocks = vec![head];
+    blocks.extend(rules_test_blocks(view));
+    blocks.push(target_notes(view, true));
+    blocks.push(dim_all(
+        style,
+        vec![format!(
+            "The score is the worst file's, never a sum. Suspicious from \
+             {MEDIUM_SCORE_THRESHOLD}; high risk from {HIGH_SCORE_THRESHOLD} with two kinds of evidence."
+        )],
+    ));
+    join_blocks(blocks)
+}
 
+/// `rules test` of a single file: the headline and its full breakdown.
+fn rules_test_file(view: &View, tier: Tier, completeness: &str) -> String {
+    let r = &view.scan.results[0];
+    let dot = view.style.dot();
+    let mut head = vec![
+        headline(
+            view,
+            tier,
+            &view.root(),
+            tier.alert() && view.unit_incomplete(),
+        ),
+        view.style
+            .dim(&format!("  Score {} {dot} {completeness}", r.score)),
+    ];
+    let body = block_body(view, r, 2);
+    if !body.is_empty() {
+        head.push(String::new());
+        head.extend(body);
+    }
+    join_blocks(vec![head, target_notes(view, true)])
+}
+
+/// A block per file with findings, worst first, then the clean names.
+fn rules_test_blocks(view: &View) -> Vec<Vec<String>> {
+    let scan = view.scan;
+    let style = view.style;
     let mut shown: Vec<&ScanResult> = scan
         .results
         .iter()
         .filter(|r| Tier::of(r) != Tier::Clean)
         .collect();
     shown.sort_by_key(|r| (Tier::of(r), Reverse(r.score), view.label(&r.path)));
-    let mut blocks = vec![head];
+    let mut blocks = Vec::new();
     for r in shown {
         let t = Tier::of(r);
         let title = format!(
@@ -932,15 +991,7 @@ pub fn rules_test(view: &View) -> String {
     if !clean.is_empty() {
         blocks.push(wrapped(&format!("No findings ({}): ", clean.len()), &clean));
     }
-    blocks.push(target_notes(view, true));
-    blocks.push(dim_all(
-        style,
-        vec![format!(
-            "The score is the worst file's, never a sum. Suspicious from \
-             {MEDIUM_SCORE_THRESHOLD}; high risk from {HIGH_SCORE_THRESHOLD} with two kinds of evidence."
-        )],
-    ));
-    join_blocks(blocks)
+    blocks
 }
 
 /// A file's `+W  rule-id` entries with their indicators, then what was not
