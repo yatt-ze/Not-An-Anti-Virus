@@ -3,7 +3,7 @@
 //! only: Terminal-preferences scripts end the same way. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use super::strings::{can_stream, scan_hits};
+use super::text_scan::{can_stream, scan_hits};
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
@@ -20,7 +20,7 @@ const MAX_OPTION_LEN: usize = 8;
 /// Longest match in bytes; it must fit in a stream window's overlap.
 const MAX_MATCH: usize =
     7 + MAX_BLANKS + MAX_OPTIONS * (1 + MAX_OPTION_LEN + MAX_BLANKS) + 1 + "Terminal".len() + 1;
-const _: () = assert!(MAX_MATCH < super::strings::STREAM_OVERLAP);
+const _: () = assert!(MAX_MATCH < super::text_scan::STREAM_OVERLAP);
 
 /// Whether a `killall`/`pkill Terminal` has been seen.
 #[derive(Clone, Default)]
