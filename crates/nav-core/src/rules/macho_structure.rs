@@ -555,8 +555,7 @@ mod tests {
     use crate::context::{ScanContext, MAX_CONTENT_BYTES};
     use crate::macho::tests_support::{
         synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
-        synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, synth_macho_dyld_env_signed, DYLD_INJECTION_DER,
+        synth_macho_dyld_env, synth_macho_dyld_env_signed, Thin, DYLD_INJECTION_DER,
     };
     use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
     use crate::test_support::write_temp_file;
@@ -948,8 +947,11 @@ mod tests {
             <key>com.apple.security.cs.disable-library-validation</key><true/>
         </dict></plist>"#;
 
-        let (adhoc, _, _) =
-            synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, Some(xml), Some(CS_ADHOC));
+        let (adhoc, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         let adhoc_sig = MachOStructureRule
             .evaluate(&ctx_for(adhoc))
             .unwrap()
@@ -960,15 +962,11 @@ mod tests {
         // CS_ADHOC clear, but no non-empty CMS blob backing the signature —
         // the ad-hoc bit alone isn't the whole story; a signer that never
         // attached a real identity is still ad-hoc (#37).
-        let (claimed_identity, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"code",
-            &[],
-            &[],
-            true,
-            Some(xml),
-            &[(0, 0)], // slot 0, flags=0 — no CS_ADHOC bit, but no CMS blob either
-            None,
-        );
+        let (claimed_identity, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cds(&[(0, 0)]) // slot 0, flags=0 — no CS_ADHOC bit, but no CMS blob either
+            .build();
         let claimed_identity_sig = MachOStructureRule
             .evaluate(&ctx_for(claimed_identity))
             .unwrap()
@@ -980,15 +978,12 @@ mod tests {
         assert!(claimed_identity_sig.description.contains("ad-hoc"));
 
         // CS_ADHOC clear AND a non-empty CMS blob: a genuine identity signature.
-        let (identity, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"code",
-            &[],
-            &[],
-            true,
-            Some(xml),
-            &[(0, 0)],
-            Some(4),
-        );
+        let (identity, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cds(&[(0, 0)])
+            .cms(Some(4))
+            .build();
         let identity_sig = MachOStructureRule
             .evaluate(&ctx_for(identity))
             .unwrap()
@@ -1015,15 +1010,12 @@ mod tests {
 
     #[test]
     fn anchored_real_identity_entitlements_are_capped_in_total() {
-        let (image, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"code",
-            &[],
-            &[],
-            true,
-            Some(THREE_ENTITLEMENTS),
-            &[(0, 0)],
-            Some(4),
-        );
+        let (image, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(THREE_ENTITLEMENTS))
+            .cds(&[(0, 0)])
+            .cms(Some(4))
+            .build();
         let sig = MachOStructureRule
             .evaluate_with(&ctx_for(image), || true)
             .unwrap()
@@ -1039,15 +1031,12 @@ mod tests {
     #[test]
     fn unanchored_or_unknown_identity_entitlements_are_not_capped() {
         // A CMS blob that doesn't verify to an Apple anchor (e.g. self-signed).
-        let (cms, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"code",
-            &[],
-            &[],
-            true,
-            Some(THREE_ENTITLEMENTS),
-            &[(0, 0)],
-            Some(4),
-        );
+        let (cms, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(THREE_ENTITLEMENTS))
+            .cds(&[(0, 0)])
+            .cms(Some(4))
+            .build();
         let sig = MachOStructureRule
             .evaluate_with(&ctx_for(cms), || false)
             .unwrap()
@@ -1082,8 +1071,11 @@ mod tests {
             <key>com.apple.security.cs.disable-library-validation</key><true/>
             <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
         </dict></plist>"#;
-        let (image, _, _) =
-            synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, Some(xml), Some(CS_ADHOC));
+        let (image, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         let sig = MachOStructureRule
             .evaluate(&ctx_for(image))
             .unwrap()
@@ -1101,23 +1093,17 @@ mod tests {
             <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
             <key>com.apple.security.cs.disable-executable-page-protection</key><true/>
         </dict></plist>"#;
-        let (adhoc, _, _) = synth_macho_64_full_with_cd_flags(
-            b"aaaa",
-            &[],
-            &[],
-            true,
-            Some(adhoc_xml),
-            Some(CS_ADHOC),
-        );
-        let (signed, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"bbbb",
-            &[],
-            &[],
-            true,
-            Some(signed_xml),
-            &[(0, 0)],
-            Some(4),
-        );
+        let (adhoc, _, _) = Thin::new(b"aaaa")
+            .signed(true)
+            .entitlements(Some(adhoc_xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
+        let (signed, _, _) = Thin::new(b"bbbb")
+            .signed(true)
+            .entitlements(Some(signed_xml))
+            .cds(&[(0, 0)])
+            .cms(Some(4))
+            .build();
         let fat = synth_fat(&[&adhoc, &signed]);
         let sig = MachOStructureRule
             .evaluate_with(&ctx_for(fat), || true)
@@ -1137,8 +1123,11 @@ mod tests {
         let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
             <key>com.apple.security.get-task-allow</key><true/>
         </dict></plist>"#;
-        let (image, _, _) =
-            synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, Some(xml), Some(CS_ADHOC));
+        let (image, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         assert!(matches!(
             MachOStructureRule.evaluate(&ctx_for(image)),
             Ok(None)
@@ -1152,15 +1141,12 @@ mod tests {
         let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
             <key>com.apple.security.get-task-allow</key><true/>
         </dict></plist>"#;
-        let (image, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"code",
-            &[],
-            &[],
-            true,
-            Some(xml),
-            &[(0, 0)], // slot 0, flags=0 — no CS_ADHOC bit
-            Some(4),   // and a non-empty CMS blob — a confirmed real identity
-        );
+        let (image, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cds(&[(0, 0)]) // slot 0, flags=0 — no CS_ADHOC bit
+            .cms(Some(4)) // and a non-empty CMS blob — a confirmed real identity
+            .build();
         let sig = MachOStructureRule
             .evaluate(&ctx_for(image))
             .unwrap()
@@ -1175,8 +1161,11 @@ mod tests {
             <key>com.apple.security.cs.disable-library-validation</key><true/>
             <key>com.apple.security.get-task-allow</key><true/>
         </dict></plist>"#;
-        let (image, _, _) =
-            synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, Some(xml), Some(CS_ADHOC));
+        let (image, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         let sig = MachOStructureRule
             .evaluate(&ctx_for(image))
             .unwrap()
@@ -1211,15 +1200,11 @@ mod tests {
         let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
             <key>com.apple.security.get-task-allow</key><true/>
         </dict></plist>"#;
-        let (image, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"code",
-            &[],
-            &[],
-            true,
-            Some(xml),
-            &[(0, 0)],
-            None,
-        );
+        let (image, _, _) = Thin::new(b"code")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cds(&[(0, 0)])
+            .build();
         assert!(matches!(
             MachOStructureRule.evaluate(&ctx_for(image)),
             Ok(None)
@@ -1471,10 +1456,16 @@ mod tests {
         let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
             <key>com.apple.security.cs.disable-library-validation</key><true/>
         </dict></plist>"#;
-        let (a, _, _) =
-            synth_macho_64_full_with_cd_flags(b"aaaa", &[], &[], true, Some(xml), Some(CS_ADHOC));
-        let (b, _, _) =
-            synth_macho_64_full_with_cd_flags(b"bbbb", &[], &[], true, Some(xml), Some(CS_ADHOC));
+        let (a, _, _) = Thin::new(b"aaaa")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
+        let (b, _, _) = Thin::new(b"bbbb")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         let fat = synth_fat(&[&a, &b]);
 
         let sig = MachOStructureRule
@@ -1496,17 +1487,17 @@ mod tests {
         let xml = br#"<?xml version="1.0"?><plist version="1.0"><dict>
             <key>com.apple.security.cs.disable-library-validation</key><true/>
         </dict></plist>"#;
-        let (adhoc, _, _) =
-            synth_macho_64_full_with_cd_flags(b"aaaa", &[], &[], true, Some(xml), Some(CS_ADHOC));
-        let (identity, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"bbbb",
-            &[],
-            &[],
-            true,
-            Some(xml),
-            &[(0, 0)], // slot 0, flags=0
-            Some(4),   // non-empty CMS blob — a confirmed real identity
-        );
+        let (adhoc, _, _) = Thin::new(b"aaaa")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
+        let (identity, _, _) = Thin::new(b"bbbb")
+            .signed(true)
+            .entitlements(Some(xml))
+            .cds(&[(0, 0)]) // slot 0, flags=0
+            .cms(Some(4)) // non-empty CMS blob — a confirmed real identity
+            .build();
         let fat = synth_fat(&[&adhoc, &identity]);
 
         let sig = MachOStructureRule
@@ -1596,8 +1587,11 @@ mod tests {
             <key>com.apple.security.cs.disable-library-validation</key><true/>
         </dict></plist>"#;
         let padding = vec![0u8; MAX_CONTENT_BYTES + 4096];
-        let (bytes, _, sig_off) =
-            synth_macho_64_full_with_cd_flags(&padding, &[], &[], true, Some(xml), Some(CS_ADHOC));
+        let (bytes, _, sig_off) = Thin::new(&padding)
+            .signed(true)
+            .entitlements(Some(xml))
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         assert!(
             sig_off > MAX_CONTENT_BYTES,
             "fixture must actually place the signature past the prefix"
@@ -1817,8 +1811,10 @@ mod tests {
     #[test]
     fn signature_declaring_more_than_the_signature_cap_is_not_read() {
         let padding = vec![0u8; MAX_CONTENT_BYTES + 4096];
-        let (mut bytes, _, _) =
-            synth_macho_64_full_with_cd_flags(&padding, &[], &[], true, None, Some(CS_ADHOC));
+        let (mut bytes, _, _) = Thin::new(&padding)
+            .signed(true)
+            .cd_flags(Some(CS_ADHOC))
+            .build();
         let lc_off = bytes
             .windows(4)
             .position(|w| w == [0x1d, 0, 0, 0]) // LC_CODE_SIGNATURE, little-endian
@@ -1896,10 +1892,8 @@ mod tests {
 mod fixture_gen {
     use crate::macho::tests_support::{
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
-        synth_macho_64_duplicate_code_signature, synth_macho_64_full,
-        synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds_and_cms,
-        synth_macho_dyld_env, synth_macho_dyld_env_signed, synth_macho_many_commands,
-        DYLD_INJECTION_DER,
+        synth_macho_64_duplicate_code_signature, synth_macho_64_full, synth_macho_dyld_env,
+        synth_macho_dyld_env_signed, synth_macho_many_commands, Thin, DYLD_INJECTION_DER,
     };
     use crate::macho::{CS_ADHOC, CS_RUNTIME, MAX_RPATHS};
     use std::path::Path;
@@ -1945,14 +1939,13 @@ mod fixture_gen {
     <key>com.apple.security.app-sandbox</key><true/>
     <key>com.apple.security.get-task-allow</key><true/>
 </dict></plist>"#;
-        let (adhoc_debug, _, _) = synth_macho_64_full_with_cd_flags(
-            b"\x55\x48\x89\xe5\x90adhoc debug build machine code padding to look real",
-            &["/usr/lib/libSystem.B.dylib"],
-            &[],
-            true,
-            Some(adhoc_debug_entitlements),
-            Some(CS_ADHOC),
-        );
+        let (adhoc_debug, _, _) =
+            Thin::new(b"\x55\x48\x89\xe5\x90adhoc debug build machine code padding to look real")
+                .dylibs(&["/usr/lib/libSystem.B.dylib"])
+                .signed(true)
+                .entitlements(Some(adhoc_debug_entitlements))
+                .cd_flags(Some(CS_ADHOC))
+                .build();
         std::fs::write(
             root.join("benign/macho_adhoc_debug_get_task_allow"),
             adhoc_debug,
@@ -2082,14 +2075,13 @@ mod fixture_gen {
 <plist version="1.0"><dict>
     <key>com.apple.security.cs.disable-library-validation</key><true/>
 </dict></plist>"#;
-        let (adhoc, _, _) = synth_macho_64_full_with_cd_flags(
-            b"\x55\x48\x89\xe5\x90adhoc machine code padding to look real",
-            &["/usr/lib/libSystem.B.dylib"],
-            &[],
-            true,
-            Some(adhoc_entitlements),
-            Some(CS_ADHOC),
-        );
+        let (adhoc, _, _) =
+            Thin::new(b"\x55\x48\x89\xe5\x90adhoc machine code padding to look real")
+                .dylibs(&["/usr/lib/libSystem.B.dylib"])
+                .signed(true)
+                .entitlements(Some(adhoc_entitlements))
+                .cd_flags(Some(CS_ADHOC))
+                .build();
         std::fs::write(
             root.join("suspicious/macho_adhoc_disable_lib_validation"),
             adhoc,
@@ -2167,15 +2159,13 @@ mod fixture_gen {
 <plist version="1.0"><dict>
     <key>com.apple.security.cs.disable-library-validation</key><true/>
 </dict></plist>"#;
-        let (identity_claim, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"\x55\x48\x89\xe5\x90 shells out via osascript for testing",
-            &["/usr/lib/libSystem.B.dylib"],
-            &[],
-            true,
-            Some(identity_claim_entitlements),
-            &[(0, 0)], // slot 0, flags=0
-            None,      // no CMS blob
-        );
+        let (identity_claim, _, _) =
+            Thin::new(b"\x55\x48\x89\xe5\x90 shells out via osascript for testing")
+                .dylibs(&["/usr/lib/libSystem.B.dylib"])
+                .signed(true)
+                .entitlements(Some(identity_claim_entitlements))
+                .cds(&[(0, 0)]) // slot 0, flags=0, no CMS blob
+                .build();
         std::fs::write(
             root.join("suspicious/macho_identity_claim_without_cms"),
             identity_claim,
@@ -2193,15 +2183,14 @@ mod fixture_gen {
     <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
     <key>com.apple.security.cs.allow-jit</key><true/>
 </dict></plist>"#;
-        let (jvm, _, _) = synth_macho_64_full_with_cds_and_cms(
-            b"\x55\x48\x89\xe5\x90jvm-like machine code padding to look real",
-            &["/usr/lib/libSystem.B.dylib"],
-            &[],
-            true,
-            Some(jvm_entitlements),
-            &[(0, 0)],
-            Some(4),
-        );
+        let (jvm, _, _) =
+            Thin::new(b"\x55\x48\x89\xe5\x90jvm-like machine code padding to look real")
+                .dylibs(&["/usr/lib/libSystem.B.dylib"])
+                .signed(true)
+                .entitlements(Some(jvm_entitlements))
+                .cds(&[(0, 0)])
+                .cms(Some(4))
+                .build();
         std::fs::write(
             root.join("suspicious/macho_unanchored_identity_jvm_entitlements"),
             jvm,

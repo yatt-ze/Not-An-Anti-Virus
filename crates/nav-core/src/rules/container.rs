@@ -212,7 +212,7 @@ mod tests {
     use crate::context::MAX_CONTENT_BYTES;
     use crate::model::{Recommendation, ScanCompleteness};
     use crate::scan::scan_context;
-    use crate::test_support::{sparse_temp_file, write_at};
+    use crate::test_support::{sparse_temp_file, write_at, TempDir};
 
     /// Every format the rule detects gives a recognised signal; a zip's is not.
     #[test]
@@ -422,22 +422,6 @@ mod tests {
         }
     }
 
-    /// A fresh, empty temp directory, removed on drop.
-    struct TempDir(std::path::PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn temp_dir(tag: &str) -> TempDir {
-        let p = crate::test_support::write_temp_file(tag, b"");
-        std::fs::remove_file(&p).unwrap();
-        std::fs::create_dir_all(&p).unwrap();
-        TempDir(p)
-    }
-
     fn file_in(dir: &std::path::Path, rel: &str, body: &[u8]) -> ScanContext {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -448,17 +432,17 @@ mod tests {
     /// Containers inside an app bundle get no exemption (§6.2, #244).
     #[test]
     fn bundle_containers_flagged() {
-        let tmp = temp_dir("zip-app");
+        let tmp = TempDir::new("zip-app");
         let zip = b"PK\x03\x04rest";
         assert!(fires(&file_in(
-            &tmp.0,
+            tmp.path(),
             "X.app/Contents/Resources/r.zip",
             zip
         )));
         let mut dmg = vec![0u8; 1024];
         dmg[512..516].copy_from_slice(b"koly");
         assert!(fires(&file_in(
-            &tmp.0,
+            tmp.path(),
             "X.app/Contents/Resources/i.dmg",
             &dmg
         )));

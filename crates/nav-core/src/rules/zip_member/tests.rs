@@ -1,6 +1,6 @@
 use super::zip_member_suspicious::MAX_ZIP_MEMBER_WEIGHT;
 use super::*;
-use crate::macho::tests_support::synth_macho_64_full_with_cds_and_cms;
+use crate::macho::tests_support::Thin;
 use crate::macho::{CS_ADHOC, CS_LINKER_SIGNED};
 use crate::model::Recommendation;
 use crate::model::ScanResult;
@@ -534,7 +534,12 @@ fn disk_image_and_package_members_are_gaps() {
 /// wrapper of `cms` bytes.
 fn macho(flags: Option<u32>, cms: Option<usize>) -> Vec<u8> {
     let cds: Vec<(u32, u32)> = flags.map(|f| vec![(0, f)]).unwrap_or_default();
-    synth_macho_64_full_with_cds_and_cms(&[0x90; 64], &[], &[], flags.is_some(), None, &cds, cms).0
+    Thin::new(&[0x90; 64])
+        .signed(flags.is_some())
+        .cds(&cds)
+        .cms(cms)
+        .build()
+        .0
 }
 
 #[test]
