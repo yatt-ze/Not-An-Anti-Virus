@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::SignalCategory;
 
 const TEAM: &str = "AAAAAAAAAA";
 const OTHER: &str = "BBBBBBBBBB";
