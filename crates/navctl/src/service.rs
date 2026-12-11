@@ -11,13 +11,25 @@ use nav_service::{
 };
 
 use crate::exit;
-use crate::lifecycle::{san, shell_word, Failure};
+use crate::lifecycle::{san, Failure};
+use crate::shellquote::shell_word;
 use crate::ui::Ui;
+
+/// `sudo <exe> <args>`, where `exe` is already a shell word.
+pub(crate) fn sudo_cmd_for(exe: &str, args: &str) -> String {
+    format!("sudo {exe} {args}")
+}
 
 /// `sudo <this navctl> service <sub>`, by full path: sudo's PATH may lack it.
 fn sudo_cmd(sub: &str) -> String {
     let exe = std::env::current_exe().map_or_else(|_| "navctl".into(), |p| p.display().to_string());
-    format!("sudo {} service {sub}", shell_word(&exe))
+    sudo_cmd_for(&shell_word(&exe), &format!("service {sub}"))
+}
+
+/// Prints `f` as an error and returns the operational-error exit code.
+fn fail(f: &Failure) -> ExitCode {
+    Ui::detect().error(f);
+    exit::code(exit::OPERATIONAL_ERROR)
 }
 
 /// True when running with effective uid 0.
@@ -31,33 +43,30 @@ pub fn run_install() -> ExitCode {
     let navd_src = match navd_beside_current_exe() {
         Ok(p) => p,
         Err(e) => {
-            Ui::detect().error(&Failure::new(
+            return fail(&Failure::new(
                 format!("cannot locate navctl: {}", san(&format!("{e:#}"))),
                 "Nothing was changed. Rerun it by its full path.",
             ));
-            return exit::code(exit::OPERATIONAL_ERROR);
         }
     };
     if !navd_src.is_file() {
         let dir = navd_src.parent().unwrap_or(&navd_src);
-        Ui::detect().error(&Failure::new(
+        return fail(&Failure::new(
             format!(
                 "no navd beside navctl in {}, so there is no service to install",
                 san(&dir.display().to_string())
             ),
             "This install has only the navctl CLI, and scanning needs no service.",
         ));
-        return exit::code(exit::OPERATIONAL_ERROR);
     }
     if !is_root() {
-        Ui::detect().error(
+        return fail(
             &Failure::new(
                 "`service install` must run as root",
                 "Nothing was changed. Run:",
             )
             .cmd(sudo_cmd("install")),
         );
-        return exit::code(exit::OPERATIONAL_ERROR);
     }
     match install(
         &Layout::system(),
@@ -74,29 +83,25 @@ pub fn run_install() -> ExitCode {
             nav_core::safe_println!("navd installed and bootstrapped ({LABEL}).");
             exit::code(exit::CLEAN)
         }
-        Err(e) => {
-            Ui::detect().error(
-                &Failure::new(
-                    format!("install failed: {}", san(&format!("{e:#}"))),
-                    "Install is safe to rerun. Once the cause above is fixed, run:",
-                )
-                .cmd(sudo_cmd("install")),
-            );
-            exit::code(exit::OPERATIONAL_ERROR)
-        }
+        Err(e) => fail(
+            &Failure::new(
+                format!("install failed: {}", san(&format!("{e:#}"))),
+                "Install is safe to rerun. Once the cause above is fixed, run:",
+            )
+            .cmd(sudo_cmd("install")),
+        ),
     }
 }
 
 pub fn run_uninstall() -> ExitCode {
     if !is_root() {
-        Ui::detect().error(
+        return fail(
             &Failure::new(
                 "`service uninstall` must run as root",
                 "Nothing was removed. Run:",
             )
             .cmd(sudo_cmd("uninstall")),
         );
-        return exit::code(exit::OPERATIONAL_ERROR);
     }
     let report = uninstall(&Layout::system(), &RealSystemOps);
     for path in &report.removed {
@@ -129,8 +134,7 @@ pub fn run_uninstall() -> ExitCode {
         )
         .cmd(sudo_cmd("uninstall"));
         failure.detail = report.errors.iter().map(|e| san(e)).collect();
-        Ui::detect().error(&failure);
-        exit::code(exit::OPERATIONAL_ERROR)
+        fail(&failure)
     }
 }
 

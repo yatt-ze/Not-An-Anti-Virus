@@ -8,7 +8,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 mod common;
-use common::CommandOutputExt;
+use common::{err, is_root, lock, out, CommandOutputExt};
 
 use sha2::{Digest, Sha256};
 
@@ -56,24 +56,6 @@ fn sha256(p: &Path) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn out(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn err(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
-
-/// True when permission tricks can't work (running as root).
-fn is_root() -> bool {
-    // SAFETY: geteuid takes no arguments and never fails.
-    unsafe { libc::geteuid() == 0 }
-}
-
-fn lock(p: &Path) {
-    fs::set_permissions(p, fs::Permissions::from_mode(0o555)).unwrap();
 }
 
 fn unlock(p: &Path) {

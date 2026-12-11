@@ -11,7 +11,7 @@ use nav_core::{
     ScanResult, TargetScan,
 };
 
-use crate::diskimage::{self, ImageScan};
+use crate::diskimage::{self, ImageReport, ImageScan};
 
 /// Images one walk mounts unless `--max-images` says otherwise.
 pub const DEFAULT_MAX_IMAGES: usize = 16;
@@ -94,6 +94,28 @@ fn found(scan: &TargetScan) -> Vec<usize> {
         .collect()
 }
 
+/// What a walk has used so far.
+struct Progress {
+    /// Counts each image's own result until its members replace it.
+    files: usize,
+    bytes: u64,
+    spent: Duration,
+    tried: usize,
+    /// An image did not detach, so no further one may be mounted.
+    stuck: bool,
+}
+
+impl Progress {
+    /// The budget left for the next image, whose own slot goes to its members.
+    fn left(&self, budget: &ScanBudget) -> ScanBudget {
+        ScanBudget {
+            max_files: budget.max_files.saturating_sub(self.files - 1),
+            max_total_bytes: budget.max_total_bytes.saturating_sub(self.bytes),
+            ..*budget
+        }
+    }
+}
+
 /// [`mount_found`] with `mount` standing in for [`diskimage::scan_image`];
 /// it returns the outcome and the mount time it spent.
 fn mount_each(
@@ -103,50 +125,24 @@ fn mount_each(
     mut mount: impl FnMut(&Path, &ScanBudget) -> (ImageScan, Duration),
 ) -> Result<WalkImages, Interrupted> {
     let mut walk = WalkImages::default();
-    // Counts each image's own result until its members replace it.
-    let mut files = scan.results.len() + scan.skipped.len();
-    let mut bytes = scan.bytes_used;
-    let mut spent = Duration::ZERO;
-    let mut tried = 0;
-    let mut stuck = false;
+    let mut used = Progress {
+        files: scan.results.len() + scan.skipped.len(),
+        bytes: scan.bytes_used,
+        spent: Duration::ZERO,
+        tried: 0,
+        stuck: false,
+    };
     let mut members: Vec<(usize, Vec<ScanResult>)> = Vec::new();
     for i in found(scan) {
         let path = scan.results[i].path.clone();
-        // The image's own slot goes to its members.
-        let left = ScanBudget {
-            max_files: budget.max_files.saturating_sub(files - 1),
-            max_total_bytes: budget.max_total_bytes.saturating_sub(bytes),
-            ..*budget
-        };
-        let stop = if stuck {
-            Some("an earlier image did not detach".into())
-        } else if tried >= limits.max_images {
-            let s = if limits.max_images == 1 { "" } else { "s" };
-            Some(format!(
-                "limit of {} disk image{s} per scan reached (--max-images)",
-                limits.max_images
-            ))
-        } else if spent >= limits.mount_time {
-            Some(format!(
-                "{} s of mount time per scan used up",
-                limits.mount_time.as_secs()
-            ))
-        } else if left.max_files == 0 {
-            exhaust(scan, BudgetLimit::Files);
-            Some("scan budget reached (max-files)".into())
-        } else if left.max_total_bytes == 0 {
-            exhaust(scan, BudgetLimit::TotalBytes);
-            Some("scan budget reached (max-total-bytes)".into())
-        } else {
-            None
-        };
-        if let Some(why) = stop {
+        let left = used.left(budget);
+        if let Some(why) = stop_reason(scan, &used, limits, &left) {
             leave(&mut scan.results[i], why, &mut walk);
             continue;
         }
-        tried += 1;
+        used.tried += 1;
         let (outcome, took) = mount(&path, &left);
-        spent += took;
+        used.spent += took;
         let released = match &outcome {
             ImageScan::Scanned(report) => report.released,
             ImageScan::Unmounted { released, .. } => *released,
@@ -154,7 +150,7 @@ fn mount_each(
         };
         if !released {
             // At most one of the walk's images may be attached (§6.2).
-            stuck = true;
+            used.stuck = true;
             let gap = "did not detach after its scan; no further images were mounted";
             walk.gaps.push((path.clone(), gap.into()));
         }
@@ -173,25 +169,8 @@ fn mount_each(
                 return Err(Interrupted { signal, released })
             }
         };
-        let image = report.scan;
-        files = files - 1 + image.results.len() + image.skipped.len();
-        bytes += image.bytes_used;
-        if let BudgetOutcome::Exhausted(limits) = image.budget {
-            limits.iter().for_each(|l| exhaust(scan, l));
-        }
-        scan.unreadable.extend(image.unreadable);
-        scan.skipped.extend(image.skipped);
-        scan.not_walked.subdirs += image.not_walked.subdirs;
-        scan.not_walked.links_and_special += image.not_walked.links_and_special;
-        scan.not_walked.links_outside += image.not_walked.links_outside;
-        walk.gaps
-            .extend(report.gaps.into_iter().map(|g| (path.clone(), g)));
-        if image.results.is_empty() {
-            walk.gaps
-                .push((path.clone(), "no files found on the image".into()));
-        }
-        walk.mounted.push(path);
-        members.push((i, image.results));
+        let results = merge_image(scan, &mut walk, &mut used, path, report);
+        members.push((i, results));
     }
     for (i, results) in members.into_iter().rev() {
         scan.results.splice(i..=i, results);
@@ -200,6 +179,68 @@ fn mount_each(
     scan.unreadable.dedup();
     scan.skipped.sort();
     Ok(walk)
+}
+
+/// Why the next image is not mounted, or `None` to mount it. A budget stop
+/// is also recorded on `scan`.
+fn stop_reason(
+    scan: &mut TargetScan,
+    used: &Progress,
+    limits: Limits,
+    left: &ScanBudget,
+) -> Option<String> {
+    if used.stuck {
+        Some("an earlier image did not detach".into())
+    } else if used.tried >= limits.max_images {
+        let s = if limits.max_images == 1 { "" } else { "s" };
+        Some(format!(
+            "limit of {} disk image{s} per scan reached (--max-images)",
+            limits.max_images
+        ))
+    } else if used.spent >= limits.mount_time {
+        Some(format!(
+            "{} s of mount time per scan used up",
+            limits.mount_time.as_secs()
+        ))
+    } else if left.max_files == 0 {
+        exhaust(scan, BudgetLimit::Files);
+        Some("scan budget reached (max-files)".into())
+    } else if left.max_total_bytes == 0 {
+        exhaust(scan, BudgetLimit::TotalBytes);
+        Some("scan budget reached (max-total-bytes)".into())
+    } else {
+        None
+    }
+}
+
+/// Folds a mounted image's coverage into `scan` and `walk`, counts its
+/// files and bytes in `used`, and returns its results to splice in.
+fn merge_image(
+    scan: &mut TargetScan,
+    walk: &mut WalkImages,
+    used: &mut Progress,
+    path: PathBuf,
+    report: ImageReport,
+) -> Vec<ScanResult> {
+    let image = report.scan;
+    used.files = used.files - 1 + image.results.len() + image.skipped.len();
+    used.bytes += image.bytes_used;
+    if let BudgetOutcome::Exhausted(limits) = image.budget {
+        limits.iter().for_each(|l| exhaust(scan, l));
+    }
+    scan.unreadable.extend(image.unreadable);
+    scan.skipped.extend(image.skipped);
+    scan.not_walked.subdirs += image.not_walked.subdirs;
+    scan.not_walked.links_and_special += image.not_walked.links_and_special;
+    scan.not_walked.links_outside += image.not_walked.links_outside;
+    walk.gaps
+        .extend(report.gaps.into_iter().map(|g| (path.clone(), g)));
+    if image.results.is_empty() {
+        walk.gaps
+            .push((path.clone(), "no files found on the image".into()));
+    }
+    walk.mounted.push(path);
+    image.results
 }
 
 /// Adds `limit` to `scan`'s budget outcome.
@@ -221,338 +262,4 @@ fn leave(result: &mut ScanResult, why: String, walk: &mut WalkImages) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::diskimage::ImageReport;
-    use nav_core::{
-        EvidenceConfidence, MatchedSignal, Recommendation, ScanCompleteness, SignalCategory,
-        TargetKind, UNINSPECTED_CONTAINER_ID,
-    };
-    use std::time::SystemTime;
-
-    fn result(path: &str, image: bool) -> ScanResult {
-        let signals = if image {
-            vec![MatchedSignal {
-                id: UNINSPECTED_CONTAINER_ID.into(),
-                weight: 0,
-                description:
-                    "disk image (UDIF) not inspected — mount it read-only and scan the volume"
-                        .into(),
-                category: SignalCategory::Informational,
-            }]
-        } else {
-            Vec::new()
-        };
-        ScanResult {
-            path: PathBuf::from(path),
-            score: 0,
-            confidence: EvidenceConfidence::Low,
-            completeness: if image {
-                ScanCompleteness::Partial
-            } else {
-                ScanCompleteness::Complete
-            },
-            coverage_gaps: Vec::new(),
-            signals,
-            recommendation: Recommendation::NoAction,
-            engine_version: "test".into(),
-            evaluated_at: SystemTime::UNIX_EPOCH,
-        }
-    }
-
-    fn walk_of(results: Vec<ScanResult>) -> TargetScan {
-        TargetScan {
-            root: PathBuf::from("/d"),
-            kind: TargetKind::Directory,
-            results,
-            primary: None,
-            skipped: Vec::new(),
-            unreadable: Vec::new(),
-            not_walked: Default::default(),
-            budget: BudgetOutcome::Within,
-            bytes_used: 100,
-        }
-    }
-
-    /// A mounted image of `members` (labelled `image!name`), 10 bytes each.
-    fn report(image: &Path, members: &[&str]) -> ImageReport {
-        let results: Vec<_> = members
-            .iter()
-            .map(|m| result(&format!("{}!{m}", image.display()), false))
-            .collect();
-        let mut scan = walk_of(results);
-        scan.root = image.to_path_buf();
-        scan.bytes_used = 10 * members.len() as u64;
-        ImageReport {
-            scan,
-            volumes: 1,
-            gaps: Vec::new(),
-            walk_time: Duration::ZERO,
-            released: true,
-        }
-    }
-
-    fn scanned(image: &Path, members: &[&str]) -> (ImageScan, Duration) {
-        (ImageScan::Scanned(report(image, members)), Duration::ZERO)
-    }
-
-    const LIMITS: Limits = Limits {
-        max_images: DEFAULT_MAX_IMAGES,
-        mount_time: MOUNT_TIME_BUDGET,
-    };
-
-    fn paths(scan: &TargetScan) -> Vec<String> {
-        scan.results
-            .iter()
-            .map(|r| r.path.display().to_string())
-            .collect()
-    }
-
-    fn unmounted(walk: &WalkImages) -> Vec<&str> {
-        walk.unmounted
-            .iter()
-            .map(|(p, _)| p.to_str().unwrap())
-            .collect()
-    }
-
-    /// Members replace their image's result in place; the other files and
-    /// the walk order stay.
-    #[test]
-    fn members_spliced_in() {
-        let mut scan = walk_of(vec![
-            result("/d/a.dmg", true),
-            result("/d/m.txt", false),
-            result("/d/z.dmg", true),
-        ]);
-        let walk = mount_each(&mut scan, &ScanBudget::default(), LIMITS, |p, _| {
-            scanned(p, &["x", "y"])
-        })
-        .unwrap();
-        assert_eq!(
-            paths(&scan),
-            [
-                "/d/a.dmg!x",
-                "/d/a.dmg!y",
-                "/d/m.txt",
-                "/d/z.dmg!x",
-                "/d/z.dmg!y"
-            ]
-        );
-        assert_eq!(walk.mounted, [PathBuf::from("/d/a.dmg"), "/d/z.dmg".into()]);
-        assert!(walk.unmounted.is_empty() && walk.gaps.is_empty());
-        assert!(walk.is_member(Path::new("/d/a.dmg!x")));
-        assert!(!walk.is_member(Path::new("/d/a.dmg")));
-        assert!(!walk.is_member(Path::new("/d/a.dmgx!y")));
-    }
-
-    /// The cap counts every image tried, mounted or not; the rest keep their
-    /// `Partial` result and gain a `not-mounted` gap.
-    #[test]
-    fn image_cap_total() {
-        let mut scan = walk_of(vec![
-            result("/d/a.dmg", true),
-            result("/d/b.dmg", true),
-            result("/d/c.dmg", true),
-        ]);
-        let limits = Limits {
-            max_images: 2,
-            ..LIMITS
-        };
-        let mut calls = 0;
-        let walk = mount_each(&mut scan, &ScanBudget::default(), limits, |p, _| {
-            calls += 1;
-            if calls == 1 {
-                let failed = ImageScan::Unmounted {
-                    why: "mount failed".into(),
-                    released: true,
-                };
-                (failed, Duration::ZERO)
-            } else {
-                scanned(p, &["x"])
-            }
-        })
-        .unwrap();
-        assert_eq!(calls, 2);
-        assert_eq!(unmounted(&walk), ["/d/a.dmg", "/d/c.dmg"]);
-        assert!(walk.unmounted[1].1.contains("--max-images"), "{walk:?}");
-        assert_eq!(paths(&scan), ["/d/a.dmg", "/d/b.dmg!x", "/d/c.dmg"]);
-        let c = &scan.results[2];
-        assert_eq!(c.completeness, ScanCompleteness::Partial);
-        assert!(matches!(
-            &c.coverage_gaps[..],
-            [CoverageGap::NotMounted { .. }]
-        ));
-    }
-
-    #[test]
-    fn zero_images_mounted() {
-        let mut scan = walk_of(vec![result("/d/a.dmg", true)]);
-        let limits = Limits {
-            max_images: 0,
-            ..LIMITS
-        };
-        let walk = mount_each(&mut scan, &ScanBudget::default(), limits, |_, _| {
-            panic!("mounted past the cap")
-        })
-        .unwrap();
-        assert_eq!(unmounted(&walk), ["/d/a.dmg"]);
-    }
-
-    /// No image is started once the mount time is spent; one already
-    /// started may finish past it.
-    #[test]
-    fn mount_time_budget() {
-        let mut scan = walk_of(vec![
-            result("/d/a.dmg", true),
-            result("/d/b.dmg", true),
-            result("/d/c.dmg", true),
-        ]);
-        let limits = Limits {
-            mount_time: Duration::from_secs(300),
-            ..LIMITS
-        };
-        let walk = mount_each(&mut scan, &ScanBudget::default(), limits, |p, _| {
-            let (outcome, _) = scanned(p, &["x"]);
-            (outcome, Duration::from_secs(200))
-        })
-        .unwrap();
-        assert_eq!(walk.mounted.len(), 2);
-        assert_eq!(unmounted(&walk), ["/d/c.dmg"]);
-        assert!(walk.unmounted[0].1.contains("300 s"), "{walk:?}");
-    }
-
-    /// Members draw on the walk's file and byte budget, each image's own
-    /// result giving its slot to them; a walk with no slot left mounts
-    /// nothing and is marked cut short.
-    #[test]
-    fn shared_scan_budget() {
-        let mut scan = walk_of(vec![
-            result("/d/a.dmg", true),
-            result("/d/b.dmg", true),
-            result("/d/c.txt", false),
-        ]);
-        let budget = ScanBudget {
-            max_files: 4,
-            max_total_bytes: 1000,
-            ..ScanBudget::default()
-        };
-        let mut seen = Vec::new();
-        mount_each(&mut scan, &budget, LIMITS, |p, left| {
-            seen.push((left.max_files, left.max_total_bytes));
-            let names = ["x", "y"];
-            scanned(p, &names[..left.max_files.min(2)])
-        })
-        .unwrap();
-        assert_eq!(seen, [(2, 900), (1, 880)]);
-        assert_eq!(
-            paths(&scan),
-            ["/d/a.dmg!x", "/d/a.dmg!y", "/d/b.dmg!x", "/d/c.txt"]
-        );
-        assert!(scan.results.len() <= budget.max_files);
-
-        let mut full = walk_of(vec![result("/d/a.dmg", true), result("/d/c.txt", false)]);
-        let one = ScanBudget {
-            max_files: 1,
-            ..budget
-        };
-        let walk = mount_each(&mut full, &one, LIMITS, |_, _| panic!("mounted")).unwrap();
-        assert_eq!(unmounted(&walk), ["/d/a.dmg"]);
-        assert!(walk.unmounted[0].1.contains("max-files"), "{walk:?}");
-        assert_eq!(
-            full.budget,
-            BudgetOutcome::Exhausted(BudgetLimit::Files.into())
-        );
-    }
-
-    /// An image that does not detach stops the walk mounting more, so at
-    /// most one is ever attached, and is a gap.
-    #[test]
-    fn stuck_detach_stops() {
-        let mut scan = walk_of(vec![result("/d/a.dmg", true), result("/d/b.dmg", true)]);
-        let walk = mount_each(&mut scan, &ScanBudget::default(), LIMITS, |p, _| {
-            let mut r = report(p, &["x"]);
-            r.released = false;
-            (ImageScan::Scanned(r), Duration::ZERO)
-        })
-        .unwrap();
-        assert_eq!(walk.mounted, [PathBuf::from("/d/a.dmg")]);
-        assert_eq!(unmounted(&walk), ["/d/b.dmg"]);
-        assert!(walk.unmounted[0].1.contains("did not detach"), "{walk:?}");
-        assert_eq!(walk.gaps.len(), 1, "{walk:?}");
-        assert_eq!(walk.gaps[0].0, PathBuf::from("/d/a.dmg"));
-    }
-
-    /// Links and special files on a mounted volume add to the walk's counts.
-    #[test]
-    fn not_walked_merged() {
-        let mut scan = walk_of(vec![result("/d/a.dmg", true)]);
-        scan.not_walked.links_outside = 1;
-        scan.not_walked.links_and_special = 1;
-        mount_each(&mut scan, &ScanBudget::default(), LIMITS, |p, _| {
-            let mut r = report(p, &["x"]);
-            r.scan.not_walked.links_and_special = 2;
-            r.scan.not_walked.links_outside = 1;
-            (ImageScan::Scanned(r), Duration::ZERO)
-        })
-        .unwrap();
-        assert_eq!(scan.not_walked.links_and_special, 3);
-        assert_eq!(scan.not_walked.links_outside, 2);
-    }
-
-    /// An image's budget stop, mount gaps and empty volume carry over to
-    /// the walk.
-    #[test]
-    fn image_gaps_carried() {
-        let mut scan = walk_of(vec![result("/d/a.dmg", true), result("/d/b.dmg", true)]);
-        let walk = mount_each(&mut scan, &ScanBudget::default(), LIMITS, |p, _| {
-            let mut r = report(p, &[]);
-            if p.ends_with("a.dmg") {
-                r.gaps.push("volume 2 on the image did not mount".into());
-                r.scan.budget = BudgetOutcome::Exhausted(BudgetLimit::TotalBytes.into());
-                r.scan.results.push(result("/d/a.dmg!x", false));
-            }
-            (ImageScan::Scanned(r), Duration::ZERO)
-        })
-        .unwrap();
-        let gaps: Vec<_> = walk
-            .gaps
-            .iter()
-            .map(|(p, g)| format!("{}: {g}", p.display()))
-            .collect();
-        assert_eq!(
-            gaps,
-            [
-                "/d/a.dmg: volume 2 on the image did not mount",
-                "/d/b.dmg: no files found on the image"
-            ]
-        );
-        assert_eq!(paths(&scan), ["/d/a.dmg!x"]);
-        assert_eq!(
-            scan.budget,
-            BudgetOutcome::Exhausted(BudgetLimit::TotalBytes.into())
-        );
-    }
-
-    /// A cancel signal stops the walk at once.
-    #[test]
-    fn interrupt_stops_walk() {
-        let mut scan = walk_of(vec![result("/d/a.dmg", true), result("/d/b.dmg", true)]);
-        let mut calls = 0;
-        let got = mount_each(&mut scan, &ScanBudget::default(), LIMITS, |_, _| {
-            calls += 1;
-            let i = ImageScan::Interrupted {
-                signal: 2,
-                released: true,
-            };
-            (i, Duration::ZERO)
-        });
-        assert_eq!(
-            got,
-            Err(Interrupted {
-                signal: 2,
-                released: true
-            })
-        );
-        assert_eq!(calls, 1);
-    }
-}
+mod tests;
