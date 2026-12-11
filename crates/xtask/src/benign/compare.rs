@@ -7,14 +7,16 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 
-use super::fetch::{blob_path, bundle_path, git_step};
+use super::fetch::{blob_path, bundle_path, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
 use crate::build::{build_pair, git, resolve_dirs, PairSpec};
+use crate::compare_tail::{warm_up, write_report};
+use crate::corpus::diff::{self, gate_exit, REGRESSION_EXIT};
+use crate::corpus::parse;
 use crate::corpus::plan::{Chunk, Plan};
 use crate::corpus::scan::{run as scan, Target};
-use crate::corpus::{diff, parse};
-use crate::malware::fetch::{unique_name, Cleanup};
 use crate::malware::Problem;
+use crate::tmp::{unique_name, Cleanup};
 
 /// File name an item is staged under: the URL's last segment, with the
 /// kind's extension appended unless the name already ends with it (a tar may
@@ -51,10 +53,10 @@ fn checkout_clean(bundle: &Path, commit: &str, work_tree: &Path) -> Result<(), P
         "git init",
     )?;
     let b = bundle.to_string_lossy();
-    let refspec = "refs/nav/pin:refs/nav/pin";
+    let refspec = format!("{PIN_REF}:{PIN_REF}");
     git_step(
         Path::new("."),
-        &[&gd, "fetch", "--quiet", &b, refspec],
+        &[&gd, "fetch", "--quiet", &b, &refspec],
         "git fetch",
     )?;
     std::fs::create_dir(work_tree).with_context(|| format!("creating {w}"))?;
@@ -150,7 +152,7 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
     let (plan, failed) = stage(o.items, o.cache, o.stage_dir)?;
     if plan.chunks.is_empty() {
         println!("no item could be staged; nothing to scan");
-        return Ok(ExitCode::from(2));
+        return Ok(ExitCode::from(REGRESSION_EXIT));
     }
     let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
     let (target_dir, out_dir) = resolve_dirs(&repo, o.out_dir, "xtask-benign")?;
@@ -163,14 +165,7 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
         stale_root: &repo.join("target/xtask-benign"),
     })?;
     let (base_jsonl, new_jsonl) = (out_dir.join("base.jsonl"), out_dir.join("new.jsonl"));
-    // codesign's revocation answer depends on its cache; warm it first so
-    // base and new do not disagree on revoked binaries (§11.1a, #150).
-    println!("warm-up pass (results discarded)");
-    let warm = [Target {
-        navctl: &navctl_base,
-        out: &out_dir.join("warmup.jsonl"),
-    }];
-    scan(&warm, &plan, o.jobs)?;
+    warm_up(&navctl_base, &out_dir, |t| scan(t, &plan, o.jobs))?;
     let targets = [
         Target {
             navctl: &navctl_base,
@@ -192,137 +187,10 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
             text.push_str(&format!("navctl ({which}) failed on {}\n", p.display()));
         }
     }
-    let report_path = out_dir.join("report.txt");
-    std::fs::write(&report_path, &text).with_context(|| report_path.display().to_string())?;
-    println!("\n{text}");
-    println!("report: {}", report_path.display());
+    write_report(&out_dir, "report.txt", &text)?;
     let clean = failed.is_empty() && summaries.iter().all(|s| s.failed == 0);
-    Ok(if clean && report.passed() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(diff::REGRESSION_EXIT)
-    })
+    Ok(gate_exit(clean && report.passed()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::benign::fetch::{bundle_commit, git_cmd};
-    use crate::benign::manifest::Manifest;
-    use crate::malware::hash::file_digest;
-    use crate::malware::test_util::TempDir;
-
-    fn item(kind: &str, url: &str) -> Item {
-        let text = format!(
-            "[[item]]\nid = \"a\"\ncategory = \"drm\"\nkind = \"{kind}\"\nurl = \"{url}\"\n"
-        );
-        Manifest::parse(&text).unwrap().items.remove(0)
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = git_cmd(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@e.com"])
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .expect("git is required to run this test");
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-
-    #[test]
-    fn names_follow_the_url() {
-        assert_eq!(
-            published_name(&item("dmg", "https://e.com/A_1.dmg")),
-            "A_1.dmg"
-        );
-        assert_eq!(
-            published_name(&item("dmg", "https://e.com/download")),
-            "download.dmg"
-        );
-        assert_eq!(published_name(&item("app", "https://e.com/get")), "get.zip");
-        assert_eq!(
-            published_name(&item("app", "https://e.com/App-2.1")),
-            "App-2.1.zip"
-        );
-        assert_eq!(
-            published_name(&item("pkg", "https://e.com/dl.php")),
-            "dl.php.pkg"
-        );
-        assert_eq!(published_name(&item("dmg", "https://e.com/A.DMG")), "A.DMG");
-        assert_eq!(
-            published_name(&item("tar", "https://e.com/x.tar.xz")),
-            "x.tar.xz"
-        );
-        assert_eq!(published_name(&item("tar", "https://e.com/x.tgz")), "x.tgz");
-        assert_eq!(
-            published_name(&item("tar", "https://e.com/x.gz")),
-            "x.gz.tar"
-        );
-        assert_eq!(
-            published_name(&item("script", "https://e.com/install")),
-            "install"
-        );
-    }
-
-    #[test]
-    fn stages_downloads_and_checkouts() {
-        let t = TempDir::new("benign-stage");
-        let cache = t.path().join("cache");
-        std::fs::create_dir_all(cache.join("git")).unwrap();
-
-        let blob_src = t.path().join("blob");
-        std::fs::write(&blob_src, "dmg bytes").unwrap();
-        let m = file_digest(&blob_src).unwrap();
-        std::fs::copy(&blob_src, cache.join(&m.sha256)).unwrap();
-
-        let repo = t.path().join("up");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "--quiet"]);
-        std::fs::write(repo.join("f"), "x").unwrap();
-        git(&repo, &["add", "f"]);
-        git(&repo, &["commit", "--quiet", "-m", "one"]);
-        let commit = git(&repo, &["rev-parse", "HEAD"]);
-        let bundle = bundle_path(&cache, &commit);
-        assert!(bundle_commit(&repo.to_string_lossy(), &commit, &bundle).is_ok());
-
-        let text = format!(
-            "[[item]]\nid = \"d\"\ncategory = \"drm\"\nkind = \"dmg\"\nurl = \"https://e.com/X.dmg\"\nsha256 = \"{}\"\nbytes = {}\n\n\
-             [[item]]\nid = \"g\"\ncategory = \"dev-tools\"\nkind = \"git\"\nrepo = \"o/r\"\ncommit = \"{commit}\"\n\n\
-             [[item]]\nid = \"u\"\ncategory = \"drm\"\nkind = \"zip\"\nurl = \"https://e.com/u.zip\"\n\n\
-             [[item]]\nid = \"m\"\ncategory = \"drm\"\nkind = \"pkg\"\nurl = \"https://e.com/m.pkg\"\nsha256 = \"{}\"\nbytes = 1\n",
-            m.sha256,
-            m.bytes,
-            "0".repeat(64)
-        );
-        let manifest = Manifest::parse(&text).unwrap();
-        let items: Vec<&Item> = manifest.items.iter().collect();
-        let root = t.path().join("stage");
-        let (plan, failed) = stage(&items, &cache, &root).unwrap();
-
-        assert!(plan.mount_images);
-        assert_eq!(plan.chunks.len(), 2);
-        assert_eq!(plan.chunks[0].path, root.join("d/X.dmg"));
-        assert!(!plan.chunks[0].recursive);
-        assert_eq!(
-            std::fs::read_to_string(&plan.chunks[0].path).unwrap(),
-            "dmg bytes"
-        );
-        assert_eq!(plan.chunks[1].path, root.join("g/repo"));
-        assert!(plan.chunks[1].recursive);
-        assert!(root.join("g/repo/f").is_file());
-        assert!(!root.join("g/repo/.git").exists());
-        let ids: Vec<&str> = failed.iter().map(|(i, _)| i.as_str()).collect();
-        assert_eq!(ids, ["u", "m"]);
-        assert!(failed[0].1.contains("recorded") && failed[1].1.contains("cache"));
-        // A rerun starts clean.
-        std::fs::write(root.join("d/stale"), "").unwrap();
-        stage(&items, &cache, &root).unwrap();
-        assert!(!root.join("d/stale").exists());
-    }
-}
+mod tests;

@@ -1,17 +1,24 @@
 //! Tart VM plumbing shared by the host-side VM runners (§11.1a, §11.1b):
-//! throwaway-clone lifecycle, guest file copy, and commit bundles.
+//! throwaway-clone lifecycle and guest file copy.
 
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
-use crate::build::git;
+use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::tmp::Cleanup;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Largest compare result file accepted; JSONL over the large items is big.
+pub const MAX_RESULT: u64 = 256 << 20;
+
+/// Result files a guest compare leaves in `$HOME/out`.
+pub const RESULT_FILES: [&str; 3] = ["report.txt", "base.jsonl", "new.jsonl"];
 
 /// Refuses to run outside a VM so fetched bytes never touch the host; `section`
 /// is the design section cited in the error.
@@ -92,14 +99,6 @@ pub fn tart() -> Command {
     Command::new("tart")
 }
 
-/// Per-run temporary bundle refs `(new, base)` under `refs/<ns>/<secs>/`.
-fn bundle_refs(ns: &str, secs: u64) -> (String, String) {
-    (
-        format!("refs/{ns}/{secs}/new"),
-        format!("refs/{ns}/{secs}/base"),
-    )
-}
-
 /// Runs `cmd` with null stdio; true if it exits 0 within `limit` (killed after).
 fn ok_within(cmd: &mut Command, limit: Duration) -> bool {
     let Ok(mut child) = cmd
@@ -126,65 +125,6 @@ fn ok_within(cmd: &mut Command, limit: Duration) -> bool {
 
 fn tart_ok(args: &[&str]) -> bool {
     ok_within(tart().args(args), Duration::from_secs(120))
-}
-
-/// Resolves `rev` to a full commit id in `repo`.
-pub fn resolve_sha(repo: &Path, rev: &str) -> Result<String> {
-    let sha = git(
-        repo,
-        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
-    )?;
-    validate_sha(&sha)?;
-    Ok(sha)
-}
-
-/// Deletes the temporary bundle refs on drop.
-struct BundleRefs<'a>(&'a Path, [String; 2]);
-
-impl Drop for BundleRefs<'_> {
-    fn drop(&mut self) {
-        for r in &self.1 {
-            if git(self.0, &["update-ref", "-d", r]).is_err() {
-                eprintln!("warning: could not delete ref {r}");
-            }
-        }
-    }
-}
-
-/// Writes a bundle holding both commits to `path`, using temporary refs under
-/// `refs/<ns>/<secs>/`. The guest fetches `refs/<ns>/*`.
-pub fn make_bundle(
-    repo: &Path,
-    ns: &str,
-    new: &str,
-    base: &str,
-    path: &Path,
-    secs: u64,
-) -> Result<()> {
-    let (ref_new, ref_base) = bundle_refs(ns, secs);
-    let _refs = BundleRefs(repo, [ref_new.clone(), ref_base.clone()]);
-    git(repo, &["update-ref", &ref_new, new])?;
-    git(repo, &["update-ref", &ref_base, base])?;
-    git(
-        repo,
-        &[
-            "bundle",
-            "create",
-            &path.to_string_lossy(),
-            &ref_new,
-            &ref_base,
-        ],
-    )?;
-    Ok(())
-}
-
-/// Removes a file on drop.
-pub struct TempFile(pub PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 /// Stops and (unless `keep`) deletes the VM on drop. `child`, when set, must
@@ -272,55 +212,152 @@ pub fn check_tart() -> Result<()> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sha_validation() {
-        assert!(validate_sha(&"a".repeat(40)).is_ok());
-        assert!(validate_sha(&"A".repeat(40)).is_err());
-        assert!(validate_sha("abc").is_err());
-        assert!(validate_sha(&format!("{}g", "a".repeat(39))).is_err());
+/// Clones `golden` as `<prefix><secs>`, boots it headless (log in
+/// `out_dir/tart-run.log`) and waits for the guest agent.
+pub fn boot(prefix: &str, golden: &str, secs: u64, keep: bool, out_dir: &Path) -> Result<VmGuard> {
+    let name = vm_name(prefix, secs);
+    warn_stale_vms(prefix, &name);
+    let st = tart().args(["clone", golden, &name]).status()?;
+    if !st.success() {
+        bail!("`tart clone {golden} {name}` failed ({st})");
     }
+    let mut guard = VmGuard {
+        name: name.clone(),
+        keep,
+        child: None,
+    };
+    let log = File::create(out_dir.join("tart-run.log"))?;
+    guard.child = Some(
+        tart()
+            .args(["run", "--no-graphics", &name])
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()
+            .context("spawning tart run")?,
+    );
+    wait_for_agent(&mut guard)?;
+    Ok(guard)
+}
 
-    #[test]
-    fn names_and_stale_filter() {
-        assert_eq!(vm_name("nav-bench-run-", 5), "nav-bench-run-5");
-        let list = "nav-bench-golden\nnav-bench-run-1\n nav-bench-run-5 \nother\n";
-        assert_eq!(
-            stale_vms(list, "nav-bench-run-", "nav-bench-run-5"),
-            ["nav-bench-run-1"]
-        );
-    }
+/// Reads `r` to the end as UTF-8, failing if it holds more than `max` bytes
+/// or is not valid UTF-8. Never reads more than `max + 1` bytes.
+fn read_text(r: impl Read, max: u64) -> Result<String> {
+    let mut buf = Vec::new();
+    r.take(max + 1).read_to_end(&mut buf)?;
+    ensure!(buf.len() as u64 <= max, "output exceeds {max} bytes");
+    String::from_utf8(buf).context("output is not valid UTF-8")
+}
 
-    #[test]
-    fn refs_are_per_run() {
-        let (n, b) = bundle_refs("xtask-malware-vm", 7);
-        assert_eq!(n, "refs/xtask-malware-vm/7/new");
-        assert_eq!(b, "refs/xtask-malware-vm/7/base");
-    }
+/// A guest file that was too big or not UTF-8; nothing was written.
+#[derive(Debug)]
+pub struct Rejected(String);
 
-    #[test]
-    fn ok_within_reports_status_and_kills_hangs() {
-        assert!(ok_within(&mut Command::new("true"), Duration::from_secs(5)));
-        assert!(!ok_within(
-            &mut Command::new("false"),
-            Duration::from_secs(5)
-        ));
-        let t = Instant::now();
-        let mut sleep = Command::new("sleep");
-        sleep.arg("30");
-        assert!(!ok_within(&mut sleep, Duration::from_millis(300)));
-        assert!(t.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn exit_mapping() {
-        assert_eq!(map_exit(Some(0)), 0);
-        assert_eq!(map_exit(Some(2)), 2);
-        assert_eq!(map_exit(Some(1)), 1);
-        assert_eq!(map_exit(Some(137)), 1);
-        assert_eq!(map_exit(None), 1);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
+
+impl std::error::Error for Rejected {}
+
+/// Copies `$HOME/out/<file>` from the guest to `dest`, only if it passes
+/// [`read_text`] with `max`; otherwise nothing is written and a rejection
+/// is a [`Rejected`] error.
+pub fn copy_text(name: &str, file: &str, dest: &Path, max: u64) -> Result<()> {
+    let mut child = tart()
+        .args([
+            "exec",
+            name,
+            "/bin/sh",
+            "-c",
+            "cat \"$HOME/out/$1\"",
+            "sh",
+            file,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("spawning tart exec")?;
+    let out = child.stdout.take().context("no stdout pipe")?;
+    let text = read_text(out, max).map_err(|e| anyhow::Error::new(Rejected(format!("{e:#}"))));
+    if text.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let text = text?;
+    ensure!(
+        status.success(),
+        "reading {file} in the VM failed ({status})"
+    );
+    std::fs::write(dest, text).with_context(|| dest.display().to_string())
+}
+
+/// A host-side compare run: both commits resolved and bundled into `out_dir`.
+pub struct CompareRun {
+    pub secs: u64,
+    pub new: String,
+    pub base: String,
+    pub out_dir: PathBuf,
+    pub bundle: PathBuf,
+    _bundle_file: Cleanup,
+}
+
+/// Resolves `branch` and `base` (fetching `origin/*` first), notes a dirty
+/// tree, makes `out_dir` (default `target/<ns>/<secs>`) and bundles both
+/// commits there under `refs/<ns>/`.
+pub fn prepare_compare(
+    ns: &str,
+    branch: &str,
+    base: &str,
+    out_dir: Option<&Path>,
+) -> Result<CompareRun> {
+    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    if base.starts_with("origin/") {
+        git(&repo, &["fetch", "origin"])?;
+    }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let new_sha = resolve_sha(&repo, branch)?;
+    let base_sha = resolve_sha(&repo, base)?;
+    println!("new: {branch} ({new_sha})\nbase: {base} ({base_sha})");
+    let dirty = !git(&repo, &["status", "--porcelain"])?.is_empty();
+    if dirty && new_sha == resolve_sha(&repo, "HEAD")? {
+        println!("note: working tree is dirty; uncommitted changes are NOT in the VM run");
+    }
+    let out_arg = match out_dir {
+        Some(d) => d.to_path_buf(),
+        None => repo.join(format!("target/{ns}/{secs}")),
+    };
+    let (_, out_dir) = resolve_dirs(&repo, Some(&out_arg), ns)?;
+    let bundle = out_dir.join("src.bundle");
+    let bundle_file = Cleanup::file(bundle.clone());
+    make_bundle(&repo, ns, &new_sha, &base_sha, &bundle, secs)?;
+    Ok(CompareRun {
+        secs,
+        new: new_sha,
+        base: base_sha,
+        out_dir,
+        bundle,
+        _bundle_file: bundle_file,
+    })
+}
+
+/// Copies [`RESULT_FILES`] from the guest into `out_dir`. Exit 1 if any
+/// file was rejected, else the guest status through [`map_exit`].
+pub fn collect_results(name: &str, out_dir: &Path, guest: Option<i32>) -> ExitCode {
+    let mut rejected = false;
+    for f in RESULT_FILES {
+        if let Err(e) = copy_text(name, f, &out_dir.join(f), MAX_RESULT) {
+            eprintln!("warning: could not copy {f} out of the VM: {e:#}");
+            rejected |= e.is::<Rejected>();
+        }
+    }
+    println!("results: {}", out_dir.display());
+    if rejected {
+        eprintln!("error: a result file was not text or too large and was discarded");
+        return ExitCode::from(1);
+    }
+    ExitCode::from(map_exit(guest))
+}
+
+#[cfg(test)]
+mod tests;

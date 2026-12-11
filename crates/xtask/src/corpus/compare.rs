@@ -4,10 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::{diff, parse, scan, CompareArgs};
 use crate::build::{build_pair, git, resolve_dirs, PairSpec};
+use crate::compare_tail::{warm_up, write_report};
 
 pub fn run(args: CompareArgs) -> Result<ExitCode> {
     let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
@@ -23,14 +24,9 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
     let base_jsonl = out_dir.join("base.jsonl");
     let new_jsonl = out_dir.join("new.jsonl");
     let planned = scan::plan_roots(&args.tuning)?;
-    // codesign's revocation answer depends on its cache; warm it first so
-    // base and new do not disagree on revoked binaries (§11.1a, #150).
-    println!("warm-up pass (results discarded)");
-    let warm = [scan::Target {
-        navctl: &navctl_base,
-        out: &out_dir.join("warmup.jsonl"),
-    }];
-    scan::run(&warm, &planned, args.tuning.jobs)?;
+    warm_up(&navctl_base, &out_dir, |t| {
+        scan::run(t, &planned, args.tuning.jobs)
+    })?;
     let targets = [
         scan::Target {
             navctl: &navctl_base,
@@ -45,9 +41,6 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
 
     let report = diff::diff(&parse::load(&base_jsonl)?, &parse::load(&new_jsonl)?);
     let text = diff::render(&report, false);
-    let report_path = out_dir.join("diff.txt");
-    std::fs::write(&report_path, &text).with_context(|| report_path.display().to_string())?;
-    println!("\n{text}");
-    println!("report: {}", report_path.display());
+    write_report(&out_dir, "diff.txt", &text)?;
     Ok(report.exit_code())
 }
