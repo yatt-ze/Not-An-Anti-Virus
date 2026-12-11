@@ -1,6 +1,9 @@
 use super::*;
-use crate::model::EvidenceConfidence;
-use crate::target::{BudgetLimit, BudgetOutcome, TargetKind};
+use crate::model::{
+    CoverageGap, EvidenceConfidence, MatchedSignal, Recommendation, ScanCompleteness, ScanResult,
+};
+use crate::rules::UNINSPECTED_CONTAINER_ID;
+use crate::target::{BudgetLimit, BudgetOutcome, TargetKind, TargetScan};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
