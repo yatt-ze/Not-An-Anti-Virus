@@ -203,14 +203,12 @@ pub(crate) fn synth_macho_dyld_env_signed(
     entitlements_xml: Option<&[u8]>,
     cd_flags: Option<u32>,
 ) -> Vec<u8> {
-    let (mut image, _, _) = synth_macho_64_full_with_cd_flags(
-        b"code",
-        &[],
-        entries,
-        cd_flags.is_some(),
-        entitlements_xml,
-        cd_flags,
-    );
+    let (mut image, _, _) = Thin::new(b"code")
+        .rpaths(entries)
+        .signed(cd_flags.is_some())
+        .entitlements(entitlements_xml)
+        .cd_flags(cd_flags)
+        .build();
     // The rpath commands follow the header and the 152-byte __TEXT
     // command and share LC_DYLD_ENVIRONMENT's layout: retag each.
     let mut off = 32 + 152;
@@ -269,15 +267,7 @@ pub(crate) fn build_thin_with_filler_then_dylib(
     let dylib_cmd = lc_str_command(LC_LOAD_DYLIB, dylib_path);
     let cmdsize = filler.len() + dylib_cmd.len();
 
-    let mut v = Vec::new();
-    v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]); // magic -> BE 0xCFFAEDFE
-    v.extend_from_slice(&0x0100_0007u32.to_le_bytes()); // cputype x86_64
-    v.extend_from_slice(&3u32.to_le_bytes()); // cpusubtype
-    v.extend_from_slice(&2u32.to_le_bytes()); // filetype MH_EXECUTE
-    v.extend_from_slice(&2u32.to_le_bytes()); // ncmds: filler + dylib
-    v.extend_from_slice(&(cmdsize as u32).to_le_bytes());
-    v.extend_from_slice(&0u32.to_le_bytes()); // flags
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved
+    let mut v = header_64(2, cmdsize); // ncmds: filler + dylib
     v.extend_from_slice(&filler);
     v.extend_from_slice(&dylib_cmd);
     v
@@ -287,14 +277,7 @@ pub(crate) fn build_thin_with_filler_then_dylib(
 /// `LC_LOAD_DYLIB` of `dylib_path`.
 pub(crate) fn synth_macho_many_commands(fillers: usize, dylib_path: &str) -> Vec<u8> {
     let dylib = lc_str_command(LC_LOAD_DYLIB, dylib_path);
-    let mut v = Vec::new();
-    v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]);
-    v.extend_from_slice(&0x0100_0007u32.to_le_bytes()); // x86_64
-    v.extend_from_slice(&3u32.to_le_bytes());
-    v.extend_from_slice(&super::MH_EXECUTE.to_le_bytes());
-    v.extend_from_slice(&(fillers as u32 + 1).to_le_bytes());
-    v.extend_from_slice(&((fillers * 8 + dylib.len()) as u32).to_le_bytes());
-    v.extend_from_slice(&[0; 8]); // flags, reserved
+    let mut v = header_64(fillers as u32 + 1, fillers * 8 + dylib.len());
     for _ in 0..fillers {
         v.extend_from_slice(&0x7fu32.to_le_bytes());
         v.extend_from_slice(&8u32.to_le_bytes());
@@ -401,118 +384,9 @@ fn build_signature_blob_der(
     sb
 }
 
-/// Full synthetic builder: a `__TEXT,__text` section holding
-/// `text_payload`, an `LC_LOAD_DYLIB` per entry in `dylibs`, an
-/// `LC_RPATH` per entry in `rpaths`, and — if `code_signed` — an
-/// `LC_CODE_SIGNATURE` pointing at a trailing SuperBlob carrying
-/// `entitlements_xml` (if given). Returns the image bytes, the absolute
-/// `__text` range, and the absolute file offset of the signature blob
-/// (0 if `code_signed` is false — never a real offset since the header
-/// always occupies the first bytes).
-pub(crate) fn synth_macho_64_full(
-    text_payload: &[u8],
-    dylibs: &[&str],
-    rpaths: &[&str],
-    code_signed: bool,
-    entitlements_xml: Option<&[u8]>,
-) -> (Vec<u8>, Range<u64>, usize) {
-    synth_macho_64_full_with_cd_flags(
-        text_payload,
-        dylibs,
-        rpaths,
-        code_signed,
-        entitlements_xml,
-        None,
-    )
-}
-
-/// As [`synth_macho_64_full`], with an optional slot-0 CodeDirectory
-/// carrying `cd_flags` (e.g. `CS_ADHOC`) added to the signature SuperBlob.
-/// `cd_flags: None` produces byte-identical output to
-/// `synth_macho_64_full`.
-pub(crate) fn synth_macho_64_full_with_cd_flags(
-    text_payload: &[u8],
-    dylibs: &[&str],
-    rpaths: &[&str],
-    code_signed: bool,
-    entitlements_xml: Option<&[u8]>,
-    cd_flags: Option<u32>,
-) -> (Vec<u8>, Range<u64>, usize) {
-    let cds: Vec<(u32, u32)> = cd_flags
-        .map(|flags| vec![(CSSLOT_CODEDIRECTORY, flags)])
-        .unwrap_or_default();
-    synth_macho_64_full_with_cds(
-        text_payload,
-        dylibs,
-        rpaths,
-        code_signed,
-        entitlements_xml,
-        &cds,
-    )
-}
-
-/// As [`synth_macho_64_full`], with one CodeDirectory blob per
-/// `(slot_type, flags)` pair in `cds` added to the signature SuperBlob —
-/// e.g. `&[(CSSLOT_ALTERNATE_CODEDIRECTORIES, CS_ADHOC)]` puts the only
-/// CodeDirectory in an alternate slot instead of slot 0. `cds: &[]`
-/// produces byte-identical output to `synth_macho_64_full`.
-pub(crate) fn synth_macho_64_full_with_cds(
-    text_payload: &[u8],
-    dylibs: &[&str],
-    rpaths: &[&str],
-    code_signed: bool,
-    entitlements_xml: Option<&[u8]>,
-    cds: &[(u32, u32)],
-) -> (Vec<u8>, Range<u64>, usize) {
-    synth_macho_64_full_with_cds_and_cms(
-        text_payload,
-        dylibs,
-        rpaths,
-        code_signed,
-        entitlements_xml,
-        cds,
-        None,
-    )
-}
-
-/// As [`synth_macho_64_full_with_cds`], with a `CSSLOT_SIGNATURESLOT` CMS
-/// blob wrapper controlled by `cms_payload_len` — see
-/// [`build_signature_blob`]'s doc for what each value means.
-/// `cms_payload_len: None` produces byte-identical output to
-/// `synth_macho_64_full_with_cds`.
-pub(crate) fn synth_macho_64_full_with_cds_and_cms(
-    text_payload: &[u8],
-    dylibs: &[&str],
-    rpaths: &[&str],
-    code_signed: bool,
-    entitlements_xml: Option<&[u8]>,
-    cds: &[(u32, u32)],
-    cms_payload_len: Option<usize>,
-) -> (Vec<u8>, Range<u64>, usize) {
-    let header_size = 32usize;
-    let seg_cmd_size = 72usize + 80usize; // segment_command_64 + one section_64
-
-    let dylib_cmds: Vec<Vec<u8>> = dylibs
-        .iter()
-        .map(|d| lc_str_command(LC_LOAD_DYLIB, d))
-        .collect();
-    let rpath_cmds: Vec<Vec<u8>> = rpaths.iter().map(|p| lc_str_command(LC_RPATH, p)).collect();
-    let codesig_cmd_size = if code_signed { 16usize } else { 0 };
-
-    let mut ncmds = 1u32; // __TEXT segment
-    ncmds += dylib_cmds.len() as u32;
-    ncmds += rpath_cmds.len() as u32;
-    ncmds += code_signed as u32;
-
-    let cmdsize: usize = seg_cmd_size
-        + dylib_cmds.iter().map(Vec::len).sum::<usize>()
-        + rpath_cmds.iter().map(Vec::len).sum::<usize>()
-        + codesig_cmd_size;
-
-    let text_off = header_size + cmdsize;
-
+/// The 32-byte little-endian x86_64 `MH_EXECUTE` header.
+fn header_64(ncmds: u32, cmdsize: usize) -> Vec<u8> {
     let mut v = Vec::new();
-    // --- mach_header_64 (little-endian) ---
     v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]); // magic -> BE 0xCFFAEDFE
     v.extend_from_slice(&0x0100_0007u32.to_le_bytes()); // cputype x86_64
     v.extend_from_slice(&3u32.to_le_bytes()); // cpusubtype
@@ -521,67 +395,189 @@ pub(crate) fn synth_macho_64_full_with_cds_and_cms(
     v.extend_from_slice(&(cmdsize as u32).to_le_bytes());
     v.extend_from_slice(&0u32.to_le_bytes()); // flags
     v.extend_from_slice(&0u32.to_le_bytes()); // reserved
+    v
+}
 
-    // --- LC_SEGMENT_64 for __TEXT ---
+/// `LC_SEGMENT_64` for `__TEXT` plus its one `__text` section (152 bytes),
+/// whose `len`-byte payload sits at file offset `text_off`.
+fn text_segment(text_off: usize, len: usize) -> Vec<u8> {
+    let mut v = Vec::new();
     v.extend_from_slice(&LC_SEGMENT_64.to_le_bytes());
-    v.extend_from_slice(&(seg_cmd_size as u32).to_le_bytes());
+    v.extend_from_slice(&152u32.to_le_bytes());
     v.extend_from_slice(&seg_name(b"__TEXT"));
     v.extend_from_slice(&0u64.to_le_bytes()); // vmaddr
     v.extend_from_slice(&0u64.to_le_bytes()); // vmsize
     v.extend_from_slice(&(text_off as u64).to_le_bytes()); // fileoff
-    v.extend_from_slice(&(text_payload.len() as u64).to_le_bytes()); // filesize
+    v.extend_from_slice(&(len as u64).to_le_bytes()); // filesize
     v.extend_from_slice(&5u32.to_le_bytes()); // maxprot
     v.extend_from_slice(&5u32.to_le_bytes()); // initprot
     v.extend_from_slice(&1u32.to_le_bytes()); // nsects
     v.extend_from_slice(&0u32.to_le_bytes()); // flags
-
-    // --- section_64 __text ---
     v.extend_from_slice(&seg_name(b"__text"));
     v.extend_from_slice(&seg_name(b"__TEXT"));
     v.extend_from_slice(&0u64.to_le_bytes()); // addr
-    v.extend_from_slice(&(text_payload.len() as u64).to_le_bytes()); // size
+    v.extend_from_slice(&(len as u64).to_le_bytes()); // size
     v.extend_from_slice(&(text_off as u32).to_le_bytes()); // offset
-    v.extend_from_slice(&0u32.to_le_bytes()); // align
-    v.extend_from_slice(&0u32.to_le_bytes()); // reloff
-    v.extend_from_slice(&0u32.to_le_bytes()); // nreloc
-    v.extend_from_slice(&0u32.to_le_bytes()); // flags
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved1
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved2
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved3
+    v.extend_from_slice(&[0; 7 * 4]); // align, reloff, nreloc, flags, reserved1-3
+    v
+}
 
-    for c in &dylib_cmds {
-        v.extend_from_slice(c);
-    }
-    for c in &rpath_cmds {
-        v.extend_from_slice(c);
-    }
+/// Builder for a thin x86_64 Mach-O: a `__TEXT,__text` section holding the
+/// text payload, an `LC_LOAD_DYLIB` per dylib, an `LC_RPATH` per rpath, and
+/// — if `signed` — an `LC_CODE_SIGNATURE` pointing at a trailing SuperBlob.
+pub(crate) struct Thin<'a> {
+    text: &'a [u8],
+    dylibs: &'a [&'a str],
+    rpaths: &'a [&'a str],
+    signed: bool,
+    entitlements: Option<&'a [u8]>,
+    cds: Vec<(u32, u32)>,
+    cms: Option<usize>,
+}
 
-    let sig_placeholder_at = v.len(); // where LC_CODE_SIGNATURE's cmd starts, if any
-    if code_signed {
-        // linkedit_data_command: dataoff/datasize filled in once known.
-        v.extend_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
-        v.extend_from_slice(&16u32.to_le_bytes());
-        v.extend_from_slice(&0u32.to_le_bytes()); // dataoff placeholder
-        v.extend_from_slice(&0u32.to_le_bytes()); // datasize placeholder
-    }
-
-    assert_eq!(v.len(), text_off);
-    v.extend_from_slice(text_payload);
-
-    let mut sig_off = 0usize;
-    if code_signed {
-        sig_off = v.len();
-        let blob = build_signature_blob(entitlements_xml, cds, cms_payload_len);
-        let dataoff = sig_off as u32;
-        let datasize = blob.len() as u32;
-        v[sig_placeholder_at + 8..sig_placeholder_at + 12].copy_from_slice(&dataoff.to_le_bytes());
-        v[sig_placeholder_at + 12..sig_placeholder_at + 16]
-            .copy_from_slice(&datasize.to_le_bytes());
-        v.extend_from_slice(&blob);
+impl<'a> Thin<'a> {
+    pub(crate) fn new(text: &'a [u8]) -> Self {
+        Thin {
+            text,
+            dylibs: &[],
+            rpaths: &[],
+            signed: false,
+            entitlements: None,
+            cds: Vec::new(),
+            cms: None,
+        }
     }
 
-    let range = text_off as u64..(text_off + text_payload.len()) as u64;
-    (v, range, sig_off)
+    pub(crate) fn dylibs(mut self, dylibs: &'a [&'a str]) -> Self {
+        self.dylibs = dylibs;
+        self
+    }
+
+    pub(crate) fn rpaths(mut self, rpaths: &'a [&'a str]) -> Self {
+        self.rpaths = rpaths;
+        self
+    }
+
+    pub(crate) fn signed(mut self, signed: bool) -> Self {
+        self.signed = signed;
+        self
+    }
+
+    /// Entitlements XML for the signature blob; ignored if unsigned.
+    pub(crate) fn entitlements(mut self, xml: Option<&'a [u8]>) -> Self {
+        self.entitlements = xml;
+        self
+    }
+
+    /// One CodeDirectory blob per `(slot_type, flags)` pair, e.g.
+    /// `(CSSLOT_ALTERNATE_CODEDIRECTORIES, CS_ADHOC)` puts the only
+    /// CodeDirectory in an alternate slot instead of slot 0.
+    pub(crate) fn cds(mut self, cds: &[(u32, u32)]) -> Self {
+        self.cds = cds.to_vec();
+        self
+    }
+
+    /// A slot-0 CodeDirectory carrying `flags` (e.g. `CS_ADHOC`), if given.
+    pub(crate) fn cd_flags(self, flags: Option<u32>) -> Self {
+        let cds: Vec<(u32, u32)> = flags
+            .map(|flags| vec![(CSSLOT_CODEDIRECTORY, flags)])
+            .unwrap_or_default();
+        self.cds(&cds)
+    }
+
+    /// A `CSSLOT_SIGNATURESLOT` CMS blob wrapper; see
+    /// [`build_signature_blob`] for what each length means.
+    pub(crate) fn cms(mut self, payload_len: Option<usize>) -> Self {
+        self.cms = payload_len;
+        self
+    }
+
+    /// The image, the absolute `__text` range, and the absolute file offset
+    /// of the signature blob (0 if unsigned — never a real offset, since the
+    /// header always occupies the first bytes).
+    pub(crate) fn build(&self) -> (Vec<u8>, Range<u64>, usize) {
+        let text_payload = self.text;
+        let header_size = 32usize;
+        let seg_cmd_size = 72usize + 80usize; // segment_command_64 + one section_64
+
+        let dylib_cmds: Vec<Vec<u8>> = self
+            .dylibs
+            .iter()
+            .map(|d| lc_str_command(LC_LOAD_DYLIB, d))
+            .collect();
+        let rpath_cmds: Vec<Vec<u8>> = self
+            .rpaths
+            .iter()
+            .map(|p| lc_str_command(LC_RPATH, p))
+            .collect();
+        let codesig_cmd_size = if self.signed { 16usize } else { 0 };
+
+        let mut ncmds = 1u32; // __TEXT segment
+        ncmds += dylib_cmds.len() as u32;
+        ncmds += rpath_cmds.len() as u32;
+        ncmds += self.signed as u32;
+
+        let cmdsize: usize = seg_cmd_size
+            + dylib_cmds.iter().map(Vec::len).sum::<usize>()
+            + rpath_cmds.iter().map(Vec::len).sum::<usize>()
+            + codesig_cmd_size;
+
+        let text_off = header_size + cmdsize;
+
+        let mut v = header_64(ncmds, cmdsize);
+        v.extend_from_slice(&text_segment(text_off, text_payload.len()));
+
+        for c in &dylib_cmds {
+            v.extend_from_slice(c);
+        }
+        for c in &rpath_cmds {
+            v.extend_from_slice(c);
+        }
+
+        let sig_placeholder_at = v.len(); // where LC_CODE_SIGNATURE's cmd starts, if any
+        if self.signed {
+            // linkedit_data_command: dataoff/datasize filled in once known.
+            v.extend_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+            v.extend_from_slice(&16u32.to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes()); // dataoff placeholder
+            v.extend_from_slice(&0u32.to_le_bytes()); // datasize placeholder
+        }
+
+        assert_eq!(v.len(), text_off);
+        v.extend_from_slice(text_payload);
+
+        let mut sig_off = 0usize;
+        if self.signed {
+            sig_off = v.len();
+            let blob = build_signature_blob(self.entitlements, &self.cds, self.cms);
+            let dataoff = sig_off as u32;
+            let datasize = blob.len() as u32;
+            v[sig_placeholder_at + 8..sig_placeholder_at + 12]
+                .copy_from_slice(&dataoff.to_le_bytes());
+            v[sig_placeholder_at + 12..sig_placeholder_at + 16]
+                .copy_from_slice(&datasize.to_le_bytes());
+            v.extend_from_slice(&blob);
+        }
+
+        let range = text_off as u64..(text_off + text_payload.len()) as u64;
+        (v, range, sig_off)
+    }
+}
+
+/// [`Thin`] with its five most common parameters.
+pub(crate) fn synth_macho_64_full(
+    text_payload: &[u8],
+    dylibs: &[&str],
+    rpaths: &[&str],
+    code_signed: bool,
+    entitlements_xml: Option<&[u8]>,
+) -> (Vec<u8>, Range<u64>, usize) {
+    Thin::new(text_payload)
+        .dylibs(dylibs)
+        .rpaths(rpaths)
+        .signed(code_signed)
+        .entitlements(entitlements_xml)
+        .build()
 }
 
 /// As [`synth_macho_64_full_with_cd_flags`] (always signed), with a
@@ -596,8 +592,11 @@ pub(crate) fn synth_macho_64_der(
     let cds: Vec<(u32, u32)> = cd_flags
         .map(|flags| vec![(CSSLOT_CODEDIRECTORY, flags)])
         .unwrap_or_default();
-    let (mut v, _, sig_off) =
-        synth_macho_64_full_with_cds(text_payload, dylibs, &[], true, None, &cds);
+    let (mut v, _, sig_off) = Thin::new(text_payload)
+        .dylibs(dylibs)
+        .signed(true)
+        .cds(&cds)
+        .build();
     // Swap the trailing SuperBlob and patch LC_CODE_SIGNATURE's datasize.
     let blob = build_signature_blob_der(entitlements_xml, der, &cds, None);
     let mut cmd = LC_CODE_SIGNATURE.to_le_bytes().to_vec();
@@ -630,43 +629,8 @@ pub(crate) fn synth_macho_64_duplicate_code_signature(
     let cmdsize = seg_cmd_size + codesig_cmd_size * 2;
     let text_off = header_size + cmdsize;
 
-    let mut v = Vec::new();
-    // --- mach_header_64 (little-endian) ---
-    v.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]); // magic -> BE 0xCFFAEDFE
-    v.extend_from_slice(&0x0100_0007u32.to_le_bytes()); // cputype x86_64
-    v.extend_from_slice(&3u32.to_le_bytes()); // cpusubtype
-    v.extend_from_slice(&2u32.to_le_bytes()); // filetype MH_EXECUTE
-    v.extend_from_slice(&ncmds.to_le_bytes());
-    v.extend_from_slice(&(cmdsize as u32).to_le_bytes());
-    v.extend_from_slice(&0u32.to_le_bytes()); // flags
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved
-
-    // --- LC_SEGMENT_64 for __TEXT ---
-    v.extend_from_slice(&LC_SEGMENT_64.to_le_bytes());
-    v.extend_from_slice(&(seg_cmd_size as u32).to_le_bytes());
-    v.extend_from_slice(&seg_name(b"__TEXT"));
-    v.extend_from_slice(&0u64.to_le_bytes()); // vmaddr
-    v.extend_from_slice(&0u64.to_le_bytes()); // vmsize
-    v.extend_from_slice(&(text_off as u64).to_le_bytes()); // fileoff
-    v.extend_from_slice(&(text_payload.len() as u64).to_le_bytes()); // filesize
-    v.extend_from_slice(&5u32.to_le_bytes()); // maxprot
-    v.extend_from_slice(&5u32.to_le_bytes()); // initprot
-    v.extend_from_slice(&1u32.to_le_bytes()); // nsects
-    v.extend_from_slice(&0u32.to_le_bytes()); // flags
-
-    // --- section_64 __text ---
-    v.extend_from_slice(&seg_name(b"__text"));
-    v.extend_from_slice(&seg_name(b"__TEXT"));
-    v.extend_from_slice(&0u64.to_le_bytes()); // addr
-    v.extend_from_slice(&(text_payload.len() as u64).to_le_bytes()); // size
-    v.extend_from_slice(&(text_off as u32).to_le_bytes()); // offset
-    v.extend_from_slice(&0u32.to_le_bytes()); // align
-    v.extend_from_slice(&0u32.to_le_bytes()); // reloff
-    v.extend_from_slice(&0u32.to_le_bytes()); // nreloc
-    v.extend_from_slice(&0u32.to_le_bytes()); // flags
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved1
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved2
-    v.extend_from_slice(&0u32.to_le_bytes()); // reserved3
+    let mut v = header_64(ncmds, cmdsize);
+    v.extend_from_slice(&text_segment(text_off, text_payload.len()));
 
     // First LC_CODE_SIGNATURE: dataoff/datasize filled in once the trailing
     // SuperBlob's offset is known.

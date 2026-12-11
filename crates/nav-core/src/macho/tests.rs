@@ -3,8 +3,7 @@
 use super::tests_support::{
     build_segments, seg, synth_fat, synth_fat_with_bogus_arches, synth_fat_with_duplicate_offsets,
     synth_macho_64, synth_macho_64_der, synth_macho_64_duplicate_code_signature,
-    synth_macho_64_full, synth_macho_64_full_with_cd_flags, synth_macho_64_full_with_cds,
-    synth_macho_64_full_with_cds_and_cms, synth_macho_dyld_env, synth_macho_many_commands, SegSpec,
+    synth_macho_64_full, synth_macho_dyld_env, synth_macho_many_commands, SegSpec, Thin,
 };
 use super::tests_support::{code_directory_blob, CS_HASHTYPE_SHA1, CS_HASHTYPE_SHA256};
 use super::*;
@@ -393,15 +392,19 @@ fn oversized_declared_datasize_does_not_panic_or_overread() {
 
 #[test]
 fn code_directory_flags_are_read_back() {
-    let (adhoc, _, _) =
-        synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, None, Some(CS_ADHOC));
+    let (adhoc, _, _) = Thin::new(b"code")
+        .signed(true)
+        .cd_flags(Some(CS_ADHOC))
+        .build();
     assert_eq!(
         first_image(&adhoc).unwrap().code_directory_flags,
         Some(CS_ADHOC)
     );
 
-    let (identity, _, _) =
-        synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, None, Some(0x10000));
+    let (identity, _, _) = Thin::new(b"code")
+        .signed(true)
+        .cd_flags(Some(0x10000))
+        .build();
     assert_eq!(
         first_image(&identity).unwrap().code_directory_flags,
         Some(0x10000)
@@ -412,16 +415,21 @@ fn code_directory_flags_are_read_back() {
 fn cms_signature_presence_requires_a_non_empty_wrapper() {
     let cds = [(CSSLOT_CODEDIRECTORY, 0u32)];
 
-    let (no_cms, _, _) =
-        synth_macho_64_full_with_cds_and_cms(b"code", &[], &[], true, None, &cds, None);
+    let (no_cms, _, _) = Thin::new(b"code").signed(true).cds(&cds).build();
     assert!(!first_image(&no_cms).unwrap().has_cms_signature);
 
-    let (empty_cms, _, _) =
-        synth_macho_64_full_with_cds_and_cms(b"code", &[], &[], true, None, &cds, Some(0));
+    let (empty_cms, _, _) = Thin::new(b"code")
+        .signed(true)
+        .cds(&cds)
+        .cms(Some(0))
+        .build();
     assert!(!first_image(&empty_cms).unwrap().has_cms_signature);
 
-    let (real_cms, _, _) =
-        synth_macho_64_full_with_cds_and_cms(b"code", &[], &[], true, None, &cds, Some(4));
+    let (real_cms, _, _) = Thin::new(b"code")
+        .signed(true)
+        .cds(&cds)
+        .cms(Some(4))
+        .build();
     assert!(first_image(&real_cms).unwrap().has_cms_signature);
 }
 
@@ -468,14 +476,10 @@ fn duplicate_code_signature_in_one_fat_slice_is_skipped() {
 /// attacker can put its only, ad-hoc CD there (#37).
 #[test]
 fn ad_hoc_flag_from_alternate_codedirectory_slot_only() {
-    let (image, _, _) = synth_macho_64_full_with_cds(
-        b"code",
-        &[],
-        &[],
-        true,
-        None,
-        &[(CSSLOT_ALTERNATE_CODEDIRECTORIES, CS_ADHOC)],
-    );
+    let (image, _, _) = Thin::new(b"code")
+        .signed(true)
+        .cds(&[(CSSLOT_ALTERNATE_CODEDIRECTORIES, CS_ADHOC)])
+        .build();
     let flags = first_image(&image).unwrap().code_directory_flags.unwrap();
     assert_ne!(flags & CS_ADHOC, 0);
 }
@@ -600,8 +604,10 @@ fn unknown_hash_type_skipped() {
 /// succeed, and the unreadable CD must not fabricate flags.
 #[test]
 fn code_directory_cut_short_by_datasize_yields_none_not_panic() {
-    let (mut image, _, _) =
-        synth_macho_64_full_with_cd_flags(b"code", &[], &[], true, None, Some(CS_ADHOC));
+    let (mut image, _, _) = Thin::new(b"code")
+        .signed(true)
+        .cd_flags(Some(CS_ADHOC))
+        .build();
     let lc_off = image
         .windows(4)
         .position(|w| w == LC_CODE_SIGNATURE.to_le_bytes())
