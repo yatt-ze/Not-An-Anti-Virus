@@ -11,11 +11,12 @@ The living design document for NAV is split across several files, with
 | File | Sections |
 |---|---|
 | `docs/design.md` | front matter, document map, §1–§3 (philosophy, architecture, tech stack) |
-| `docs/design/scanner.md` | §5–§8 (heuristics engine, containers, verdict tiers, CLI surface) |
+| `docs/design/heuristics.md` | §5 (heuristics engine) |
+| `docs/design/scanner.md` | §6–§8 (containers, verdict tiers, CLI surface) |
 | `docs/design/platform.md` | §4, §9 (event sources, daemon comms & notification) |
 | `docs/design/gaps-and-requirements.md` | §10–§11 (known gaps, cross-cutting requirements) |
 | `docs/design/roadmap.md` | §12–§14 (phased roadmap, locked & open decisions) |
-| `docs/design-changelog.md` | revision history |
+| `docs/design-changelog.md` | revision history (older entries archived in `docs/design-changelog/`) |
 
 **Section numbers are global and stable** — `§5.2`, `§11.9`, etc. mean the
 same thing regardless of which file holds them, and are still the form to

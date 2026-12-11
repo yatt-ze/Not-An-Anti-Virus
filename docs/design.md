@@ -1,6 +1,6 @@
 # NAV ("Not an Anti-Virus") — System Design Document
 
-**Status:** Living document, v1.117
+**Status:** Living document, v1.118
 **Purpose:** Reference for all future design/planning conversations on this project. Update this doc as decisions change rather than re-deriving them from scratch.
 **Naming:** Project is called **NAV** — "Not an Anti-Virus." Deliberately undersells itself: positioned as a heuristic behavioral monitor, not a signature-based antivirus product, consistent with the honest-coverage-gaps stance in §10. Binaries: `navctl` (CLI), `navtop` (TUI, phase 2). Daemon: `navd`. Per-user notification agent: `navnotify` (background-only, no window — see §9.2). Socket: `/var/run/navd.sock`. Config: `~/.config/navctl/config.toml` (user), `/etc/navd/config.toml` (daemon).
 **"No GUI app" clarified:** the constraint is no *openable* application (nothing with a Dock icon/window the user launches, like a Safari-style app). A background-only per-user LaunchAgent with no UI beyond posting to Notification Center is acceptable — this is how `navnotify` is designed (§9.2).
@@ -15,12 +15,13 @@ messages.
 | File | Sections | Contents |
 |---|---|---|
 | `docs/design.md` (this file) | §1–§3 | Philosophy, architecture, tech-stack decision |
-| [`docs/design/scanner.md`](design/scanner.md) | §5–§8 | Heuristics engine, container handling, verdict tiers, CLI surface |
+| [`docs/design/heuristics.md`](design/heuristics.md) | §5 | Heuristics engine |
+| [`docs/design/scanner.md`](design/scanner.md) | §6–§8 | Container handling, verdict tiers, CLI surface |
 | [`docs/design/platform.md`](design/platform.md) | §4, §9 | Event sources, daemon communication & notification delivery |
 | [`docs/design/gaps-and-requirements.md`](design/gaps-and-requirements.md) | §10–§11 | Out-of-scope / known gaps, cross-cutting requirements (§11.13: privilege separation) |
 | [`docs/design/roadmap.md`](design/roadmap.md) | §12–§14 | Phased roadmap, locked decisions, open decisions |
 | [`docs/design/config-candidates.md`](design/config-candidates.md) | — | Inventory of values that could become config options (Phase 3), by risk class |
-| [`docs/design-changelog.md`](design-changelog.md) | — | Revision history |
+| [`docs/design-changelog.md`](design-changelog.md) | — | Revision history (recent; older entries in [`docs/design-changelog/`](design-changelog/)) |
 
 ---
 
