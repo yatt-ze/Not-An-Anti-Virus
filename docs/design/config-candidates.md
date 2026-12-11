@@ -26,10 +26,10 @@ Each item has one class, by what changing it puts at risk.
 | MAX_RANGE_READ | 16 MiB | nav-core/src/context.rs:19 | Largest single `read_at` | Resource |
 | STREAM_CHUNK | 1 MiB | nav-core/src/context.rs:22 | Streamed-read window | Operational |
 | MAX_STREAM_BYTES | 512 MiB | nav-core/src/context.rs:25 | Largest file streamed past the prefix | Resource |
-| MAX_CAPTURE | 1 MiB/stream | nav-core/src/process.rs:14 | Child-process output kept | Resource |
+| MAX_CAPTURE | 1 MiB/stream | nav-core/src/process/mod.rs:14 | Child-process output kept | Resource |
 | MAX_INFO_PLIST_BYTES | 1 MiB | nav-core/src/bundle.rs:16 | Info.plist read cap | Resource |
-| plist MAX_DEPTH / MAX_NODES / MAX_DATA_BYTES / MAX_TOTAL_BYTES | 32 / 100,000 / 4 MiB / 16 MiB | nav-core/src/plist.rs:11-21 | Plist parse bounds | Resource |
-| DER entitlements MAX_DEPTH / MAX_NODES | 16 / 4096 | nav-core/src/der_entitlements.rs:12-14 | DER entitlements parse bounds | Resource |
+| plist MAX_DEPTH / MAX_NODES / MAX_DATA_BYTES / MAX_TOTAL_BYTES | 32 / 100,000 / 4 MiB / 16 MiB | nav-core/src/plist/mod.rs:11-21 | Plist parse bounds | Resource |
+| DER entitlements MAX_DEPTH / MAX_NODES | 16 / 4096 | nav-core/src/der_entitlements/mod.rs:12-14 | DER entitlements parse bounds | Resource |
 | MAX_SIZEOFCMDS | 2 MiB | nav-core/src/macho.rs:119 | Load-command bytes | Resource |
 | MAX_SIGNATURE_BYTES | 16 MiB | nav-core/src/macho.rs:121 | Code signature region (bounds entitlements blobs read from it; one read inside held load-command bytes is bounded by those) | Resource |
 | MAX_RANGED_BYTES | 64 MiB | nav-core/src/macho.rs:124 | Total ranged reads per file | Resource |
@@ -44,7 +44,7 @@ Each item has one class, by what changing it puts at risk.
 
 | Option | Value | Location | Controls | Class |
 |---|---|---|---|---|
-| MIN_SAMPLE_BYTES | 256 B | nav-core/src/textclass.rs:7 | Smallest sample classified as text or binary | Detection |
+| MIN_SAMPLE_BYTES | 256 B | nav-core/src/textclass/mod.rs:7 | Smallest sample classified as text or binary | Detection |
 | PAYLOAD_MIN_BYTES | 64 KiB | nav-core/src/rules/entropy.rs:44 | Smallest payload region | Detection |
 | WINDOW_BLOCK_BYTES | 32 KiB | nav-core/src/rules/entropy.rs:87 | Entropy window block | Detection |
 | MIN_BASE64_RUN | 1024 chars | nav-core/src/rules/entropy.rs:92 | Shortest base64 payload run | Detection |
@@ -78,11 +78,11 @@ Each item has one class, by what changing it puts at risk.
 | ZIP MAX_PROBE_BYTES | 8 MiB | nav-core/src/zip.rs:654 | Bytes read per file by zip detection's searches and record probes | Resource |
 | ZIP MAX_PROBED_RECORDS | 64 | nav-core/src/zip.rs:310 | Directory records zip detection checks from one start | Resource |
 | ZIP MAX_GAPS | 64 | nav-core/src/zip.rs:63 | Gap records kept | Operational |
-| CpioLimits.max_entries | 1024 | nav-core/src/cpio.rs:37 | Cpio members | Resource |
-| CpioLimits.max_total_bytes | 4 MiB | nav-core/src/cpio.rs:38 | Bytes per cpio archive | Resource |
-| inflate BLOCK_WORK / DYNAMIC_BLOCK_WORK | 64 / 1024 | nav-core/src/inflate.rs:25, 28 | Work charged per block | Resource |
-| inflate WORK_PER_BUDGET_BYTE / WORK_SLACK | 4 / 1 MiB | nav-core/src/inflate.rs:30-31 | Decode-work cap | Resource |
-| bzip2 MAX_RUN_WEIGHT | 2 MiB | nav-core/src/bzip2.rs:65 | RUNA/RUNB run refused | Resource |
+| CpioLimits.max_entries | 1024 | nav-core/src/cpio/mod.rs:37 | Cpio members | Resource |
+| CpioLimits.max_total_bytes | 4 MiB | nav-core/src/cpio/mod.rs:38 | Bytes per cpio archive | Resource |
+| inflate BLOCK_WORK / DYNAMIC_BLOCK_WORK | 64 / 1024 | nav-core/src/inflate/mod.rs:25, 28 | Work charged per block | Resource |
+| inflate WORK_PER_BUDGET_BYTE / WORK_SLACK | 4 / 1 MiB | nav-core/src/inflate/mod.rs:30-31 | Decode-work cap | Resource |
+| bzip2 MAX_RUN_WEIGHT | 2 MiB | nav-core/src/bzip2/mod.rs:65 | RUNA/RUNB run refused | Resource |
 | Display caps (MAX_NAME_CHARS 256, MAX_LISTED 10, SHOWN_GAPS 3, MAX_SHOWN_ITEMS 10, MAX_SHOWN_CHARS 200) | — | zip.rs:65, rules/zip_member.rs:24, rules/container.rs:148, rules/mod.rs:132-134 | Report text length | Operational |
 
 ## Disk images
@@ -105,7 +105,7 @@ Each item has one class, by what changing it puts at risk.
 | CANCEL_GRACE | 2 s | navctl/src/diskimage.rs | Worker wait after a signal | Operational |
 | SETTLE | 5 s | navctl/src/diskimage.rs | Watch for a killed attach to land before cleanup | Operational (with nothing seen, the run directory is kept anyway) |
 | TOOL_TIMEOUT | 60 s | nav-core/src/rules/codesign.rs:47 | `codesign` / `spctl` | Resource |
-| PIPE_GRACE | 2 s | nav-core/src/process.rs:17 | Output collection after exit | Resource |
+| PIPE_GRACE | 2 s | nav-core/src/process/mod.rs:17 | Output collection after exit | Resource |
 | POLL_INTERVAL | 1 s | navd/src/daemon.rs:18 | Daemon loop tick | Operational |
 
 ## Scoring and verdicts
@@ -114,8 +114,8 @@ All Detection: raising a threshold or lowering a weight hides content.
 
 | Option | Value | Location | Controls |
 |---|---|---|---|
-| HIGH_SCORE_THRESHOLD | 45 | nav-core/src/scan.rs:20 | High verdict |
-| MEDIUM_SCORE_THRESHOLD | 15 | nav-core/src/scan.rs:22 | Notify |
+| HIGH_SCORE_THRESHOLD | 45 | nav-core/src/scan/mod.rs:20 | High verdict |
+| MEDIUM_SCORE_THRESHOLD | 15 | nav-core/src/scan/mod.rs:22 | Notify |
 | ENTROPY_THRESHOLD | 7.0 bits/byte | nav-core/src/rules/entropy.rs:28 | Entropy gate |
 | TEXT_PACKED_THRESHOLD | 7.5 bits/byte | nav-core/src/rules/entropy.rs:32 | Packed `__TEXT` |
 | TEXT_ELEVATED / TEXT_PACKED weights | 4 / 15 | nav-core/src/rules/entropy.rs:37, 40 | `__TEXT` entropy |
@@ -142,7 +142,7 @@ All Boundary: a user-chosen tool path runs that binary, and the service paths ar
 
 | Option | Value | Location |
 |---|---|---|
-| HDIUTIL / CODESIGN / SPCTL / LAUNCHCTL / TCCUTIL | `/usr/bin/hdiutil`, `/usr/bin/codesign`, `/usr/sbin/spctl`, `/bin/launchctl`, `/usr/bin/tccutil` | diskimage.rs, rules/codesign.rs, nav-service/src/ops.rs; absolute by design (§11.10) |
+| HDIUTIL / CODESIGN / SPCTL / LAUNCHCTL / TCCUTIL | `/usr/bin/hdiutil`, `/usr/bin/codesign`, `/usr/sbin/spctl`, `/bin/launchctl`, `/usr/bin/tccutil` | diskimage.rs, rules/codesign.rs, nav-service/src/ops/mod.rs; absolute by design (§11.10) |
 | Scratch root | `<temp dir>/navctl-scratch` | navctl/src/diskimage.rs |
 | Helper binary / LaunchDaemon plist | `Library/PrivilegedHelperTools/navd`, `Library/LaunchDaemons/com.nav.navd.plist` | nav-service/src/lib.rs:46-48 |
 | Config / state dirs | `etc/navd`, `private/var/db/navd` | nav-service/src/lib.rs:49-50 |
@@ -163,7 +163,7 @@ All Boundary: a user-chosen tool path runs that binary, and the service paths ar
 
 | Option | Value | Location | Class |
 |---|---|---|---|
-| DIR_MODE / PLIST_MODE / BIN_MODE | 0o755 / 0o644 / 0o755 | nav-service/src/orchestrate.rs:17-19 | Boundary |
+| DIR_MODE / PLIST_MODE / BIN_MODE | 0o755 / 0o644 / 0o755 | nav-service/src/orchestrate/mod.rs:17-19 | Boundary |
 
 ## In the design, not in code
 
