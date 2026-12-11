@@ -23,6 +23,7 @@ use crate::lifecycle::{
     brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, Failure, Receipt,
     ReceiptState, Who,
 };
+use crate::service::sudo_cmd_for;
 use crate::shellquote::shell_word;
 use crate::ui::Ui;
 use crate::update::sweep_update_leftovers;
@@ -128,10 +129,9 @@ fn resolve_env(exe: &Path) -> Result<Env, Failure> {
             Ok((u, g, h)) => (Who::new(true, Some(u), h), Some(g)),
             Err(m) => {
                 return Err(
-                    Failure::new(m, "Run it through sudo from your own account:").cmd(format!(
-                        "sudo {} uninstall",
-                        shell_word(&exe.display().to_string())
-                    )),
+                    Failure::new(m, "Run it through sudo from your own account:").cmd(
+                        sudo_cmd_for(&shell_word(&exe.display().to_string()), "uninstall"),
+                    ),
                 )
             }
         }
@@ -212,7 +212,7 @@ fn remove_service(env: &Env, ops: &dyn SystemOps, exe: &Path) -> Result<(), Fail
         "could not fully remove the navd service",
         "Nothing else was removed. Fix that, then rerun:",
     )
-    .cmd(format!("sudo {} uninstall", env.shell_arg(exe)));
+    .cmd(sudo_cmd_for(&env.shell_arg(exe), "uninstall"));
     f.detail = problems;
     Err(f)
 }
@@ -358,7 +358,7 @@ fn execute(ui: &Ui) -> Result<(), Failure> {
             "the navd service is installed, and removing it needs root",
             "Nothing was removed. Run:",
         )
-        .cmd(format!("sudo {} uninstall", env.shell_arg(&exe))));
+        .cmd(sudo_cmd_for(&env.shell_arg(&exe), "uninstall")));
     }
 
     let version = env!("CARGO_PKG_VERSION");

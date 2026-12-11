@@ -15,10 +15,15 @@ use crate::lifecycle::{san, Failure};
 use crate::shellquote::shell_word;
 use crate::ui::Ui;
 
+/// `sudo <exe> <args>`, where `exe` is already a shell word.
+pub(crate) fn sudo_cmd_for(exe: &str, args: &str) -> String {
+    format!("sudo {exe} {args}")
+}
+
 /// `sudo <this navctl> service <sub>`, by full path: sudo's PATH may lack it.
 fn sudo_cmd(sub: &str) -> String {
     let exe = std::env::current_exe().map_or_else(|_| "navctl".into(), |p| p.display().to_string());
-    format!("sudo {} service {sub}", shell_word(&exe))
+    sudo_cmd_for(&shell_word(&exe), &format!("service {sub}"))
 }
 
 /// Prints `f` as an error and returns the operational-error exit code.
