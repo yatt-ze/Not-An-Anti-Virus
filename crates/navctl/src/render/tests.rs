@@ -558,22 +558,6 @@ fn clean_names_wrap() {
     assert_eq!(lines.join(" ").matches("file-number-").count(), 12);
 }
 
-#[test]
-fn shell_quoting() {
-    let q = |s: &str| shell_arg(Path::new(s));
-    assert_eq!(q("/Users/a/Downloads/x.dmg"), "/Users/a/Downloads/x.dmg");
-    assert_eq!(q("a b"), "'a b'");
-    assert_eq!(q("it's"), "'it'\\''s'");
-    assert_eq!(q("~/x"), "'~/x'");
-    assert_eq!(q("a~b"), "a~b");
-    assert_eq!(q("-rf"), "./-rf");
-    assert_eq!(q("a$b;c"), "'a$b;c'");
-    assert_eq!(q("100%"), "100%");
-    assert_eq!(q("=cmd"), "'=cmd'");
-    assert_eq!(q("a=b"), "a=b");
-    assert_eq!(q("-x y"), "'./-x y'");
-}
-
 /// A newline and a bidi override in a name are written as bytes, so
 /// `terminal_safe` leaves the command alone and it pastes to the same path.
 #[test]

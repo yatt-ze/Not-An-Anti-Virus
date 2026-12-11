@@ -10,6 +10,7 @@ mod lifecycle;
 mod output;
 mod render;
 mod service;
+mod shellquote;
 mod ui;
 mod uninstall;
 mod update;
