@@ -5,26 +5,31 @@
 name: staging issues
 
 on:
-  # _target so fork PRs get a token that can label; no PR code is checked out.
-  pull_request_target:
-    types: [closed]
+  # Not pull_request_target: GitHub blocks it on public repos by default (#529).
+  # A merge pushes to staging; the PR is the one whose merge commit is the
+  # pushed head.
+  push:
     branches: [staging]
 
 permissions:
   issues: write
+  pull-requests: read
 
 jobs:
   label:
-    if: github.event.pull_request.merged
     runs-on: ubuntu-latest
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          BODY: ${{ github.event.pull_request.body }}
+          SHA: ${{ github.sha }}
         run: |
           set -eu
+          pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+            -q '[.[] | select(.merge_commit_sha == $ENV.SHA)][0] // empty')
+          [ -n "$pr" ] || { echo "no PR merged as $SHA; nothing to label"; exit 0; }
+          PR=$(jq -r .number <<<"$pr")
+          BODY=$(jq -r '.body // ""' <<<"$pr")
           nums=$(printf '%s\n' "$BODY" \
             | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+' \
             | grep -oE '[0-9]+$' | sort -un || true)
