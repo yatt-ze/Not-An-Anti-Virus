@@ -24,6 +24,27 @@ fn unique_temp_path(tag: &str) -> PathBuf {
     ))
 }
 
+/// A fresh, empty directory under the system temp dir, removed on drop.
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(tag: &str) -> Self {
+        let p = unique_temp_path(tag);
+        std::fs::create_dir_all(&p).unwrap();
+        TempDir(p)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Write `body` to a fresh, uniquely-named temp file and return its path.
 pub(crate) fn write_temp_file(tag: &str, body: &[u8]) -> PathBuf {
     let p = unique_temp_path(tag);
