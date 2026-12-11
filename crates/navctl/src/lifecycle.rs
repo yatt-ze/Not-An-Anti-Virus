@@ -201,62 +201,8 @@ pub(crate) fn brew_formula(exe: &Path) -> Option<String> {
     plain.then(|| name.to_string())
 }
 
-/// Name prefix of `update`'s scratch directory, `<prefix><pid>.<n>`.
-pub(crate) const SCRATCH_PREFIX: &str = ".navctl-update.";
-/// Name prefix of `update`'s staged receipt, `<prefix><pid>`.
-pub(crate) const RECEIPT_TMP_PREFIX: &str = ".receipt.nav-update.";
-
-/// Removes what a killed `update` left: its scratch directory in `bin_dir`
-/// and its staged receipt. Only entries of the right type that this euid
-/// owns and whose pid is gone (#338). Best effort. Call it before this
-/// process stages anything: an entry with its own pid then counts as stale.
-pub(crate) fn sweep_update_leftovers(who: &Who, bin_dir: &Path) {
-    let receipt = who.receipt_path();
-    let receipt_dir = receipt.parent().unwrap_or(&receipt);
-    // SAFETY: geteuid and getpid take no arguments and never fail.
-    let (euid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
-    for (dir, scratch) in [(bin_dir, true), (receipt_dir, false)] {
-        let Ok(rd) = fs::read_dir(dir) else { continue };
-        for e in rd.filter_map(Result::ok) {
-            let Some(pid) = e
-                .file_name()
-                .to_str()
-                .and_then(|n| leftover_pid(n, scratch))
-            else {
-                continue;
-            };
-            // DirEntry::metadata does not follow symlinks.
-            let Ok(m) = e.metadata() else { continue };
-            let kind_ok = if scratch { m.is_dir() } else { m.is_file() };
-            if !kind_ok || m.uid() != euid || (pid != me && pid_alive(pid)) {
-                continue;
-            }
-            let _ = if scratch {
-                fs::remove_dir_all(e.path())
-            } else {
-                fs::remove_file(e.path())
-            };
-        }
-    }
-}
-
-/// The pid in a scratch directory's or staged receipt's name.
-fn leftover_pid(name: &str, scratch: bool) -> Option<libc::pid_t> {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let pid = if scratch {
-        let (pid, n) = name.strip_prefix(SCRATCH_PREFIX)?.split_once('.')?;
-        digits(n).then_some(pid)?
-    } else {
-        name.strip_prefix(RECEIPT_TMP_PREFIX)?
-    };
-    digits(pid)
-        .then(|| pid.parse().ok())
-        .flatten()
-        .filter(|&p| p > 0)
-}
-
 /// `pid` may exist: anything but `ESRCH` from `kill(pid, 0)` counts.
-fn pid_alive(pid: libc::pid_t) -> bool {
+pub(crate) fn pid_alive(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 sends nothing; it only checks that the pid exists.
     let r = unsafe { libc::kill(pid, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
@@ -265,64 +211,6 @@ fn pid_alive(pid: libc::pid_t) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn leftover_names() {
-        assert_eq!(leftover_pid(".navctl-update.42.7", true), Some(42));
-        assert_eq!(leftover_pid(".receipt.nav-update.42", false), Some(42));
-        for bad in [
-            ".navctl-update.42",
-            ".navctl-update.4x.7",
-            ".navctl-update.0.7",
-            ".navctl-update.42.",
-        ] {
-            assert_eq!(leftover_pid(bad, true), None, "{bad}");
-        }
-        assert_eq!(leftover_pid(".receipt.nav-update.+42", false), None);
-    }
-
-    #[test]
-    fn sweep_dead_only() {
-        let tmp = fs::canonicalize(std::env::temp_dir()).unwrap();
-        let home = tmp.join(format!("nav-sweep-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        let (bin, data) = (home.join(".local/bin"), home.join(".local/share/nav"));
-        fs::create_dir_all(&bin).unwrap();
-        fs::create_dir_all(&data).unwrap();
-        // No process has the first pid on macOS or Linux; the parent is live.
-        // SAFETY: getppid takes no arguments and never fails.
-        let (dead, live) = (2_000_000_000, unsafe { libc::getppid() });
-        fs::create_dir_all(bin.join(format!("{SCRATCH_PREFIX}{dead}.1/stage"))).unwrap();
-        fs::create_dir(bin.join(format!("{SCRATCH_PREFIX}{live}.1"))).unwrap();
-        fs::write(bin.join(format!("{SCRATCH_PREFIX}{dead}.2")), "not a dir").unwrap();
-        fs::write(data.join(format!("{RECEIPT_TMP_PREFIX}{dead}")), "").unwrap();
-        fs::write(data.join(format!("{RECEIPT_TMP_PREFIX}{live}")), "").unwrap();
-        let own = std::process::id();
-        fs::write(data.join(format!("{RECEIPT_TMP_PREFIX}{own}")), "").unwrap();
-        let who = Who {
-            root: false,
-            uid: None,
-            home: home.clone(),
-            home_canon: home.clone(),
-        };
-        sweep_update_leftovers(&who, &bin);
-        let names = |d: &Path| {
-            let mut v: Vec<String> = fs::read_dir(d)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect();
-            v.sort();
-            v
-        };
-        let mut want = vec![
-            format!("{SCRATCH_PREFIX}{dead}.2"),
-            format!("{SCRATCH_PREFIX}{live}.1"),
-        ];
-        want.sort();
-        assert_eq!(names(&bin), want);
-        assert_eq!(names(&data), [format!("{RECEIPT_TMP_PREFIX}{live}")]);
-        fs::remove_dir_all(&home).unwrap();
-    }
 
     #[test]
     fn shell_words() {

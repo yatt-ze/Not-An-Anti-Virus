@@ -8,8 +8,9 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-use crate::lifecycle::{io_text, san, Failure, SCRATCH_PREFIX};
+use crate::lifecycle::{io_text, san, Failure};
 
+use super::leftovers::SCRATCH_PREFIX;
 use super::verify::bad_download;
 
 const TAR: &str = "/usr/bin/tar";

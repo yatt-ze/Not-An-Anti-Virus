@@ -10,6 +10,9 @@
 mod ctx;
 mod fetch;
 mod install;
+mod leftovers;
+#[cfg(test)]
+mod tests;
 mod verify;
 
 use std::fs;
@@ -18,15 +21,14 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::exit;
-use crate::lifecycle::{
-    denied, io_text, load_receipt, san, sha256_file, sweep_update_leftovers, Failure,
-    RECEIPT_TMP_PREFIX,
-};
+use crate::lifecycle::{denied, io_text, load_receipt, san, sha256_file, Failure};
 use crate::ui::Ui;
 
 use ctx::{require_current, resolve_ctx, Ctx};
 use fetch::{curl, latest_version, release_base, ARCHIVE_MAX, SUMS_MAX};
 use install::{extract, render_receipt, write_new, ReceiptOut, Scratch};
+pub(crate) use leftovers::sweep_update_leftovers;
+use leftovers::RECEIPT_TMP_PREFIX;
 use verify::{attest, bad_download, reported_version, verify_checksum, Attest};
 
 const REPO: &str = "yatt-ze/Not-An-Anti-Virus";
