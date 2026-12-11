@@ -1,5 +1,6 @@
 //! Mounting a cloned image and scanning its volumes (§6.2).
 
+use std::ffi::OsStr;
 use std::fs::File;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::DirBuilderExt;
@@ -27,6 +28,8 @@ const DISKUTIL: &str = "/usr/sbin/diskutil";
 /// EFI slices navctl mounts per image; each costs up to a diskutil timeout.
 const MAX_EFI_MOUNTS: usize = 1;
 
+/// Checks the clone, attaches it under `run/mnt` and scans its volumes,
+/// labelling results with `label`. `attaching` as in [`mount_and_scan`].
 pub(super) fn scan_clone(
     image: &Path,
     label: &Path,
@@ -34,114 +37,13 @@ pub(super) fn scan_clone(
     budget: &ScanBudget,
     attaching: &AtomicBool,
 ) -> Result<ImageReport, String> {
-    let clone = File::open(image).map_err(|e| format!("cannot open the clone: {e}"))?;
-    // `uchg`/`uappnd` come across with the clone and would stop its removal.
-    clear_flags(&clone).map_err(|e| format!("cannot clear the clone's file flags: {e}"))?;
-    if !matches!(nav_core::disk_image_format_of_file(&clone), Ok(Some(_))) {
-        return Err("image changed before it was cloned and is no longer a disk image".into());
-    }
-    let len = clone
-        .metadata()
-        .map_err(|e| format!("cannot stat image: {e}"))?
-        .len();
-    drop(clone);
-    if len > MAX_IMAGE_BYTES {
-        return Err(limit_reason(format!(
-            "image file is larger than {} GiB",
-            MAX_IMAGE_BYTES >> 30
-        )));
-    }
+    check_clone(image)?;
     let image_arg = path_arg(image);
-    // Before anything else reads the image: `imageinfo` on an encrypted
-    // image without `-stdinpass` raises a GUI passphrase prompt.
-    let enc = query_plist(&[os("isencrypted"), os("-plist"), image_arg.as_os_str()])?;
-    match enc.get("encrypted").and_then(PlistValue::as_bool) {
-        Some(false) => {}
-        Some(true) => return Err("image is encrypted".into()),
-        None => return Err("could not tell whether the image is encrypted".into()),
-    }
-    let info = query_plist(&[
-        os("imageinfo"),
-        os("-plist"),
-        os("-stdinpass"),
-        image_arg.as_os_str(),
-    ])?;
-    let logical = info
-        .get("Size Information")
-        .and_then(|s| s.get("Total Bytes"))
-        .and_then(PlistValue::as_i64)
-        .ok_or("logical size of the image unknown")?;
-    if logical < 0 || logical as u64 > MAX_VOLUME_BYTES {
-        return Err(limit_reason(format!(
-            "logical size is larger than {} GiB",
-            MAX_VOLUME_BYTES >> 30
-        )));
-    }
+    check_image_info(image_arg.as_os_str())?;
 
     let mounts = run.join(MOUNT_DIR);
-    attaching.store(true, Ordering::SeqCst);
-    let out = run_hdiutil(
-        &[
-            os("attach"),
-            os("-readonly"),
-            os("-nobrowse"),
-            os("-noautoopen"),
-            os("-noautofsck"),
-            os("-owners"),
-            os("off"),
-            os("-verify"),
-            os("-stdinpass"),
-            os("-plist"),
-            os("-mountrandom"),
-            mounts.as_os_str(),
-            image_arg.as_os_str(),
-        ],
-        MOUNT_TIMEOUT,
-    );
-    // Only a started child that was killed may still land; run_capped
-    // errs only when nothing was spawned.
-    if !matches!(&out, Ok(o) if o.timed_out) {
-        attaching.store(false, Ordering::SeqCst);
-    }
-    let out = out.map_err(|e| format!("hdiutil attach: {e}"))?;
-    if out.timed_out {
-        return Err(limit_reason(format!(
-            "mount did not finish within {} s",
-            MOUNT_TIMEOUT.as_secs()
-        )));
-    }
-    if !out.success() {
-        return Err(format!("mount failed: {}", error_line(&out)));
-    }
-    let attached = captured_plist(&out).ok_or("mount failed: unreadable hdiutil output")?;
-    let entities = parse_attach(&attached, &mounts);
-    if entities.volumes.is_empty() {
-        return Err("no volume on the image mounted".into());
-    }
-    if let Some((n, _)) = entities.volumes.iter().find(|(_, v)| !locked_down(v)) {
-        return Err(format!(
-            "volume {n} was not mounted read-only, nosuid and nodev, so it was not scanned"
-        ));
-    }
-    let mut outcomes = Vec::new();
-    for (i, (n, dev)) in entities.efi.iter().enumerate() {
-        if i >= MAX_EFI_MOUNTS {
-            outcomes.push((
-                *n,
-                Err(format!(
-                    "only {MAX_EFI_MOUNTS} EFI system partition is mounted per image"
-                )),
-            ));
-            continue;
-        }
-        if cancelled() {
-            return Err("interrupted".into());
-        }
-        outcomes.push((*n, mount_efi(*n, dev, &mounts)?));
-        if cancelled() {
-            return Err("interrupted".into());
-        }
-    }
+    let entities = attach_clone(image_arg.as_os_str(), &mounts, attaching)?;
+    let outcomes = mount_efi_slices(&entities, &mounts)?;
     let candidates = entities.candidates;
     let (volumes, mut gaps) = merge_efi(entities, outcomes);
 
@@ -165,6 +67,136 @@ pub(super) fn scan_clone(
         walk_time,
         released: false,
     })
+}
+
+/// Opens the clone, clears flags that would block its removal, and checks it
+/// is still a disk image within [`MAX_IMAGE_BYTES`].
+fn check_clone(image: &Path) -> Result<(), String> {
+    let clone = File::open(image).map_err(|e| format!("cannot open the clone: {e}"))?;
+    // `uchg`/`uappnd` come across with the clone and would stop its removal.
+    clear_flags(&clone).map_err(|e| format!("cannot clear the clone's file flags: {e}"))?;
+    if !matches!(nav_core::disk_image_format_of_file(&clone), Ok(Some(_))) {
+        return Err("image changed before it was cloned and is no longer a disk image".into());
+    }
+    let len = clone
+        .metadata()
+        .map_err(|e| format!("cannot stat image: {e}"))?
+        .len();
+    if len > MAX_IMAGE_BYTES {
+        return Err(limit_reason(format!(
+            "image file is larger than {} GiB",
+            MAX_IMAGE_BYTES >> 30
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses an encrypted image or one over [`MAX_VOLUME_BYTES`] logical size.
+fn check_image_info(image_arg: &OsStr) -> Result<(), String> {
+    // Before anything else reads the image: `imageinfo` on an encrypted
+    // image without `-stdinpass` raises a GUI passphrase prompt.
+    let enc = query_plist(&[os("isencrypted"), os("-plist"), image_arg])?;
+    match enc.get("encrypted").and_then(PlistValue::as_bool) {
+        Some(false) => {}
+        Some(true) => return Err("image is encrypted".into()),
+        None => return Err("could not tell whether the image is encrypted".into()),
+    }
+    let info = query_plist(&[os("imageinfo"), os("-plist"), os("-stdinpass"), image_arg])?;
+    let logical = info
+        .get("Size Information")
+        .and_then(|s| s.get("Total Bytes"))
+        .and_then(PlistValue::as_i64)
+        .ok_or("logical size of the image unknown")?;
+    if logical < 0 || logical as u64 > MAX_VOLUME_BYTES {
+        return Err(limit_reason(format!(
+            "logical size is larger than {} GiB",
+            MAX_VOLUME_BYTES >> 30
+        )));
+    }
+    Ok(())
+}
+
+/// Runs `hdiutil attach` on the clone under `mounts` and parses the result;
+/// errs unless at least one volume mounted, all read-only, nosuid and
+/// nodev. `attaching` as in [`mount_and_scan`].
+fn attach_clone(
+    image_arg: &OsStr,
+    mounts: &Path,
+    attaching: &AtomicBool,
+) -> Result<Attached, String> {
+    attaching.store(true, Ordering::SeqCst);
+    let out = run_hdiutil(
+        &[
+            os("attach"),
+            os("-readonly"),
+            os("-nobrowse"),
+            os("-noautoopen"),
+            os("-noautofsck"),
+            os("-owners"),
+            os("off"),
+            os("-verify"),
+            os("-stdinpass"),
+            os("-plist"),
+            os("-mountrandom"),
+            mounts.as_os_str(),
+            image_arg,
+        ],
+        MOUNT_TIMEOUT,
+    );
+    // Only a started child that was killed may still land; run_capped
+    // errs only when nothing was spawned.
+    if !matches!(&out, Ok(o) if o.timed_out) {
+        attaching.store(false, Ordering::SeqCst);
+    }
+    let out = out.map_err(|e| format!("hdiutil attach: {e}"))?;
+    if out.timed_out {
+        return Err(limit_reason(format!(
+            "mount did not finish within {} s",
+            MOUNT_TIMEOUT.as_secs()
+        )));
+    }
+    if !out.success() {
+        return Err(format!("mount failed: {}", error_line(&out)));
+    }
+    let attached = captured_plist(&out).ok_or("mount failed: unreadable hdiutil output")?;
+    let entities = parse_attach(&attached, mounts);
+    if entities.volumes.is_empty() {
+        return Err("no volume on the image mounted".into());
+    }
+    if let Some((n, _)) = entities.volumes.iter().find(|(_, v)| !locked_down(v)) {
+        return Err(format!(
+            "volume {n} was not mounted read-only, nosuid and nodev, so it was not scanned"
+        ));
+    }
+    Ok(entities)
+}
+
+/// An EFI slice's volume number and its mount point, or why it has none.
+type EfiOutcome = (usize, Result<PathBuf, String>);
+
+/// Mounts up to [`MAX_EFI_MOUNTS`] of `entities`' EFI slices; the result per
+/// volume number is its mount point or why not. Errs on a cancel.
+fn mount_efi_slices(entities: &Attached, mounts: &Path) -> Result<Vec<EfiOutcome>, String> {
+    let mut outcomes = Vec::new();
+    for (i, (n, dev)) in entities.efi.iter().enumerate() {
+        if i >= MAX_EFI_MOUNTS {
+            outcomes.push((
+                *n,
+                Err(format!(
+                    "only {MAX_EFI_MOUNTS} EFI system partition is mounted per image"
+                )),
+            ));
+            continue;
+        }
+        if cancelled() {
+            return Err("interrupted".into());
+        }
+        outcomes.push((*n, mount_efi(*n, dev, mounts)?));
+        if cancelled() {
+            return Err("interrupted".into());
+        }
+    }
+    Ok(outcomes)
 }
 
 /// `attached`'s volumes and gaps with the EFI mount `outcomes` (volume
