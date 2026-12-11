@@ -12,6 +12,7 @@ on:
     branches: [staging]
 
 permissions:
+  contents: read
   issues: write
   pull-requests: read
 
@@ -25,9 +26,14 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -eu
-          pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
-            -q '[.[] | select(.merge_commit_sha == $ENV.SHA)][0] // empty')
-          [ -n "$pr" ] || { echo "no PR merged as $SHA; nothing to label"; exit 0; }
+          # The commit-to-PR link can lag the push, so retry before giving up.
+          for try in 1 2 3 4; do
+            pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '[.[] | select(.merge_commit_sha == $ENV.SHA
+                   and .base.ref == "staging" and .merged_at != null)][0] // empty')
+            [ -n "$pr" ] && break
+            sleep 15
+          done
+          [ -n "$pr" ] || { echo "::warning::no PR into staging merged as $SHA; nothing labelled"; exit 0; }
           PR=$(jq -r .number <<<"$pr")
           BODY=$(jq -r '.body // ""' <<<"$pr")
           nums=$(printf '%s\n' "$BODY" \
