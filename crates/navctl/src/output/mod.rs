@@ -63,6 +63,13 @@ fn interrupted(path: &Path, signal: i32, released: bool) -> ExitCode {
     exit::code(128u8.saturating_add(signal as u8))
 }
 
+/// Nothing to inspect is "couldn't check", not clean (§8, §10, §11.8):
+/// says so on stderr and returns indeterminate.
+fn no_files(path: &Path) -> ExitCode {
+    nav_core::safe_eprintln!("navctl: no files to scan under {}", path.display());
+    exit::code(exit::INDETERMINATE)
+}
+
 /// Prints the human `scan` layout for `scan`.
 fn print_scan(
     scan: &TargetScan,
@@ -143,16 +150,15 @@ pub fn run_scan(
         Prepared::Image(report) => return render_image_scan(&report, json, verbose),
         Prepared::Done(code) => return code,
     };
-    let mut scan = match scan_target_with_budget(path, recursive, budget) {
-        Ok(s) => s,
-        Err(e) => {
-            nav_core::safe_eprintln!("navctl: {}: {e}", path.display());
-            return exit::code(exit::OPERATIONAL_ERROR);
-        }
-    };
-    note_unmounted(&mut scan, unmounted.as_deref());
-    let walk = match mount_walk(&mut scan, budget, no_mount, limits) {
-        Ok(walk) => walk,
+    let (scan, walk) = match scan_and_mount(
+        path,
+        recursive,
+        budget,
+        unmounted.as_deref(),
+        no_mount,
+        limits,
+    ) {
+        Ok(r) => r,
         Err(code) => return code,
     };
     let walk = walk.as_ref();
@@ -167,9 +173,7 @@ pub fn run_scan(
         } else {
             print_notes_only(&scan, None, walk, all_links);
         }
-        nav_core::safe_eprintln!("navctl: no files to scan under {}", path.display());
-        // Nothing to inspect is "couldn't check", as in `rules test` (§8, §11.8).
-        return exit::code(exit::INDETERMINATE);
+        return no_files(path);
     }
 
     if json {
@@ -193,6 +197,28 @@ pub fn run_scan(
     exit::code(walk_exit_code(&scan, walk))
 }
 
+/// Scans `path`, notes why it was not mounted (`unmounted`), and mounts the
+/// images the walk found. `Err` is the exit code to return.
+fn scan_and_mount(
+    path: &Path,
+    recursive: bool,
+    budget: &ScanBudget,
+    unmounted: Option<&str>,
+    no_mount: bool,
+    limits: walk_images::Limits,
+) -> Result<(TargetScan, Option<WalkImages>), ExitCode> {
+    let mut scan = match scan_target_with_budget(path, recursive, budget) {
+        Ok(s) => s,
+        Err(e) => {
+            nav_core::safe_eprintln!("navctl: {}: {e}", path.display());
+            return Err(exit::code(exit::OPERATIONAL_ERROR));
+        }
+    };
+    note_unmounted(&mut scan, unmounted);
+    let walk = mount_walk(&mut scan, budget, no_mount, limits)?;
+    Ok((scan, walk))
+}
+
 /// Mounts the disk images a folder or bundle walk found, unless `no_mount`
 /// (§6.2, #347). `Err` is the exit code of a scan interrupted while mounting.
 fn mount_walk(
@@ -212,8 +238,15 @@ fn mount_walk(
 /// [`exit::for_target`], raised from clean to indeterminate by a walk's
 /// mount gap.
 fn walk_exit_code(scan: &TargetScan, walk: Option<&WalkImages>) -> u8 {
-    let code = exit::for_target(scan);
-    if code == exit::CLEAN && walk.is_some_and(|w| !w.gaps.is_empty()) {
+    incomplete_if(
+        exit::for_target(scan),
+        walk.is_some_and(|w| !w.gaps.is_empty()),
+    )
+}
+
+/// `code`, except a clean one becomes indeterminate when `incomplete`.
+fn incomplete_if(code: u8, incomplete: bool) -> u8 {
+    if code == exit::CLEAN && incomplete {
         exit::INDETERMINATE
     } else {
         code
@@ -238,16 +271,15 @@ pub fn run_rules_test(
         Prepared::Done(code) => return code,
     };
 
-    let mut scan = match scan_target_with_budget(path, recursive, budget) {
-        Ok(s) => s,
-        Err(e) => {
-            nav_core::safe_eprintln!("navctl: {}: {e}", path.display());
-            return exit::code(exit::OPERATIONAL_ERROR);
-        }
-    };
-    note_unmounted(&mut scan, unmounted.as_deref());
-    let walk = match mount_walk(&mut scan, budget, no_mount, limits) {
-        Ok(walk) => walk,
+    let (scan, walk) = match scan_and_mount(
+        path,
+        recursive,
+        budget,
+        unmounted.as_deref(),
+        no_mount,
+        limits,
+    ) {
+        Ok(r) => r,
         Err(code) => return code,
     };
     let walk = walk.as_ref();
@@ -285,8 +317,7 @@ pub fn run_rules_test(
         } else {
             print_notes_only(&scan, None, walk, true);
         }
-        nav_core::safe_eprintln!("navctl: no files to scan under {}", path.display());
-        return exit::code(exit::INDETERMINATE);
+        return no_files(path);
     }
 
     if json {
@@ -385,13 +416,10 @@ fn print_not_walked(scan: &TargetScan, all_links: bool, on_images: bool) {
 /// [`exit::for_target`], raised from clean to indeterminate by a mount gap
 /// or an image with no files.
 fn image_exit_code(report: &ImageReport) -> u8 {
-    let code = exit::for_target(&report.scan);
-    let incomplete = !report.gaps.is_empty() || report.scan.results.is_empty();
-    if code == exit::CLEAN && incomplete {
-        exit::INDETERMINATE
-    } else {
-        code
-    }
+    incomplete_if(
+        exit::for_target(&report.scan),
+        !report.gaps.is_empty() || report.scan.results.is_empty(),
+    )
 }
 
 pub fn run_rules_list() -> ExitCode {
