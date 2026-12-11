@@ -1,5 +1,11 @@
 //! Unit tests for the xar reader.
 
+use crate::context::MAX_RANGE_READ;
+use crate::source::ByteSource;
+use std::borrow::Cow;
+
+use super::entry::PROBE_LEN;
+use super::toc::{parse_u64, strtoll, Prefixes, MAX_NS_DECLARATIONS};
 use super::*;
 
 macro_rules! pkg {
