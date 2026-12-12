@@ -1,9 +1,9 @@
 //! A Mach-O executable loose at the top level of a disk image volume (§5.2, §6.2).
 
-use super::codesign::has_signing_identity;
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::helpers::member_signature::has_signing_identity;
 
 /// Weight for a Mach-O file at an image volume root with a real signature.
 const ROOT_WEIGHT: i32 = 10;

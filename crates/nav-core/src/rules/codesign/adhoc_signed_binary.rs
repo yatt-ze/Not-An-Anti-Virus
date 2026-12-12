@@ -1,11 +1,6 @@
 use super::*;
 use crate::model::{MatchedSignal, SignalCategory};
-
-/// Weight for a binary carrying a hand-applied ad-hoc signature — no real
-/// identity, but not as bare as `unsigned-binary`'s "no signature at all".
-pub(super) const ADHOC_MANUAL_WEIGHT: i32 = 3;
-pub(super) const ADHOC_MANUAL_DESCRIPTION: &str =
-    "binary carries a hand-applied ad-hoc signature (no identity)";
+use crate::rules::helpers::member_signature::{ADHOC_MANUAL_DESCRIPTION, ADHOC_MANUAL_WEIGHT};
 
 /// Notes a binary signed ad-hoc *by hand* (`codesign -s -`), as distinct
 /// from the linker-applied ad-hoc signature every Apple Silicon binary

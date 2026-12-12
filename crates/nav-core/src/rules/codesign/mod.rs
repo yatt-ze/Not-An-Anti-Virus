@@ -34,14 +34,12 @@ mod unanchored_signing_identity;
 mod unsigned_binary;
 
 pub use adhoc_signed_binary::AdHocSignedRule;
-use adhoc_signed_binary::{ADHOC_MANUAL_DESCRIPTION, ADHOC_MANUAL_WEIGHT};
 pub use invalid_code_signature::InvalidSignatureRule;
 pub use notarized_binary::NotarizedRule;
 pub use revoked_code_signature::RevokedSignatureRule;
 pub use signed_not_notarized::UnnotarizedSignedRule;
 pub use unanchored_signing_identity::UnanchoredIdentityRule;
 pub use unsigned_binary::UnsignedBinaryRule;
-use unsigned_binary::{UNSIGNED_DESCRIPTION, UNSIGNED_WEIGHT};
 
 /// System tools run by absolute path, so a hostile `PATH` cannot substitute
 /// them (§11.10).
@@ -65,42 +63,6 @@ fn signer_report(out: Option<Captured>) -> Option<(Option<i32>, String)> {
     let out = out?;
     let stderr = complete_stderr(&out)?;
     Some((out.status.and_then(|s| s.code()), stderr))
-}
-
-/// How a Mach-O held only as bytes (a container member) is signed, from the
-/// parser alone: `codesign` cannot run on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MemberSignature {
-    /// Some slice is unsigned, else hand-signed ad-hoc: the weight and
-    /// wording `unsigned-binary` / `adhoc-signed-binary` give a file.
-    /// Linker-signed scores nothing, as for a file.
-    pub(crate) finding: Option<(i32, &'static str)>,
-    /// Some slice carries a real (CMS) signature, which only `codesign` can
-    /// verify, or could not be classified.
-    pub(crate) unverified: bool,
-}
-
-/// [`MemberSignature`] of a parsed member. Unlike the file rules, every
-/// slice counts: there is no native slice to prefer.
-pub(crate) fn member_signature(scan: &crate::macho::MachOScan) -> MemberSignature {
-    let statuses: Vec<Option<DvStatus>> = scan.images.iter().map(slice_status).collect();
-    let any = |status| statuses.contains(&Some(status));
-    let finding = if any(DvStatus::Unsigned) {
-        Some((UNSIGNED_WEIGHT, UNSIGNED_DESCRIPTION))
-    } else if any(DvStatus::AdHocManual) {
-        Some((ADHOC_MANUAL_WEIGHT, ADHOC_MANUAL_DESCRIPTION))
-    } else {
-        None
-    };
-    let unverified = statuses.is_empty()
-        || scan.skipped_slices > 0
-        || statuses
-            .iter()
-            .any(|s| matches!(s, None | Some(DvStatus::Signed)));
-    MemberSignature {
-        finding,
-        unverified,
-    }
 }
 
 /// True if the native slice (`codesign -dv`'s `native`) has `status`, or, in
@@ -451,12 +413,6 @@ fn spawn_spctl_assess(path: &std::path::Path) -> Result<String, RuleOutcome> {
 #[cfg(not(target_os = "macos"))]
 fn spawn_spctl_assess(_path: &std::path::Path) -> Result<String, RuleOutcome> {
     Err(RuleOutcome::NotApplicable)
-}
-
-/// Whether `codesign -dv` (memoized, shared with the signing rules) reads a
-/// real signing identity. False for ad-hoc, unsigned, or an unreadable status.
-pub(super) fn has_signing_identity(ctx: &ScanContext) -> bool {
-    matches!(run_codesign_dv(ctx), Ok(DvStatus::Signed))
 }
 
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for
