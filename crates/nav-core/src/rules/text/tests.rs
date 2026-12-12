@@ -1,9 +1,12 @@
 mod suspicious_strings {
     use crate::engine::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES, STREAM_CHUNK};
     use crate::rules::helpers::text_scan::{scan_window, Hits, CUT_LINE_BUDGET, STREAM_OVERLAP};
+    use crate::rules::text::suspicious_strings::line::{
+        for_each_line, has_trigger, scan_line, shell_runs_as_text,
+    };
+    use crate::rules::text::suspicious_strings::shell::is_word;
     use crate::rules::text::suspicious_strings::{
-        find_needles, for_each_line, has_trigger, is_word, scan_cut_lines, scan_line,
-        scan_patterns, shell_runs_as_text, SuspiciousStringsRule, COMMENT_PATTERN_CAP,
+        find_needles, scan_cut_lines, scan_patterns, SuspiciousStringsRule, COMMENT_PATTERN_CAP,
         DECODE_TO_SHELL, DOWNLOAD_TO_SHELL, LOCAL_UPLOAD, MACHO_PATTERN_CAP, MARKERS,
         NAME_FLOOR_CAP, NAME_WEIGHT, OSASCRIPT_DOWNLOAD, PATTERNS, PATTERN_SPAN, TCC_DATABASE,
     };
