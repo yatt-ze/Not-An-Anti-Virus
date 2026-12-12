@@ -70,10 +70,14 @@ New code follows these; existing code is being moved to match (#496–#499).
   `rules/`, and `test_support` stay at the crate root.
 - **`nav-core/src/rules/` holds only `mod.rs`, `helpers/`, and one
   directory per rule family.** A family is `<family>/mod.rs`, one
-  `<rule_id>.rs` per rule (`foo-bar` → `foo_bar.rs`), and `tests.rs`.
+  `<rule_id>.rs` (or `<rule_id>/`) per rule (`foo-bar` → `foo_bar.rs`), and
+  `tests.rs`.
   Code used by one rule stays in its file; code shared within a family
   goes in the family's `mod.rs`, or in a file beside it named by job when
-  `mod.rs` gets large (e.g. `package/distribution.rs`).
+  `mod.rs` gets large (e.g. `package/distribution.rs`). A rule whose file
+  also holds a separate non-rule job (a tokeniser, decoder or detector)
+  may become `<rule_id>/mod.rs`, with the rule in `mod.rs` and each job in
+  a child file named by job.
 - **Code used by more than one family is a helper** in `rules/helpers/`,
   one file per responsibility. Rules import helpers, never another
   family's `mod.rs` or rule files.

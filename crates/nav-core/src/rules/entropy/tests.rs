@@ -1,7 +1,8 @@
+use super::high_entropy_content::base64_run::next_base64_segment;
+use super::high_entropy_content::carrier::MAX_PEM_LINE_BYTES;
 use super::high_entropy_content::{
-    next_base64_segment, BASE64_PAYLOAD_WEIGHT, CONTAINER_BLOB_WEIGHT, EMBEDDED_BLOB_WEIGHT,
-    ENTROPY_THRESHOLD, MAX_PEM_LINE_BYTES, MIN_BASE64_RUN, TEXT_ELEVATED_WEIGHT,
-    TEXT_PACKED_WEIGHT,
+    BASE64_PAYLOAD_WEIGHT, CONTAINER_BLOB_WEIGHT, EMBEDDED_BLOB_WEIGHT, ENTROPY_THRESHOLD,
+    MIN_BASE64_RUN, TEXT_ELEVATED_WEIGHT, TEXT_PACKED_WEIGHT,
 };
 use super::*;
 use crate::formats::textclass::{classify_text, TextClass};
