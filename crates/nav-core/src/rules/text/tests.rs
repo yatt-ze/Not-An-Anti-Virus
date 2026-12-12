@@ -1402,12 +1402,17 @@ mod credential_stores {
 
 mod quarantine_strip_exec {
     use crate::rules::helpers::text_scan::{scan_hits, STREAM_OVERLAP};
+    use crate::rules::text::quarantine_strip_exec::mktemp::{mktemp_path, subst_mktemp};
+    use crate::rules::text::quarantine_strip_exec::paths::norm;
+    use crate::rules::text::quarantine_strip_exec::shell::expand_variants;
+    use crate::rules::text::quarantine_strip_exec::targets::{
+        adds_exec, download_targets, strip_paths,
+    };
     use crate::rules::text::quarantine_strip_exec::{
-        adds_exec, best_match, combos, download_targets, expand_variants, mktemp_path, norm,
-        run_text, scan, strip_paths, subst_mktemp, whole_lines, Chain, QuarantineStripRule,
-        StripHits, MAX_CANDIDATES, MAX_COMBOS, MAX_COMMANDS, MAX_COMMAND_BYTES, MAX_DEPTH,
-        MAX_ENTRY, MAX_EXPANDED, MAX_FAN_BYTES, MAX_MKTEMP, MAX_MKTEMP_SPAN, MAX_TRACKED,
-        MAX_VARIANTS, MAX_VARS, MAX_VAR_NAME, MAX_VAR_VALUE,
+        best_match, combos, run_text, scan, whole_lines, Chain, QuarantineStripRule, StripHits,
+        MAX_CANDIDATES, MAX_COMBOS, MAX_COMMANDS, MAX_COMMAND_BYTES, MAX_DEPTH, MAX_ENTRY,
+        MAX_EXPANDED, MAX_FAN_BYTES, MAX_MKTEMP, MAX_MKTEMP_SPAN, MAX_TRACKED, MAX_VARIANTS,
+        MAX_VARS, MAX_VAR_NAME, MAX_VAR_VALUE,
     };
     use crate::rules::Rule;
     use crate::{MatchedSignal, RuleOutcome, ScanContext};
