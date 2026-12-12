@@ -145,7 +145,7 @@ impl Rule for HighEntropyRule {
 /// range reaches past `ctx.file_len` on a source whose length isn't
 /// authoritative (a truncated embedded/container capture, §10/§11.8): real
 /// bytes past what this capture holds could still hold it, so
-/// [`clip_to_file_len`] shrinking or emptying the range must not be read as
+/// `clip_to_file_len` shrinking or emptying the range must not be read as
 /// "nothing to score."
 fn declares_range_past_a_non_authoritative_capture(
     ctx: &ScanContext,

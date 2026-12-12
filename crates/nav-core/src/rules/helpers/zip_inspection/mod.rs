@@ -94,7 +94,7 @@ pub(crate) fn inspection_with<'c>(
 }
 
 /// True for a real file that starts with a ZIP local header and whose zip
-/// was read with no gaps: [`ZipMemberRule`] scores its content, so the raw
+/// was read with no gaps: `zip-member-suspicious` scores its content, so the raw
 /// content rules skip it or scan [`masked_content`] rather than count a
 /// stored member twice (§6.2). A prefixed zip keeps its raw scan, as its
 /// leading text may run. Embedded zips are decided by their container
