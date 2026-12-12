@@ -442,7 +442,7 @@ fn budgeted_ranges(ctx: &ScanContext, images: &[macho::MachOImage]) -> (Vec<Cand
 /// walkable image). Used by the shared stream (§11.12).
 pub(super) fn streamed_ranges(ctx: &ScanContext) -> Option<Vec<Range<u64>>> {
     if ctx.content.as_ref().is_none_or(Vec::is_empty)
-        || super::zip_member::scored_through_members(ctx)
+        || crate::rules::helpers::zip_inspection::scored_through_members(ctx)
     {
         return None;
     }
@@ -466,7 +466,8 @@ impl HighEntropyRule {
         anchored: impl FnOnce() -> bool,
     ) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let content = ctx.content.as_ref().ok_or(RuleOutcome::NotApplicable)?;
-        if content.is_empty() || super::zip_member::scored_through_members(ctx) {
+        if content.is_empty() || crate::rules::helpers::zip_inspection::scored_through_members(ctx)
+        {
             return Ok(None);
         }
 

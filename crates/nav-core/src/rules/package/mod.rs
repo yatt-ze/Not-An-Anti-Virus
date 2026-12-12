@@ -12,7 +12,6 @@
 //! a `Distribution` that launches an interpreter. Only the named metadata
 //! entries are read; `Payload` is left for §6.2's Phase 0b path.
 
-use super::zip_member::{inspection_with, ZipInspection};
 use super::{
     embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
     ZipMemberRule,
@@ -22,6 +21,7 @@ use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
 use crate::rules::helpers::container_kind::unread_container_reasons;
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::xar_parse::parse_within;
+use crate::rules::helpers::zip_inspection::{inspection_with, ZipInspection};
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
 use crate::zip::ZipLimits;

@@ -11,3 +11,4 @@ pub(crate) mod sip;
 pub(crate) mod system_tool;
 pub(crate) mod transient_path;
 pub(crate) mod xar_parse;
+pub(crate) mod zip_inspection;

@@ -118,7 +118,7 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
         };
         Some((hits, ok))
     } else {
-        let masked = super::zip_member::masked_content(ctx);
+        let masked = crate::rules::helpers::zip_inspection::masked_content(ctx);
         let content = masked.as_deref().or(ctx.content.as_deref())?;
         // `ctx.truncated` means `content` stops short of the real end of
         // input — a bounded marker ending exactly at that cut is
@@ -130,7 +130,10 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
             let mut budget = nested.cut_budget.load(Ordering::Relaxed);
             covered = scan_cut_lines(raw, spans, &mut budget, &mut hits);
             nested.cut_budget.store(budget, Ordering::Relaxed);
-        } else if let (Some(raw), Some(read)) = (&ctx.content, super::zip_member::inspection(ctx)) {
+        } else if let (Some(raw), Some(read)) = (
+            &ctx.content,
+            crate::rules::helpers::zip_inspection::inspection(ctx),
+        ) {
             let mut budget = CUT_LINE_BUDGET;
             covered =
                 masked.is_none() || scan_cut_lines(raw, &read.data_spans, &mut budget, &mut hits);
@@ -154,7 +157,9 @@ pub(super) fn can_stream(ctx: &ScanContext) -> bool {
 /// Whether `evaluate` streams the whole file: it is truncated, streamable,
 /// and not scored through its zip members.
 pub(super) fn streams_truncated(ctx: &ScanContext) -> bool {
-    !super::zip_member::scored_through_members(ctx) && ctx.truncated && can_stream(ctx)
+    !crate::rules::helpers::zip_inspection::scored_through_members(ctx)
+        && ctx.truncated
+        && can_stream(ctx)
 }
 
 #[cfg(test)]

@@ -36,6 +36,7 @@ pub use container::{
 pub use credential_phish::CredentialPhishRule;
 pub use credential_stores::CredentialStoresRule;
 pub use entropy::HighEntropyRule;
+pub(crate) use helpers::zip_inspection::ZipInspection;
 pub use image_root::DiskImageRootRule;
 pub use macho_structure::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
@@ -46,7 +47,6 @@ pub(crate) use shared_stream::SharedStream;
 pub use strings::SuspiciousStringsRule;
 pub use terminal_kill::TerminalKillRule;
 pub(crate) use text_scan::Hits as StringHits;
-pub(crate) use zip_member::ZipInspection;
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

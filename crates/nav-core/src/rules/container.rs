@@ -3,12 +3,13 @@
 
 use std::io;
 
-use super::{zip_member, Rule, RuleOutcome};
+use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::container_kind::{
     disk_image_format, is_zip, probe_image_format, DISK_IMAGE_PREFIX, ENCRYPTED,
 };
+use crate::rules::helpers::zip_inspection::{self as zip_inspection, Listing};
 use crate::source::ByteSource;
 
 /// Id of the signal [`UninspectedContainerRule`] emits.
@@ -65,7 +66,7 @@ pub fn disk_image_format_of_file(file: &std::fs::File) -> io::Result<Option<&'st
 /// Gaps shown in the description before the rest are counted.
 const SHOWN_GAPS: usize = 3;
 
-fn not_fully_inspected(gaps: &zip_member::Listing) -> String {
+fn not_fully_inspected(gaps: &Listing) -> String {
     let shown = gaps.join(SHOWN_GAPS);
     format!("ZIP-format file not fully inspected ({shown}) — extract it and scan the files")
 }
@@ -105,7 +106,7 @@ impl Rule for UninspectedContainerRule {
             Some(None) => match is_zip(ctx) {
                 None => Err(RuleOutcome::NotApplicable),
                 Some(false) => Ok(None),
-                Some(true) => match zip_member::inspection(ctx) {
+                Some(true) => match zip_inspection::inspection(ctx) {
                     None => Ok(Some(self.signal(
                         ctx,
                         "ZIP-format file (archive or document) over the read limit, not inspected — extract it and scan the files"
