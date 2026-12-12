@@ -2,9 +2,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::context::MAX_CONTENT_BYTES;
+use crate::engine::context::MAX_CONTENT_BYTES;
+use crate::engine::target::TargetScan;
 use crate::model::{CoverageGap, ScanResult};
-use crate::target::TargetScan;
 
 /// Human notes for the entries `scan`'s walk passed over by design (#159),
 /// without a program prefix; empty when there were none. Informational
@@ -142,10 +142,10 @@ pub fn emit(err: bool, text: &str) {
 /// human output only.
 #[macro_export]
 macro_rules! safe_println {
-    () => { $crate::presentation::emit(false, "\n") };
+    () => { $crate::engine::presentation::emit(false, "\n") };
     ($($arg:tt)*) => {{
         let line = ::std::format!($($arg)*);
-        $crate::presentation::emit(false, &::std::format!("{}\n", $crate::presentation::terminal_safe(&line)));
+        $crate::engine::presentation::emit(false, &::std::format!("{}\n", $crate::engine::presentation::terminal_safe(&line)));
     }};
 }
 
@@ -155,7 +155,7 @@ macro_rules! safe_println {
 macro_rules! safe_print {
     ($($arg:tt)*) => {{
         let text = ::std::format!($($arg)*);
-        $crate::presentation::emit(false, &$crate::presentation::terminal_safe(&text));
+        $crate::engine::presentation::emit(false, &$crate::engine::presentation::terminal_safe(&text));
     }};
 }
 
@@ -165,7 +165,7 @@ macro_rules! safe_print {
 macro_rules! safe_eprintln {
     ($($arg:tt)*) => {{
         let line = ::std::format!($($arg)*);
-        $crate::presentation::emit(true, &::std::format!("{}\n", $crate::presentation::terminal_safe(&line)));
+        $crate::engine::presentation::emit(true, &::std::format!("{}\n", $crate::engine::presentation::terminal_safe(&line)));
     }};
 }
 
@@ -173,8 +173,8 @@ macro_rules! safe_eprintln {
 /// (JSON) output only.
 #[macro_export]
 macro_rules! raw_println {
-    () => { $crate::presentation::emit(false, "\n") };
+    () => { $crate::engine::presentation::emit(false, "\n") };
     ($($arg:tt)*) => {
-        $crate::presentation::emit(false, &::std::format!("{}\n", ::std::format!($($arg)*)))
+        $crate::engine::presentation::emit(false, &::std::format!("{}\n", ::std::format!($($arg)*)))
     };
 }

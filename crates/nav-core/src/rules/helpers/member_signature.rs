@@ -1,7 +1,7 @@
 //! How a Mach-O is signed: parser-only for container members, `codesign -dv`
 //! for files.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::rules::helpers::codesign_dv::{run_codesign_dv, slice_status, DvStatus};
 
 /// Weight for a binary with no code signature: small and generic (§5.1).

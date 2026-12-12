@@ -1,7 +1,7 @@
 use super::*;
 use crate::rules::helpers::apple_anchor::STRICT_ANCHOR_FLAGS;
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 
 use std::path::PathBuf;
 
@@ -147,7 +147,7 @@ fn things_that_are_not_code_objects_are_not_unsigned_binaries() {
 /// (§5.2, #45).
 #[test]
 fn codesign_rules_do_not_treat_an_out_of_bounds_fat_offset_as_macho() {
-    use crate::context::MAX_CONTENT_BYTES;
+    use crate::engine::context::MAX_CONTENT_BYTES;
     use crate::test_support::{sparse_temp_file, write_at};
 
     let total_len = MAX_CONTENT_BYTES as u64 + 4096;

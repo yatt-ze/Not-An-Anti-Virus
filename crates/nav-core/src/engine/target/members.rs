@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{BudgetLimit, ScanBudget};
-use crate::beneath::ScanRoot;
-use crate::bundle_signals::MemberFacts;
-use crate::context::{ScanContext, MAX_STREAM_BYTES};
+use crate::engine::beneath::ScanRoot;
+use crate::engine::bundle_signals::MemberFacts;
+use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
+use crate::engine::scan::scan_context;
 use crate::model::ScanResult;
 use crate::rules::{default_ruleset, signing_summary};
-use crate::scan::scan_context;
 
 /// Scan `files` (paths under `base`, each opened beneath `anchor` without
 /// following a symlink, §11.7) in order, each with a hard allowance of what

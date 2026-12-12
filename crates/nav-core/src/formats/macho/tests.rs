@@ -843,7 +843,7 @@ fn scan_ranged_counts_an_oversized_sizeofcmds_slice_as_skipped_past_the_held_byt
 fn scan_ranged_walks_past_an_oversized_filler_command_when_all_held() {
     let filler_len = MAX_SIZEOFCMDS + 4096;
     let bytes = tests_support::build_thin_with_filler_then_dylib(filler_len, "/tmp/evil.dylib");
-    assert!(bytes.len() < crate::context::MAX_CONTENT_BYTES);
+    assert!(bytes.len() < crate::engine::context::MAX_CONTENT_BYTES);
 
     let scan = scan_ranged(&bytes[..]);
     assert!(scan.is_macho);

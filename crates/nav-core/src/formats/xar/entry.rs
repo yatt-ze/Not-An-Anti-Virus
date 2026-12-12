@@ -1,10 +1,10 @@
 //! Reading heap entries: the read budget and nested decoding.
 
-use crate::budget::ShareBudget;
-use crate::context::MAX_RANGE_READ;
+use crate::engine::budget::ShareBudget;
+use crate::engine::context::MAX_RANGE_READ;
+use crate::engine::source::ByteSource;
 use crate::formats::decode::DecodeError;
 use crate::formats::inflate;
-use crate::source::ByteSource;
 use std::borrow::Cow;
 use std::collections::HashMap;
 

@@ -89,7 +89,7 @@ impl Default for ZipLimits {
         ZipLimits {
             max_entries: 10_000,
             max_depth: 4,
-            max_member_bytes: crate::context::MAX_CONTENT_BYTES,
+            max_member_bytes: crate::engine::context::MAX_CONTENT_BYTES,
             max_read_back_bytes: 256 * 1024 * 1024,
             max_ratio: 300,
         }

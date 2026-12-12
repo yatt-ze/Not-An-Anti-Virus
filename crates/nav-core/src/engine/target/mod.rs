@@ -9,10 +9,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::beneath::ScanRoot;
-use crate::bundle::{self, BundleLayout};
+use crate::engine::beneath::ScanRoot;
+use crate::engine::bundle::{self, BundleLayout};
+use crate::engine::scan::scan_file;
 use crate::model::{Recommendation, ScanCompleteness, ScanResult};
-use crate::scan::scan_file;
 
 mod budget;
 mod members;
@@ -32,7 +32,7 @@ pub enum TargetKind {
     File,
     Directory,
     /// A macOS `.app` bundle — a directory, but scanned as one logical unit
-    /// with a resolved main executable (see [`crate::bundle`]).
+    /// with a resolved main executable (see [`crate::engine::bundle`]).
     Bundle,
 }
 

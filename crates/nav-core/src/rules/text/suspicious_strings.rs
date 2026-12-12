@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::formats::textclass::{classify_text, TextClass};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::text_scan::{
@@ -23,13 +23,13 @@ pub(super) const NAME_FLOOR_CAP: i32 = 5;
 /// Cap on the combined intent-pattern score in a Mach-O: commands embedded
 /// in a compiled program are data it may print or run, so they corroborate
 /// and cannot reach Notify alone (§5.2, #191).
-pub(super) const MACHO_PATTERN_CAP: i32 = crate::scan::MEDIUM_SCORE_THRESHOLD - 1;
+pub(super) const MACHO_PATTERN_CAP: i32 = crate::engine::scan::MEDIUM_SCORE_THRESHOLD - 1;
 
 /// Cap on the combined score of patterns matched only on shell comment lines,
 /// or anywhere in documentation: with every name marker they stay below
 /// Notify (§5.2, #318, #325).
 pub(super) const COMMENT_PATTERN_CAP: i32 =
-    crate::scan::MEDIUM_SCORE_THRESHOLD - 1 - NAME_FLOOR_CAP;
+    crate::engine::scan::MEDIUM_SCORE_THRESHOLD - 1 - NAME_FLOOR_CAP;
 
 /// A bare name that only corroborates intent patterns.
 pub(crate) struct Marker {

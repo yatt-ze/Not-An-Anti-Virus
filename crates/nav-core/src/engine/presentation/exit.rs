@@ -2,8 +2,8 @@
 
 use std::process::ExitCode;
 
+use crate::engine::target::TargetScan;
 use crate::model::{Recommendation, ScanCompleteness, ScanResult};
-use crate::target::TargetScan;
 
 pub const CLEAN: u8 = 0;
 pub const SUSPICIOUS: u8 = 1;

@@ -1,6 +1,6 @@
 //! Allowance-aware xar parsing shared by the package and code-signing rules.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::formats::xar;
 
 /// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate

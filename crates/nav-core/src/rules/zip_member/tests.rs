@@ -1,10 +1,10 @@
 use super::zip_member_suspicious::MAX_ZIP_MEMBER_WEIGHT;
 
 use super::*;
+use crate::engine::scan::scan_context;
 use crate::formats::zip::{self, ZipLimits};
 use crate::model::ScanCompleteness;
 use crate::rules::helpers::zip_inspection::{finding_text, inspect, inspect_with_rules};
-use crate::scan::scan_context;
 
 use crate::formats::macho::tests_support::Thin;
 
@@ -82,7 +82,11 @@ fn member_name_escaped() {
         d.contains("(b%29 c%3B d.plist: member not fully scanned)"),
         "{d}"
     );
-    assert_eq!(crate::presentation::reason_clauses(&d).len(), 1, "{d}");
+    assert_eq!(
+        crate::engine::presentation::reason_clauses(&d).len(),
+        1,
+        "{d}"
+    );
 }
 
 fn member_signal(ctx: &ScanContext) -> Option<MatchedSignal> {
@@ -631,7 +635,7 @@ fn an_unsigned_member_and_a_content_finding_are_two_categories() {
 
 #[test]
 fn a_zip_past_the_read_limit_is_not_read() {
-    let len = crate::context::MAX_CONTENT_BYTES as u64 + 4096;
+    let len = crate::engine::context::MAX_CONTENT_BYTES as u64 + 4096;
     let path = crate::test_support::sparse_temp_file("zip-big", len);
     crate::test_support::write_at(&path, 0, b"PK\x03\x04");
     let ctx = ScanContext::load(&path);
@@ -665,8 +669,9 @@ fn app_bundle_zip_read() {
 
 #[test]
 fn fixture_zips_scan_as_expected() {
-    let fixture =
-        |p: &str| crate::scan::scan_file(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(p));
+    let fixture = |p: &str| {
+        crate::engine::scan::scan_file(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(p))
+    };
     // Off macOS the quarantine-xattr rule can't run, so every file is Partial.
     let complete = if cfg!(target_os = "macos") {
         ScanCompleteness::Complete

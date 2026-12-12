@@ -97,7 +97,7 @@ fn one_static_artifact_cannot_reach_high_severity_alone() {
 /// absent (NAV-001 / §5.5).
 #[test]
 fn truncation_alone_prevents_a_complete_scan() {
-    use crate::context::ScanContext;
+    use crate::engine::context::ScanContext;
 
     let ctx = |truncated: bool| ScanContext {
         path: "big.bin".into(),

@@ -14,7 +14,8 @@
 
 use std::ops::Range;
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
+use crate::engine::source::ByteSource;
 use crate::formats::base64;
 use crate::formats::macho;
 use crate::formats::png;
@@ -27,7 +28,6 @@ use crate::rules::helpers::macho_ranges::{
     budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
 };
 use crate::rules::{Rule, RuleOutcome};
-use crate::source::ByteSource;
 
 /// Entry gate (bits/byte, max 8.0) for the script/text and base64 paths and
 /// for the elevated `__TEXT` tier; packed `__TEXT` needs

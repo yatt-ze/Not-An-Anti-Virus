@@ -4,7 +4,7 @@ use super::macho_loader_anomaly::{
     TRANSIENT_LOCATION_WEIGHT, USER_HOME_PATH_WEIGHT,
 };
 use super::*;
-use crate::context::{ScanContext, MAX_CONTENT_BYTES};
+use crate::engine::context::{ScanContext, MAX_CONTENT_BYTES};
 use crate::formats::der_entitlements;
 use crate::formats::macho::tests_support::{
     synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
@@ -1314,7 +1314,11 @@ fn listed_paths_capped() {
     assert!(d.contains("/tmp/x%3B signed by Apple %28"), "{d}");
     assert!(d.contains(&format!("/tmp/{}…", "a".repeat(195))), "{d}");
     assert!(d.ends_with(" (+4 more)"), "{d}");
-    assert_eq!(crate::presentation::reason_clauses(d).len(), 1, "{d}");
+    assert_eq!(
+        crate::engine::presentation::reason_clauses(d).len(),
+        1,
+        "{d}"
+    );
 }
 
 /// Overlapping fat slices are walked once, so the rule still scores the

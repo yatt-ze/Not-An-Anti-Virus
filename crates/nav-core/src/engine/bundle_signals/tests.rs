@@ -193,7 +193,7 @@ fn self_signed_main_stays_below_notify() {
         description: String::new(),
         category: SignalCategory::ProvenanceConcern,
     };
-    let (score, rec) = crate::scan::score_signals(&[unanchored, mismatch]);
+    let (score, rec) = crate::engine::scan::score_signals(&[unanchored, mismatch]);
     assert_eq!(score, 13);
     assert_eq!(rec, Recommendation::NoAction);
 }
@@ -230,7 +230,7 @@ fn combined_signals_are_capped() {
         category: SignalCategory::ProvenanceConcern,
     });
     assert_eq!(
-        crate::scan::score_signals(&signals).1,
+        crate::engine::scan::score_signals(&signals).1,
         Recommendation::NoAction
     );
 }

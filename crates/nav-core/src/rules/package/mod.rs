@@ -16,7 +16,9 @@ use super::{
     embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
     ZipMemberRule,
 };
-use crate::context::{MemberLabel, ScanContext};
+use crate::engine::context::{MemberLabel, ScanContext};
+use crate::engine::scan::{scan_context, scan_embedded_bytes};
+use crate::engine::source::ByteSource;
 use crate::formats::zip::ZipLimits;
 use crate::formats::{cpio, xar, xml};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
@@ -24,8 +26,6 @@ use crate::rules::helpers::container_kind::unread_container_reasons;
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::xar_parse::parse_within;
 use crate::rules::helpers::zip_inspection::{inspection_with, ZipInspection};
-use crate::scan::{scan_context, scan_embedded_bytes};
-use crate::source::ByteSource;
 use std::collections::{HashMap, HashSet};
 
 mod distribution;

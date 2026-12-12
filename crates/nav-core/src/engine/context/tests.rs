@@ -192,7 +192,7 @@ fn embedded_content_is_unaffected_by_the_stability_check() {
 /// small header/signature reads (§5.2).
 #[test]
 fn read_range_inside_content_borrows_without_copying() {
-    use crate::source::ByteSource;
+    use crate::engine::source::ByteSource;
 
     let path = write_temp_file("read-range-borrowed", b"hello world");
     let ctx = ScanContext::load(&path);
@@ -205,7 +205,7 @@ fn read_range_inside_content_borrows_without_copying() {
 /// A range past `content` has to be read for real, so it comes back owned.
 #[test]
 fn read_range_past_content_is_owned() {
-    use crate::source::ByteSource;
+    use crate::engine::source::ByteSource;
 
     let total_len = MAX_CONTENT_BYTES as u64 + 4096;
     let path = sparse_temp_file("read-range-owned", total_len);

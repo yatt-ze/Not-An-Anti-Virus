@@ -19,8 +19,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
+use crate::engine::source::ByteSource;
 use crate::formats::bytes::{be_u32, be_u64};
-use crate::source::ByteSource;
 
 // Magic read big-endian from the first four bytes. A little-endian file (every
 // current arch) stores MH_MAGIC_64 as `CF FA ED FE` => BE `0xCFFAEDFE`, the

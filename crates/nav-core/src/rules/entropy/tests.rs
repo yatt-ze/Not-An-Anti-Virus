@@ -15,7 +15,7 @@ use crate::test_support::write_temp_file;
 use crate::{MatchedSignal, RuleOutcome, ScanContext};
 use std::ops::Range;
 
-use crate::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES};
+use crate::engine::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES};
 use crate::rules::helpers::macho_ranges::{
     escaped_name, MAX_PAYLOAD_REGIONS, PAYLOAD_MIN_BYTES, PAYLOAD_STRUCTURAL_WEIGHT,
 };
@@ -887,7 +887,7 @@ fn truncated_text_headed_file_with_nul_does_not_cover_truncation() {
 
 fn scan_default(path: &str, content: Vec<u8>) -> crate::model::ScanResult {
     let ctx = make_ctx(path, content);
-    crate::scan::scan_context(&ctx, &crate::rules::default_ruleset())
+    crate::engine::scan::scan_context(&ctx, &crate::rules::default_ruleset())
 }
 
 fn polyglot(first: &[u8], second: &[u8]) -> Vec<u8> {

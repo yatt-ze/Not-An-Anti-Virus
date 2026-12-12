@@ -3,7 +3,7 @@
 //! `--json` mirrors the human structure — both render the same
 //! `nav_core::ScanResult` (§5.5), plus a top-level `schema_version` marking
 //! the JSON as a versioned contract (§8), via the shared envelope in
-//! `nav_core::presentation`. The human layouts live in [`crate::render`];
+//! `nav_core::engine::presentation`. The human layouts live in [`crate::render`];
 //! this module runs the scan, prints, and picks the exit code. A disk image
 //! is mounted and rendered like a bundle (§6.2, [`crate::diskimage`]); one a
 //! folder or bundle walk finds is mounted in turn ([`crate::walk_images`]).

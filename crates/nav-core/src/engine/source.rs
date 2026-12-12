@@ -5,14 +5,14 @@ use std::borrow::Cow;
 
 /// Uniform access to file-like bytes for offset-based parsing
 /// ([`crate::formats::macho::scan_ranged`]): shared by `[u8]` (a whole in-memory
-/// buffer — tests, the fuzz target) and [`crate::context::ScanContext`] (reads through the
+/// buffer — tests, the fuzz target) and [`crate::engine::context::ScanContext`] (reads through the
 /// scan's own file handle past its in-memory prefix).
 pub trait ByteSource {
     /// Total length of the underlying object.
     fn source_len(&self) -> u64;
     /// Leading bytes already resident in memory — readable at no I/O cost.
     /// `0` by default. `[u8]` overrides this to its whole length (it's all
-    /// memory already); [`crate::context::ScanContext`] to `content`'s
+    /// memory already); [`crate::engine::context::ScanContext`] to `content`'s
     /// length. `macho::read_budgeted` only charges a read for the part of
     /// its range beyond this.
     fn held_len(&self) -> u64 {

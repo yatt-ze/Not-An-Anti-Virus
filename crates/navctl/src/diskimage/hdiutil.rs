@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use nav_core::engine::process::{run_capped, Captured};
 use nav_core::formats::plist;
-use nav_core::process::{run_capped, Captured};
 use nav_core::PlistValue;
 
 use super::attach::whole_disk;

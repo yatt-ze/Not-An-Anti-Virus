@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use crate::bundle_signals::{self, Finding, Member, MemberFacts};
+use crate::engine::bundle_signals::{self, Finding, Member, MemberFacts};
+use crate::engine::scan::score_signals;
 use crate::model::{CoverageGap, EvidenceConfidence, ScanCompleteness, ScanResult};
-use crate::scan::score_signals;
 
 /// Append the §5.8 bundle-level findings to the members they attach to and
 /// rescore those members. A finding that could not be checked becomes a

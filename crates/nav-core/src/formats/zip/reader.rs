@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use crate::budget::ShareBudget;
+use crate::engine::budget::ShareBudget;
 use crate::formats::decode::DecodeError;
 use crate::formats::{bzip2, inflate};
 

@@ -1,5 +1,5 @@
 mod suspicious_strings {
-    use crate::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES, STREAM_CHUNK};
+    use crate::engine::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES, STREAM_CHUNK};
     use crate::rules::helpers::text_scan::{scan_window, Hits, CUT_LINE_BUDGET, STREAM_OVERLAP};
     use crate::rules::text::suspicious_strings::{
         find_needles, for_each_line, has_trigger, is_word, scan_cut_lines, scan_line,
@@ -1046,7 +1046,7 @@ mod suspicious_strings {
     /// #45).
     #[test]
     fn file_backed_without_a_handle_does_not_cover_truncation() {
-        let ctx = crate::context::ScanContext {
+        let ctx = crate::engine::context::ScanContext {
             path: "app".into(),
             content: Some(b"benign".to_vec()),
             truncated: true,
@@ -1076,7 +1076,7 @@ mod suspicious_strings {
 }
 
 mod credential_phish {
-    use crate::context::{MAX_CONTENT_BYTES, STREAM_CHUNK};
+    use crate::engine::context::{MAX_CONTENT_BYTES, STREAM_CHUNK};
     use crate::rules::text::credential_phish::CredentialPhishRule;
     use crate::test_support::{sparse_temp_file, write_at, write_temp_file};
     use crate::{MatchedSignal, Rule, RuleOutcome, ScanContext};
@@ -1152,7 +1152,7 @@ mod credential_phish {
         ] {
             let body = format!("with hidden answer\n{a}\n{b}\n");
             let sig = eval("x.sh", body.as_bytes()).expect(a);
-            assert_eq!(sig.weight, crate::scan::MEDIUM_SCORE_THRESHOLD);
+            assert_eq!(sig.weight, crate::engine::scan::MEDIUM_SCORE_THRESHOLD);
             assert_eq!(sig.id, "credential-phish");
         }
     }
@@ -1245,7 +1245,7 @@ mod credential_phish {
                 "credential-stores",
                 "terminal-kill",
             ];
-            let hits = crate::scan::scan_file(xp).signals;
+            let hits = crate::engine::scan::scan_file(xp).signals;
             assert!(
                 hits.iter().all(|s| !ids.contains(&s.id.as_str())),
                 "{hits:?}"
@@ -1319,7 +1319,7 @@ mod credential_phish {
 }
 
 mod credential_stores {
-    use crate::context::MAX_CONTENT_BYTES;
+    use crate::engine::context::MAX_CONTENT_BYTES;
     use crate::rules::text::credential_stores::CredentialStoresRule;
     use crate::rules::Rule;
     use crate::test_support::{sparse_temp_file, write_at};

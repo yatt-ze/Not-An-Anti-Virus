@@ -3,7 +3,7 @@
 //! Corroboration only: DFIR collectors and privacy cleaners look the same.
 //! Reuses the `credential-phish` groups from the shared string scan.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::text_scan::{can_stream, scan_hits};
 use crate::rules::{Rule, RuleOutcome};
@@ -11,7 +11,7 @@ use crate::rules::{Rule, RuleOutcome};
 const WEIGHT: i32 = 10;
 const MIN_GROUPS: usize = 3;
 // Corroboration only (§5.2): never Notify alone.
-const _: () = assert!(WEIGHT < crate::scan::MEDIUM_SCORE_THRESHOLD);
+const _: () = assert!(WEIGHT < crate::engine::scan::MEDIUM_SCORE_THRESHOLD);
 
 pub struct CredentialStoresRule;
 

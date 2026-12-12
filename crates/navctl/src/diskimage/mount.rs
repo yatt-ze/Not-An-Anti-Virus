@@ -5,9 +5,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nav_core::process::path_arg;
+use nav_core::engine::process::path_arg;
 #[cfg(target_os = "macos")]
-use nav_core::process::{run_capped, Captured};
+use nav_core::engine::process::{run_capped, Captured};
 use nav_core::{scan_volumes, PlistValue, ScanBudget, TargetScan};
 
 #[cfg(target_os = "macos")]

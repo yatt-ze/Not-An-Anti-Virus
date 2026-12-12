@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::context::{MemberLabel, ScanContext};
+use crate::engine::context::{MemberLabel, ScanContext};
 use crate::model::{
     CoverageGap, EvidenceConfidence, MatchedSignal, Recommendation, ScanCompleteness, ScanResult,
     SignalCategory,

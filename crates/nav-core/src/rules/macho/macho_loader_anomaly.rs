@@ -16,7 +16,7 @@
 //! high-severity threshold, so this rule alone can never push a verdict past
 //! `Notify`.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::formats::der_entitlements;
 use crate::formats::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
 use crate::formats::plist::{self, PlistValue};

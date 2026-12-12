@@ -8,7 +8,8 @@ use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use crate::context::{MemberLabel, NestedZip, ScanContext};
+use crate::engine::context::{MemberLabel, NestedZip, ScanContext};
+use crate::engine::scan::scan_context;
 use crate::formats::textclass::has_script_extension;
 use crate::formats::zip::{self, Member, ZipLimits};
 use crate::model::ScanCompleteness;
@@ -18,7 +19,6 @@ use crate::rules::helpers::member_signature::member_signature;
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::text_scan::{has_doc_extension, CUT_LINE_BUDGET};
 use crate::rules::{embedded_content_ruleset, Rule};
-use crate::scan::scan_context;
 
 /// Descriptions kept per list; the rest are only counted (§11.12).
 pub(crate) const MAX_LISTED: usize = 10;

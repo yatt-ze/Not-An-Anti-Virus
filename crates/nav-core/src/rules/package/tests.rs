@@ -1,6 +1,6 @@
 use super::installer_script_suspicious::{INSTALLER_SCRIPTS_STARVED_WEIGHT, MAX_SCRIPT_WEIGHT};
 use super::*;
-use crate::context::{ContentSource, ScanContext};
+use crate::engine::context::{ContentSource, ScanContext};
 use crate::test_support::utf16;
 use std::path::PathBuf;
 
@@ -436,7 +436,7 @@ fn a_trailerless_bzip2_dropper_distribution_scores_and_marks_incomplete() {
 
     let c = ctx("cut.pkg", &bytes);
     let rules: Vec<Box<dyn Rule>> = vec![Box::new(InstallerScriptRule)];
-    let r = crate::scan::scan_context(&c, &rules);
+    let r = crate::engine::scan::scan_context(&c, &rules);
     assert_eq!(r.completeness, crate::model::ScanCompleteness::Partial);
     assert_eq!(r.signals.len(), 1);
 }
@@ -584,7 +584,7 @@ fn assert_scored_but_partial(pkg: &[u8]) {
 
     let c = ctx("d.pkg", pkg);
     let rules: Vec<Box<dyn Rule>> = vec![Box::new(InstallerScriptRule)];
-    let r = crate::scan::scan_context(&c, &rules);
+    let r = crate::engine::scan::scan_context(&c, &rules);
     assert_eq!(r.completeness, crate::model::ScanCompleteness::Partial);
     assert_eq!(r.signals.len(), 1);
 }
@@ -1007,7 +1007,7 @@ fn unreadable_zip() -> Vec<u8> {
 fn scan_script_rule(pkg: &[u8]) -> crate::model::ScanCompleteness {
     let c = ctx("d.pkg", pkg);
     let rules: Vec<Box<dyn Rule>> = vec![Box::new(InstallerScriptRule)];
-    crate::scan::scan_context(&c, &rules).completeness
+    crate::engine::scan::scan_context(&c, &rules).completeness
 }
 
 /// A disk image in `Scripts` is a gap, not a clean read (§6.2, §11.8, #86).
@@ -1465,7 +1465,7 @@ fn a_finding_survives_an_unreadable_sibling_entry_and_marks_incomplete() {
 
         let c = ctx("p.pkg", &dropper_with_garbage_scripts(scripts_first));
         let rules: Vec<Box<dyn Rule>> = vec![Box::new(InstallerScriptRule)];
-        let r = crate::scan::scan_context(&c, &rules);
+        let r = crate::engine::scan::scan_context(&c, &rules);
         assert_eq!(r.completeness, crate::model::ScanCompleteness::Partial);
         assert_eq!(r.signals.len(), 1);
     }
@@ -3530,7 +3530,7 @@ impl xar::NestedSink for FirstBytes {
 
 // --- entries past the content read (#151) -----------------------------
 
-use crate::context::{MAX_CONTENT_BYTES, MAX_RANGE_READ};
+use crate::engine::context::{MAX_CONTENT_BYTES, MAX_RANGE_READ};
 use crate::model::{CoverageGap, ScanCompleteness};
 
 /// Stored `Payload` bytes that push later entries past the content read.
@@ -3585,7 +3585,7 @@ fn disk_read(c: &ScanContext) -> u64 {
 /// Completeness and gaps of a scan of `c` with only the script rule.
 fn script_rule_coverage(c: &ScanContext) -> (ScanCompleteness, Vec<CoverageGap>) {
     let rules: Vec<Box<dyn Rule>> = vec![Box::new(InstallerScriptRule)];
-    let result = crate::scan::scan_context(c, &rules);
+    let result = crate::engine::scan::scan_context(c, &rules);
     (result.completeness, result.coverage_gaps)
 }
 

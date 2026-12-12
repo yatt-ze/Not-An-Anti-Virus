@@ -1,11 +1,11 @@
 use super::disk_image_root_executable::{signal, ROOT_UNSIGNED_WEIGHT};
 use super::uninspected_container::disk_image_description;
 use super::*;
-use crate::context::MAX_CONTENT_BYTES;
+use crate::engine::context::MAX_CONTENT_BYTES;
+use crate::engine::scan::scan_context;
 use crate::model::{Recommendation, ScanCompleteness};
 use crate::rules::helpers::container_kind::{disk_image_format, ENCRYPTED};
 use crate::rules::helpers::container_kind::{Anchor, IMAGE_FORMATS};
-use crate::scan::scan_context;
 use crate::test_support::write_temp_file;
 use crate::test_support::{sparse_temp_file, write_at, TempDir};
 use crate::{MatchedSignal, Rule, RuleOutcome, ScanContext, SignalCategory};
@@ -240,7 +240,7 @@ fn disk_image_format_of_file_matches_the_rule() {
 fn fixture_disk_image_scans_partial_and_indeterminate() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/suspicious/dropper_in_disk_image.dmg");
-    let result = crate::scan::scan_file(&path);
+    let result = crate::engine::scan::scan_file(&path);
     assert!(result
         .signals
         .iter()
@@ -249,8 +249,8 @@ fn fixture_disk_image_scans_partial_and_indeterminate() {
     assert_eq!(result.recommendation, Recommendation::NoAction);
     assert_eq!(result.score, 0);
     assert_eq!(
-        crate::presentation::for_result(&result),
-        crate::presentation::INDETERMINATE
+        crate::engine::presentation::for_result(&result),
+        crate::engine::presentation::INDETERMINATE
     );
 }
 

@@ -3,7 +3,7 @@
 //! on the `suspicious-strings` scan, so the file is read once; script text
 //! only, never a binary's scattered strings.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::formats::textclass::starts_with_binary_magic;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::shown::shown_text;

@@ -8,8 +8,8 @@ use crate::model::{MatchedSignal, SignalCategory};
 /// never quarantine (#452).
 pub(super) const REVOKED_CERT_WEIGHT: i32 = 15;
 const _: () = assert!(
-    REVOKED_CERT_WEIGHT >= crate::scan::MEDIUM_SCORE_THRESHOLD
-        && REVOKED_CERT_WEIGHT < crate::scan::HIGH_SCORE_THRESHOLD,
+    REVOKED_CERT_WEIGHT >= crate::engine::scan::MEDIUM_SCORE_THRESHOLD
+        && REVOKED_CERT_WEIGHT < crate::engine::scan::HIGH_SCORE_THRESHOLD,
     "a revoked cert alone must reach Notify but not quarantine (#452)"
 );
 

@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nav_core::context::MAX_STREAM_BYTES;
+use nav_core::engine::context::MAX_STREAM_BYTES;
 use nav_core::{BundleLayout, ScanBudget};
 
 /// One navctl invocation.

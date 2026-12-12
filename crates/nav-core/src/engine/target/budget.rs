@@ -12,7 +12,7 @@ pub struct ScanBudget {
     pub max_files: usize,
     /// Maximum bytes the scan reads from disk across the target, re-reads
     /// included, plus the bytes container readers decompress
-    /// ([`ScanContext::decoded_bytes`](crate::context::ScanContext::decoded_bytes)); `codesign`/`spctl` reads are not
+    /// ([`ScanContext::decoded_bytes`](crate::engine::context::ScanContext::decoded_bytes)); `codesign`/`spctl` reads are not
     /// counted (§11.12, #106). The in-process reads and decodes never exceed
     /// it: each file may spend only what is left.
     pub max_total_bytes: u64,

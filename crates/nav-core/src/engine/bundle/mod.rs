@@ -13,7 +13,7 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::beneath::ScanRoot;
+use crate::engine::beneath::ScanRoot;
 
 /// Cap on the `Contents/Info.plist` read; a larger one is unread (the
 /// convention fallback guesses).

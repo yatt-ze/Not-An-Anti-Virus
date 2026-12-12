@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::beneath::ScanRoot;
+use crate::engine::beneath::ScanRoot;
 
 mod identity;
 mod origin;
@@ -659,7 +659,7 @@ impl Default for ScanContext {
     }
 }
 
-impl crate::source::ByteSource for ScanContext {
+impl crate::engine::source::ByteSource for ScanContext {
     fn source_len(&self) -> u64 {
         self.file_len.unwrap_or(0)
     }

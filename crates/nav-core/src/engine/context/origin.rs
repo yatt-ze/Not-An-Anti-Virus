@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use crate::beneath::ScanRoot;
+use crate::engine::beneath::ScanRoot;
 
 /// Where a [`ScanContext`](super::ScanContext)'s bytes came from. Rules must consult this before
 /// reading meaning into `path`: container-extracted content has no file behind

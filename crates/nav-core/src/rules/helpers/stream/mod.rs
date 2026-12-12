@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::rules::helpers::entropy::TextEntropy;
 use crate::rules::helpers::macho_ranges::streamed_ranges;
 use crate::rules::helpers::text_scan::{self, Hits};

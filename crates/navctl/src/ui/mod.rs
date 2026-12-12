@@ -76,7 +76,7 @@ impl Ui {
             text.push_str(&Self::paint(self.err_color, "36", &san(c)));
         }
         text.push('\n');
-        nav_core::presentation::emit(true, &text);
+        nav_core::engine::presentation::emit(true, &text);
     }
 }
 

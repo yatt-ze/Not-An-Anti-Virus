@@ -3,7 +3,7 @@
 //! and most quarantined files are benign. Exists so other rules can use
 //! "arrived via download" as context.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::{Rule, RuleOutcome};
 

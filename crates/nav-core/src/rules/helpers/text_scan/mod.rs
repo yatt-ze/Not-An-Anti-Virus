@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use crate::context::{ScanContext, MAX_STREAM_BYTES};
+use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
 use crate::rules::text::suspicious_strings::{
     find_needles, scan_cut_lines, scan_patterns, CONTEXT_LOOKBACK, MARKERS, MAX_MARKER_LEN,
     PATTERNS, PATTERN_SPAN,
