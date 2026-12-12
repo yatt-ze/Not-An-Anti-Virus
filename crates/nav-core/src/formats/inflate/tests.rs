@@ -1,3 +1,9 @@
+use super::checksum::{adler32, crc32, CRC32_TABLE};
+use super::huffman::{LoneCode, CLEN_ORDER, FIXED_BUILDS};
+use super::output::{FLUSH_CHUNK, WINDOW};
+use super::tests_support::{
+    empty_dynamic_blocks, empty_fixed_blocks, EMPTY_DYNAMIC_BITS, EMPTY_FIXED_BITS,
+};
 use super::*;
 
 /// Generous ceiling for the ordinary vectors; the budget is tested separately.

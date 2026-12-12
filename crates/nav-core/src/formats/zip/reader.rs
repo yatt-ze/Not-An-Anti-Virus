@@ -544,7 +544,7 @@ impl Reader<'_> {
                 Some(_) => item.crc,
                 None => descriptor_crc(data, end),
             };
-            if crc.is_some_and(|crc| inflate::crc32_extend(0, &bytes) != crc) {
+            if crc.is_some_and(|crc| inflate::checksum::crc32_extend(0, &bytes) != crc) {
                 self.gap(&label, GapKind::Damaged(Damage::CrcMismatch));
             }
             // A known extent may overstate the input the decoder consumed.

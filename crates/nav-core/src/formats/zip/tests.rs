@@ -599,7 +599,7 @@ fn work_cap_is_budget_limit() {
         ..ZipLimits::default()
     };
     let mut spec = Spec::deflated("empty", b"");
-    spec.payload = crate::formats::inflate::empty_dynamic_blocks(2000);
+    spec.payload = crate::formats::inflate::tests_support::empty_dynamic_blocks(2000);
     spec.csize = spec.payload.len() as u64;
     spec.local_csize = spec.csize;
     spec.usize = 1000;

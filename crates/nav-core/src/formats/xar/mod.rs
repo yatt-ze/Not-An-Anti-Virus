@@ -362,7 +362,7 @@ pub(crate) fn toc_xar_bytes(toc_body: &str) -> Vec<u8> {
     z.extend_from_slice(&len.to_le_bytes());
     z.extend_from_slice(&(!len).to_le_bytes());
     z.extend_from_slice(toc.as_bytes());
-    z.extend_from_slice(&inflate::adler32(toc.as_bytes()).to_be_bytes());
+    z.extend_from_slice(&inflate::checksum::adler32(toc.as_bytes()).to_be_bytes());
     xar_from_zlib_toc(&z, toc.len() as u64)
 }
 
@@ -389,7 +389,7 @@ pub(crate) fn stored_zlib(toc: &[u8]) -> Vec<u8> {
     z.extend_from_slice(&len.to_le_bytes());
     z.extend_from_slice(&(!len).to_le_bytes());
     z.extend_from_slice(toc);
-    z.extend_from_slice(&inflate::adler32(toc).to_be_bytes());
+    z.extend_from_slice(&inflate::checksum::adler32(toc).to_be_bytes());
     z
 }
 

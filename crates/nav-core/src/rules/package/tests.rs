@@ -782,7 +782,7 @@ fn zlib_stored(inner: &[u8]) -> Vec<u8> {
         v.extend_from_slice(&(!n).to_le_bytes());
         v.extend_from_slice(chunk);
     }
-    v.extend_from_slice(&crate::formats::inflate::adler32(inner).to_be_bytes());
+    v.extend_from_slice(&crate::formats::inflate::checksum::adler32(inner).to_be_bytes());
     v
 }
 
@@ -929,7 +929,7 @@ fn gzip_member(inner: &[u8]) -> Vec<u8> {
     v.extend_from_slice(&n.to_le_bytes());
     v.extend_from_slice(&(!n).to_le_bytes());
     v.extend_from_slice(inner);
-    v.extend_from_slice(&crate::formats::inflate::crc32(inner).to_le_bytes());
+    v.extend_from_slice(&crate::formats::inflate::checksum::crc32(inner).to_le_bytes());
     v.extend_from_slice(&(inner.len() as u32).to_le_bytes());
     v
 }
@@ -3327,7 +3327,7 @@ fn a_share_stop_on_raw_input_alone_is_not_reported() {
     gz.extend_from_slice(&n.to_le_bytes());
     gz.extend_from_slice(&(!n).to_le_bytes());
     gz.extend_from_slice(&cpio);
-    gz.extend_from_slice(&crate::formats::inflate::crc32(&cpio).to_le_bytes());
+    gz.extend_from_slice(&crate::formats::inflate::checksum::crc32(&cpio).to_le_bytes());
     gz.extend_from_slice(&(cpio.len() as u32).to_le_bytes());
     assert!(gz.len() < 20_000);
     let (d, incomplete) = run(&gz);

@@ -111,7 +111,8 @@ fn unicode_name<'d>(extra: &'d [u8], raw: &[u8]) -> Option<&'d [u8]> {
     let field = extra_field(extra, UNICODE_PATH_EXTRA)?;
     let name = field.get(5..).filter(|n| !n.is_empty())?;
     let crc = le_u32(field, 1)?;
-    (crc == inflate::crc32_extend(0, raw) && std::str::from_utf8(name).is_ok()).then_some(name)
+    (crc == inflate::checksum::crc32_extend(0, raw) && std::str::from_utf8(name).is_ok())
+        .then_some(name)
 }
 
 /// The data of the first extra field with `id`.
