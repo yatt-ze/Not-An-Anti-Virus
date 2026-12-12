@@ -12,7 +12,6 @@ mod credential_phish;
 mod credential_stores;
 mod entropy;
 mod helpers;
-mod image_root;
 mod macho;
 mod package;
 mod persistence;
@@ -30,14 +29,13 @@ pub use codesign::{
     UnanchoredIdentityRule, UnnotarizedSignedRule, UnsignedBinaryRule,
 };
 pub use container::{
-    disk_image_format_of_file, is_mountable_image_signal, UninspectedContainerRule,
-    UNINSPECTED_CONTAINER_ID,
+    disk_image_format_of_file, is_mountable_image_signal, DiskImageRootRule,
+    UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
 };
 pub use credential_phish::CredentialPhishRule;
 pub use credential_stores::CredentialStoresRule;
 pub use entropy::HighEntropyRule;
 pub(crate) use helpers::zip_inspection::ZipInspection;
-pub use image_root::DiskImageRootRule;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;
