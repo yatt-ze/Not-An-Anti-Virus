@@ -22,7 +22,7 @@ fn entity(dev: &str, mount: Option<&str>, mountable: bool) -> PlistValue {
 }
 
 /// A writable, suid-allowing volume fails the check; the mount tests in
-/// `tests/scan_disk_image.rs` cover a real image passing it.
+/// `tests/cli/scan_disk_image.rs` cover a real image passing it.
 #[cfg(target_os = "macos")]
 #[test]
 fn writable_volume_not_locked() {

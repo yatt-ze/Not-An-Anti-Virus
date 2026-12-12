@@ -1,7 +1,7 @@
 #!/bin/bash
 # Adversarial reproductions for navctl's disk-image mount lifecycle (§6.2).
 # macOS only. Observes and prints; it asserts nothing and changes no code.
-# Kept for the cases tests/scan_disk_image.rs does not cover (hangs, races,
+# Kept for the cases tests/cli/scan_disk_image.rs does not cover (hangs, races,
 # scratch tampering); see #545.
 #
 #   docs/reviews/diskimage-lifecycle-repro.sh target/debug/navctl [case ...]

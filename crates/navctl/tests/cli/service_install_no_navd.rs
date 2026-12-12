@@ -3,9 +3,9 @@
 
 #![cfg(unix)]
 
-use std::process::Command;
-mod common;
+use crate::common;
 use common::CommandOutputExt;
+use std::process::Command;
 
 #[test]
 fn missing_navd_refused() {

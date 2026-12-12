@@ -1,6 +1,3 @@
-// Each test crate uses only some of these helpers.
-#![allow(dead_code)]
-
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
