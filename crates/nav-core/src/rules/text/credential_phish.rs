@@ -2,12 +2,12 @@
 //! least two credential-store groups in one file. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use super::text_scan::{can_stream, scan_hits};
-use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::apple_anchor::{apple_own_check, AnchorCheck};
 use crate::rules::helpers::sip::sip_protected;
+use crate::rules::text_scan::{can_stream, scan_hits};
+use crate::rules::{Rule, RuleOutcome};
 
 /// Distinct target groups a file must name, besides the phish trait.
 const MIN_GROUPS: usize = 2;
@@ -21,7 +21,7 @@ const HIDDEN_ANSWER: usize = 0;
 const DSCL_AUTHONLY: usize = 1;
 const ECHO_SUDO: usize = 2;
 
-pub(super) const GROUP_NAMES: [&str; 5] = ["keychain", "browser", "wallet", "messaging", "notes"];
+pub(crate) const GROUP_NAMES: [&str; 5] = ["keychain", "browser", "wallet", "messaging", "notes"];
 
 struct Needle {
     text: &'static [u8],
@@ -107,27 +107,27 @@ const MAX_MATCH: usize = 4
     + 4
     + MAX_BLANKS
     + MAX_SUDO_TOKENS * 2 * (MAX_TOKEN + MAX_BLANKS);
-const _: () = assert!(MAX_MATCH < super::text_scan::STREAM_OVERLAP);
+const _: () = assert!(MAX_MATCH < crate::rules::text_scan::STREAM_OVERLAP);
 
 /// Which phish traits and target groups a file has shown so far.
 #[derive(Clone, Default)]
-pub(super) struct PhishHits {
+pub(crate) struct PhishHits {
     traits: [bool; TRAIT_NOTES.len()],
     groups: [bool; GROUP_NAMES.len()],
 }
 
 impl PhishHits {
-    pub(super) fn matched(&self) -> bool {
+    pub(crate) fn matched(&self) -> bool {
         self.traits.iter().any(|&t| t) && self.group_count() >= MIN_GROUPS
     }
 
     /// Distinct target groups seen so far.
-    pub(super) fn group_count(&self) -> usize {
+    pub(crate) fn group_count(&self) -> usize {
         self.groups.iter().filter(|&&g| g).count()
     }
 
     /// Names of the target groups seen so far.
-    pub(super) fn group_names(&self) -> Vec<&'static str> {
+    pub(crate) fn group_names(&self) -> Vec<&'static str> {
         GROUP_NAMES
             .iter()
             .zip(&self.groups)
@@ -259,7 +259,7 @@ fn echo_sudo(rest: &[u8]) -> bool {
 
 /// Records every trait and group name found in `bytes`. A match cut by a
 /// window edge is found whole in the next window's overlap.
-pub(super) fn scan(bytes: &[u8], hits: &mut PhishHits) {
+pub(crate) fn scan(bytes: &[u8], hits: &mut PhishHits) {
     for i in 0..bytes.len().saturating_sub(1) {
         let (b, b1) = (bytes[i], bytes[i + 1]);
         if !PAIRS[b as usize][b1 as usize] {
@@ -349,248 +349,5 @@ impl Rule for CredentialPhishRule {
     /// As `suspicious-strings`: the shared scan streams the whole file.
     fn covers_truncation(&self, ctx: &ScanContext) -> bool {
         can_stream(ctx) && !ctx.marked_incomplete(self.id())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::context::{MAX_CONTENT_BYTES, STREAM_CHUNK};
-    use crate::test_support::{sparse_temp_file, write_at, write_temp_file};
-
-    fn eval(name: &str, body: &[u8]) -> Option<MatchedSignal> {
-        let ctx = ScanContext::from_embedded_bytes(name, body.to_vec(), false);
-        CredentialPhishRule.evaluate(&ctx).expect("applicable")
-    }
-
-    const TARGETS: &str = "~/Library/Keychains/login.keychain-db Chrome Safe Storage";
-
-    fn hit(trait_text: &str) -> bool {
-        eval("x.sh", format!("{trait_text}\n{TARGETS}\n").as_bytes()).is_some()
-    }
-
-    /// Each phish trait fires with two groups.
-    #[test]
-    fn each_trait_fires() {
-        assert!(hit("display dialog \"Password\" with hidden answer"));
-        assert!(hit("dscl . authonly $U $P"));
-        assert!(hit("dscl . -authonly $U $P"));
-        assert!(hit("dscl /Local/Default -authonly $U $P"));
-        assert!(hit("echo \"$PW\" | sudo -S true"));
-        assert!(hit("echo $PW|sudo  -S -p '' ls"));
-        assert!(hit("echo \"$PW\" | sudo -k -S true"));
-        assert!(hit("echo \"$PW\" | sudo -p '' -S true"));
-        assert!(hit("echo \"$PW\" | sudo -E -S true"));
-        assert!(hit("echo \"$PW\" | sudo -kS true"));
-    }
-
-    /// `/Search` and other near misses are not phish traits.
-    #[test]
-    fn near_misses_do_not_fire() {
-        assert!(!hit("dscl /Search -authonly $U $P"));
-        assert!(!hit("dscl . read /Users/x"));
-        assert!(!hit("echo hi | sudo ls"));
-        assert!(!hit("echo hi\nsudo -S x"));
-        assert!(!hit(&format!("echo {} | sudo -S x", "a".repeat(60))));
-        assert!(!hit("hidden answer without the lead"));
-        assert!(!hit("echo pw | sudo -k true"));
-        assert!(!hit("echo pw | sudo ls -S"));
-        assert!(!hit("echo pw | sudo --stdin x"));
-        assert!(!hit(&format!("echo pw | sudo{}-S x", " ".repeat(40))));
-    }
-
-    /// `dscl` and `echo` must start a word.
-    #[test]
-    fn trait_word_boundary() {
-        assert!(!hit("mecho pw | sudo -S x"));
-        assert!(!hit("xdscl . authonly u p"));
-        assert!(hit("(echo pw | sudo -S x)"));
-    }
-
-    /// One target group, or targets without a trait, is not enough.
-    #[test]
-    fn needs_two_groups() {
-        let phish = "display dialog \"x\" with hidden answer\n";
-        let one = format!("{phish}login.keychain\ndump-keychain\n");
-        let two = format!("{phish}login.keychain\nlogins.json\n");
-        assert!(eval("x.sh", one.as_bytes()).is_none());
-        assert!(eval("x.sh", two.as_bytes()).is_some());
-        assert!(eval("x.sh", TARGETS.as_bytes()).is_none());
-    }
-
-    /// Every group counts, and a match weighs exactly the Notify threshold.
-    #[test]
-    fn every_group_counts() {
-        for (a, b) in [
-            ("find-generic-password", "key4.db"),
-            ("nkbihfbeogaejgnflmanmhepkdgfifhl", "Telegram Desktop/tdata"),
-            ("Exodus/exodus.wallet", "NoteStore.sqlite"),
-            ("Ledger Live", "cookies.sqlite"),
-        ] {
-            let body = format!("with hidden answer\n{a}\n{b}\n");
-            let sig = eval("x.sh", body.as_bytes()).expect(a);
-            assert_eq!(sig.weight, crate::scan::MEDIUM_SCORE_THRESHOLD);
-            assert_eq!(sig.id, "credential-phish");
-        }
-    }
-
-    /// `tdata/` inside a longer word is not the Telegram store.
-    #[test]
-    fn tdata_needs_boundary() {
-        let phish = "with hidden answer\nlogin.keychain\n";
-        assert!(eval("x.sh", format!("{phish}metadata/x\n").as_bytes()).is_none());
-        assert!(eval("x.sh", format!("{phish}/tdata/x\n").as_bytes()).is_some());
-    }
-
-    /// Plain strings in a binary count, unlike `suspicious-strings` names.
-    #[test]
-    fn binary_strings_count() {
-        let mut body = vec![0x9Du8; 600];
-        body.extend_from_slice(b"\0with hidden answer\0login.keychain\0logins.json\0");
-        assert!(eval("x.bin", &body).is_some());
-    }
-
-    /// Signed by Apple itself: excluded; any other result still reports.
-    #[test]
-    fn apple_signed_excluded() {
-        let body = format!("with hidden answer\n{TARGETS}\n");
-        for (exit, fires) in [(Some(0), false), (Some(3), true), (None, true)] {
-            let path = write_temp_file("phish-apple", body.as_bytes());
-            let ctx = ScanContext::load(&path);
-            let _ = std::fs::remove_file(&path);
-            ctx.apple_own_cache.set(exit).unwrap();
-            let got = CredentialPhishRule.evaluate(&ctx).unwrap();
-            assert_eq!(got.is_some(), fires, "{exit:?}");
-        }
-    }
-
-    /// A file marked restricted is skipped by each text rule exactly when SIP
-    /// is on (#482).
-    #[test]
-    fn restricted_gate() {
-        use crate::rules::{
-            CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule, TerminalKillRule,
-        };
-        let fx = |n: &str| std::fs::read(format!("fixtures/suspicious/{n}")).unwrap();
-        let phish = format!("with hidden answer\n{TARGETS}\n").into_bytes();
-        let cases: [(&dyn Rule, Vec<u8>); 5] = [
-            (&CredentialPhishRule, phish),
-            (&CredentialStoresRule, fx("stealer_store_upload.sh")),
-            (&TerminalKillRule, fx("dropper_terminal_kill.sh")),
-            (&SuspiciousStringsRule, fx("dropper_curl_pipe_osascript.sh")),
-            (
-                &QuarantineStripRule,
-                fx("dropper_quarantine_strip_noargs.sh"),
-            ),
-        ];
-        let sip = crate::rules::helpers::sip::sip_enabled();
-        for (rule, body) in cases {
-            let path = write_temp_file("phish-gate", &body);
-            for restricted in [false, true] {
-                let ctx = ScanContext {
-                    restricted,
-                    ..ScanContext::load(&path)
-                };
-                ctx.apple_own_cache.set(Some(1)).unwrap();
-                let fired = rule.evaluate(&ctx).unwrap().is_some();
-                assert_eq!(fired, !(restricted && sip), "{} {restricted}", rule.id());
-            }
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-
-    /// XProtect's YARA data is SIP-restricted; with SIP on, no text rule
-    /// fires on it, and a plain temp file is never restricted (#482).
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn sip_restricted_skipped() {
-        let tmp = write_temp_file("phish-sip", TARGETS.as_bytes());
-        assert!(!ScanContext::load(&tmp).restricted);
-        let _ = std::fs::remove_file(&tmp);
-        let xp = std::path::Path::new(
-            "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XPScripts.yr",
-        );
-        if !xp.exists() {
-            return;
-        }
-        let ctx = ScanContext::load(xp);
-        assert!(ctx.restricted);
-        if crate::rules::helpers::sip::sip_protected(&ctx) {
-            let ids = [
-                "suspicious-strings",
-                "credential-phish",
-                "credential-stores",
-                "terminal-kill",
-            ];
-            let hits = crate::scan::scan_file(xp).signals;
-            assert!(
-                hits.iter().all(|s| !ids.contains(&s.id.as_str())),
-                "{hits:?}"
-            );
-        }
-    }
-
-    /// An allowance too small for codesign still reports, marked incomplete.
-    #[test]
-    fn skipped_check_reports() {
-        let body = format!("with hidden answer\n{TARGETS}\n");
-        let path = write_temp_file("phish-skip", body.as_bytes());
-        let ctx = ScanContext::load_if(&path, body.len() as u64 + 10, |_| true).unwrap();
-        let _ = std::fs::remove_file(&path);
-        assert!(CredentialPhishRule.evaluate(&ctx).unwrap().is_some());
-        assert!(ctx.marked_incomplete("credential-phish"));
-    }
-
-    /// An unreadable file is a gap, not clean.
-    #[test]
-    fn unreadable_is_gap() {
-        let ctx = ScanContext::load(std::path::Path::new("/nonexistent/nav-phish"));
-        assert!(matches!(
-            CredentialPhishRule.evaluate(&ctx),
-            Err(RuleOutcome::NotApplicable)
-        ));
-    }
-
-    /// A trait straddling a stream chunk boundary and targets past the
-    /// prefix are found.
-    #[test]
-    fn past_prefix_straddle() {
-        let path = sparse_temp_file("phish-straddle", MAX_CONTENT_BYTES as u64 + 4096);
-        write_at(
-            &path,
-            9 * STREAM_CHUNK as u64 - 5,
-            b"\nwith hidden answer\n",
-        );
-        write_at(&path, MAX_CONTENT_BYTES as u64 + 100, b"\nlogin.keychain\n");
-        write_at(&path, MAX_CONTENT_BYTES as u64 + 200, b"\nlogins.json\n");
-        let ctx = ScanContext::load(&path);
-        assert!(ctx.truncated);
-        assert!(CredentialPhishRule.covers_truncation(&ctx));
-        ctx.apple_own_cache.set(Some(1)).unwrap();
-        assert!(CredentialPhishRule.evaluate(&ctx).unwrap().is_some());
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// Traits cut by a chunk boundary, inside the overlap, are found.
-    #[test]
-    fn trait_straddles_chunk() {
-        for text in [
-            &b"\necho \"$P\"  |  sudo -k -S true\n"[..],
-            &b"\ndscl . authonly $U $P\n"[..],
-        ] {
-            for back in [3u64, 12] {
-                let path = sparse_temp_file("phish-trait", MAX_CONTENT_BYTES as u64 + 4096);
-                write_at(&path, 9 * STREAM_CHUNK as u64 - back, text);
-                write_at(
-                    &path,
-                    MAX_CONTENT_BYTES as u64 + 100,
-                    b"\nlogin.keychain\nlogins.json\n",
-                );
-                let ctx = ScanContext::load(&path);
-                ctx.apple_own_cache.set(Some(1)).unwrap();
-                assert!(CredentialPhishRule.evaluate(&ctx).unwrap().is_some());
-                let _ = std::fs::remove_file(&path);
-            }
-        }
     }
 }

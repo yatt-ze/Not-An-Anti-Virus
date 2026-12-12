@@ -5,40 +5,41 @@
 
 use std::ops::Range;
 
-use super::text_scan::{can_stream, is_documentation, scan_hits, Hits, STREAM_OVERLAP};
-use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::text_scan::{can_stream, is_documentation, scan_hits, Hits, STREAM_OVERLAP};
+use crate::rules::{Rule, RuleOutcome};
 use crate::textclass::{classify_text, TextClass};
 
 /// Score per matched name marker in a script/text file.
-const NAME_WEIGHT: i32 = 2;
+pub(super) const NAME_WEIGHT: i32 = 2;
 
 /// Cap on the combined name-marker score: names corroborate, and cannot reach
 /// Notify alone (§5.2).
-const NAME_FLOOR_CAP: i32 = 5;
+pub(super) const NAME_FLOOR_CAP: i32 = 5;
 
 /// Cap on the combined intent-pattern score in a Mach-O: commands embedded
 /// in a compiled program are data it may print or run, so they corroborate
 /// and cannot reach Notify alone (§5.2, #191).
-const MACHO_PATTERN_CAP: i32 = crate::scan::MEDIUM_SCORE_THRESHOLD - 1;
+pub(super) const MACHO_PATTERN_CAP: i32 = crate::scan::MEDIUM_SCORE_THRESHOLD - 1;
 
 /// Cap on the combined score of patterns matched only on shell comment lines,
 /// or anywhere in documentation: with every name marker they stay below
 /// Notify (§5.2, #318, #325).
-const COMMENT_PATTERN_CAP: i32 = crate::scan::MEDIUM_SCORE_THRESHOLD - 1 - NAME_FLOOR_CAP;
+pub(super) const COMMENT_PATTERN_CAP: i32 =
+    crate::scan::MEDIUM_SCORE_THRESHOLD - 1 - NAME_FLOOR_CAP;
 
 /// A bare name that only corroborates intent patterns.
-pub(super) struct Marker {
-    needle: &'static str,
-    note: &'static str,
+pub(crate) struct Marker {
+    pub(super) needle: &'static str,
+    pub(super) note: &'static str,
     /// Require a non-word byte (or end of input) after the needle — see
     /// `ends_token`. Used for markers that would otherwise match as a
     /// prefix of an unrelated word (`| sh` inside `| shasum`).
-    bounded: bool,
+    pub(super) bounded: bool,
 }
 
-pub(super) const MARKERS: &[Marker] = &[
+pub(crate) const MARKERS: &[Marker] = &[
     Marker {
         needle: "NSAppleScript",
         note: "references NSAppleScript (AppleScript execution API)",
@@ -116,7 +117,7 @@ const _: () = {
 /// Sets `hits` for every `MARKERS` needle and [`TCC_NEEDLE`] in `bytes`, in
 /// one pass. The needles are ASCII and lossy decoding never adds, drops or
 /// moves an ASCII byte, so this matches a search of the decoded text.
-pub(super) fn find_needles(bytes: &[u8], is_last: bool, hits: &mut Hits) {
+pub(crate) fn find_needles(bytes: &[u8], is_last: bool, hits: &mut Hits) {
     for i in 0..bytes.len() {
         if !NEEDLE_STARTS[bytes[i] as usize] {
             continue;
@@ -151,30 +152,30 @@ const fn max_marker_len() -> usize {
     max
 }
 
-pub(super) const MAX_MARKER_LEN: usize = max_marker_len();
+pub(crate) const MAX_MARKER_LEN: usize = max_marker_len();
 
 /// A pattern must complete within this many bytes, first token to last.
-pub(super) const PATTERN_SPAN: usize = 4096;
+pub(crate) const PATTERN_SPAN: usize = 4096;
 
 /// Extra bytes of left context a streamed window keeps so a pattern's
 /// command-position check never sees a window edge.
-pub(super) const CONTEXT_LOOKBACK: usize = 64;
+pub(crate) const CONTEXT_LOOKBACK: usize = 64;
 
 /// A multi-token intent (§5.2) that scores independently of the name markers.
-pub(super) struct IntentPattern {
-    weight: i32,
-    note: &'static str,
-    comment_note: &'static str,
-    doc_note: &'static str,
+pub(crate) struct IntentPattern {
+    pub(super) weight: i32,
+    pub(super) note: &'static str,
+    pub(super) comment_note: &'static str,
+    pub(super) doc_note: &'static str,
 }
 
-const DOWNLOAD_TO_SHELL: usize = 0;
-const DECODE_TO_SHELL: usize = 1;
-const OSASCRIPT_DOWNLOAD: usize = 2;
-const TCC_DATABASE: usize = 3;
-const LOCAL_UPLOAD: usize = 4;
+pub(super) const DOWNLOAD_TO_SHELL: usize = 0;
+pub(super) const DECODE_TO_SHELL: usize = 1;
+pub(super) const OSASCRIPT_DOWNLOAD: usize = 2;
+pub(super) const TCC_DATABASE: usize = 3;
+pub(super) const LOCAL_UPLOAD: usize = 4;
 
-pub(super) const PATTERNS: &[IntentPattern] = &[
+pub(crate) const PATTERNS: &[IntentPattern] = &[
     IntentPattern {
         weight: 15,
         note: "download piped to a shell",
@@ -207,7 +208,7 @@ pub(super) const PATTERNS: &[IntentPattern] = &[
     },
 ];
 
-fn is_word(b: u8) -> bool {
+pub(super) fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
 }
 
@@ -552,7 +553,12 @@ fn closes_group(line: &[u8], from: usize) -> bool {
 
 /// Matches the line-scoped patterns in one line, setting `hits`. `cut_start`
 /// / `cut_end` mark a line edge that is a window edge, not a real delimiter.
-fn scan_line(line: &[u8], cut_start: bool, cut_end: bool, hits: &mut [bool; PATTERNS.len()]) {
+pub(super) fn scan_line(
+    line: &[u8],
+    cut_start: bool,
+    cut_end: bool,
+    hits: &mut [bool; PATTERNS.len()],
+) {
     let mut st = LineState::default();
     let (mut single, mut double) = (false, false);
     let mut i = 0;
@@ -741,7 +747,7 @@ const TRIGGER_STARTS: [bool; 256] = {
     t
 };
 
-fn has_trigger(line: &[u8]) -> bool {
+pub(super) fn has_trigger(line: &[u8]) -> bool {
     (0..line.len()).any(|i| {
         TRIGGER_STARTS[line[i] as usize] && LINE_TRIGGERS.iter().any(|t| line[i..].starts_with(t))
     })
@@ -752,7 +758,7 @@ fn has_trigger(line: &[u8]) -> bool {
 /// decoding splits cleanly at ASCII bytes, so this equals decoding the whole
 /// window first. Comment-line matches go to `hits.comment_patterns`; the
 /// early exit looks at full-weight `hits.patterns` only.
-pub(super) fn scan_patterns(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut Hits) {
+pub(crate) fn scan_patterns(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut Hits) {
     let Hits {
         patterns,
         comment_patterns,
@@ -798,7 +804,7 @@ fn is_comment(line: &[u8]) -> bool {
 /// after a comment. `is_first`/`is_last` say whether the window's edges are
 /// real input edges; `cut_*` mark a line edge that isn't. `carry` holds the
 /// comment state across windows (§5.2).
-fn for_each_line(
+pub(super) fn for_each_line(
     bytes: &[u8],
     is_first: bool,
     is_last: bool,
@@ -862,7 +868,7 @@ fn for_each_line(
 /// True if `sh file` runs `content` as a script: bash and zsh refuse it as
 /// binary only for a NUL before the first newline in its first 80 bytes.
 /// A Mach-O header whose cputype starts with `\n` passes (#389).
-fn shell_runs_as_text(content: &[u8]) -> bool {
+pub(super) fn shell_runs_as_text(content: &[u8]) -> bool {
     !content
         .iter()
         .take(80)
@@ -982,7 +988,7 @@ const CUT_LINE_MAX: usize = 4096;
 /// whole: masked member data can finish a shell line its name starts, or start
 /// one the next bytes finish (§6.2, #464). NULs are dropped, as bash and zsh do.
 /// Charges the bytes scanned to `budget`; returns false if it ran out.
-pub(super) fn scan_cut_lines(
+pub(crate) fn scan_cut_lines(
     raw: &[u8],
     spans: &[Range<usize>],
     budget: &mut usize,
@@ -1016,6 +1022,3 @@ pub(super) fn scan_cut_lines(
     }
     true
 }
-
-#[cfg(test)]
-mod tests;

@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use super::strings::{
+use super::text::suspicious_strings::{
     find_needles, scan_cut_lines, scan_patterns, CONTEXT_LOOKBACK, MARKERS, MAX_MARKER_LEN,
     PATTERNS, PATTERN_SPAN,
 };
@@ -31,16 +31,16 @@ pub(crate) struct Hits {
     pub(super) comment_patterns: [bool; PATTERNS.len()],
     /// Whether the line the next window starts in is a comment.
     pub(super) comment_carry: bool,
-    pub(super) phish: super::credential_phish::PhishHits,
-    pub(super) strip: super::quarantine_strip::StripHits,
-    pub(super) kill: super::terminal_kill::KillHits,
+    pub(super) phish: super::text::credential_phish::PhishHits,
+    pub(super) strip: super::text::quarantine_strip_exec::StripHits,
+    pub(super) kill: super::text::terminal_kill::KillHits,
 }
 
 impl Hits {
     /// Fresh hits for scanning `ctx`.
     pub(super) fn for_ctx(ctx: &ScanContext) -> Self {
         Hits {
-            strip: super::quarantine_strip::StripHits::for_ctx(ctx),
+            strip: super::text::quarantine_strip_exec::StripHits::for_ctx(ctx),
             ..Self::new()
         }
     }
@@ -66,9 +66,9 @@ impl Hits {
 pub(super) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut Hits) {
     find_needles(bytes, is_last, hits);
     scan_patterns(bytes, is_first, is_last, hits);
-    super::credential_phish::scan(bytes, &mut hits.phish);
-    super::quarantine_strip::scan(bytes, is_first, is_last, &mut hits.strip);
-    super::terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
+    super::text::credential_phish::scan(bytes, &mut hits.phish);
+    super::text::quarantine_strip_exec::scan(bytes, is_first, is_last, &mut hits.strip);
+    super::text::terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
 
 /// Whether `ctx` reads as documentation: a Markdown or reStructuredText

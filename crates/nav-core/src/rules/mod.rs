@@ -8,18 +8,14 @@ use crate::model::{MatchedSignal, SignalCategory};
 
 mod codesign;
 mod container;
-mod credential_phish;
-mod credential_stores;
 mod entropy;
 mod helpers;
 mod macho;
 mod package;
 mod persistence;
 mod quarantine;
-mod quarantine_strip;
 mod shared_stream;
-mod strings;
-mod terminal_kill;
+mod text;
 mod text_scan;
 mod zip_member;
 
@@ -32,18 +28,17 @@ pub use container::{
     disk_image_format_of_file, is_mountable_image_signal, DiskImageRootRule,
     UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
 };
-pub use credential_phish::CredentialPhishRule;
-pub use credential_stores::CredentialStoresRule;
 pub use entropy::HighEntropyRule;
 pub(crate) use helpers::zip_inspection::ZipInspection;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;
 pub use quarantine::QuarantineXattrRule;
-pub use quarantine_strip::QuarantineStripRule;
 pub(crate) use shared_stream::SharedStream;
-pub use strings::SuspiciousStringsRule;
-pub use terminal_kill::TerminalKillRule;
+pub use text::{
+    CredentialPhishRule, CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule,
+    TerminalKillRule,
+};
 pub(crate) use text_scan::Hits as StringHits;
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 
