@@ -129,7 +129,7 @@ impl Rule for LaunchdPersistenceRule {
         // Location heuristics need a real path — container-extracted content's
         // "path" is a label this crate invented. A SIP-protected file was not
         // staged by a dropper (§5.2, #485).
-        if ctx.is_file_backed() && !super::codesign::sip_protected(ctx) {
+        if ctx.is_file_backed() && !crate::rules::helpers::sip::sip_protected(ctx) {
             if let Some(place) = staged_location(&ctx.path) {
                 findings.push((10, format!("launchd job plist staged {place}")));
             }
@@ -867,7 +867,7 @@ mod tests {
             <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
         </dict></plist>"#;
         let path = "/System/Library/CoreServices/X.app/Contents/Resources/com.apple.x.plist";
-        let sip = super::super::codesign::sip_enabled();
+        let sip = crate::rules::helpers::sip::sip_enabled();
         for restricted in [false, true] {
             let sig = LaunchdPersistenceRule
                 .evaluate(&ScanContext {

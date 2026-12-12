@@ -409,36 +409,6 @@ pub(super) fn verifies_apple_anchor(ctx: &ScanContext, rule_id: &'static str) ->
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const APPLE_OWN: &str = "anchor apple";
 
-/// Whether the scanned file is SIP-protected: `SF_RESTRICTED` on the boot
-/// volume, with SIP fully enabled. Only Apple-entitled processes can write
-/// such a file, so the text rules that misread detection data skip it
-/// (§5.2, #482). False on any doubt, including a custom SIP configuration.
-pub(super) fn sip_protected(ctx: &ScanContext) -> bool {
-    ctx.source == crate::context::ContentSource::File && ctx.restricted && sip_enabled()
-}
-
-/// SIP state from `csrutil status`; only a complete answer is cached, so a
-/// timed-out or failed probe counts as off for this call alone.
-pub(super) fn sip_enabled() -> bool {
-    static SIP_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if let Some(on) = SIP_ENABLED.get() {
-        return *on;
-    }
-    probe_sip().is_some_and(|on| *SIP_ENABLED.get_or_init(|| on))
-}
-
-#[cfg(target_os = "macos")]
-fn probe_sip() -> Option<bool> {
-    let out = run_tool("/usr/bin/csrutil", &["status".as_ref()])?;
-    (out.success() && !out.stdout_cut)
-        .then(|| out.stdout == b"System Integrity Protection status: enabled.\n")
-}
-
-#[cfg(not(target_os = "macos"))]
-fn probe_sip() -> Option<bool> {
-    None
-}
-
 /// Whether `codesign --verify --strict --all-architectures -R="anchor apple"`
 /// accepts the scanned file: every slice is signed by Apple itself, not a
 /// Developer ID. Memoized per scan. `NotVerified` for embedded content, off

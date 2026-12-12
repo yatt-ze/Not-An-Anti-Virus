@@ -127,7 +127,7 @@ impl Rule for TerminalKillRule {
                 Err(RuleOutcome::NotApplicable)
             };
         }
-        if super::codesign::sip_protected(ctx) {
+        if crate::rules::helpers::sip::sip_protected(ctx) {
             return Ok(None);
         }
         Ok(Some(MatchedSignal {

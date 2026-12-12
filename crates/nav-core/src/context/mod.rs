@@ -56,7 +56,7 @@ pub struct ScanContext {
     /// image volume, set by [`crate::scan_volumes`] (§6.2).
     pub(crate) image_root: bool,
     /// The opened file carries `SF_RESTRICTED` and is on the boot volume;
-    /// see `rules::codesign::sip_protected` (§5.2, #482).
+    /// see `rules::helpers::sip::sip_protected` (§5.2, #482).
     pub(crate) restricted: bool,
     /// A member's name inside its container, set by
     /// [`ScanContext::from_member`]; `None` otherwise.

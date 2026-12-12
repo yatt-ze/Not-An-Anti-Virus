@@ -1111,7 +1111,7 @@ impl Rule for QuarantineStripRule {
                 Err(RuleOutcome::NotApplicable)
             };
         }
-        if super::codesign::sip_protected(ctx) {
+        if crate::rules::helpers::sip::sip_protected(ctx) {
             return Ok(None);
         }
         let run = if hits.weight == WEIGHT_NO_ARGS {

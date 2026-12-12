@@ -2,11 +2,12 @@
 //! least two credential-store groups in one file. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use super::codesign::{apple_own_check, sip_protected, AnchorCheck};
+use super::codesign::{apple_own_check, AnchorCheck};
 use super::text_scan::{can_stream, scan_hits};
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::helpers::sip::sip_protected;
 
 /// Distinct target groups a file must name, besides the phish trait.
 const MIN_GROUPS: usize = 2;
@@ -482,7 +483,7 @@ mod tests {
                 fx("dropper_quarantine_strip_noargs.sh"),
             ),
         ];
-        let sip = super::super::codesign::sip_enabled();
+        let sip = crate::rules::helpers::sip::sip_enabled();
         for (rule, body) in cases {
             let path = write_temp_file("phish-gate", &body);
             for restricted in [false, true] {
@@ -514,7 +515,7 @@ mod tests {
         }
         let ctx = ScanContext::load(xp);
         assert!(ctx.restricted);
-        if super::super::codesign::sip_protected(&ctx) {
+        if crate::rules::helpers::sip::sip_protected(&ctx) {
             let ids = [
                 "suspicious-strings",
                 "credential-phish",
