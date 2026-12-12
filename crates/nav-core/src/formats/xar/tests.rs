@@ -647,7 +647,7 @@ fn toc_bytes_is_the_work_done() {
 
     // Blocks that decode to nothing are paid for too.
     let mut padding = vec![0x78, 0x9c];
-    padding.extend_from_slice(&inflate::empty_dynamic_blocks(100));
+    padding.extend_from_slice(&inflate::tests_support::empty_dynamic_blocks(100));
     padding.extend_from_slice(&1u32.to_be_bytes());
     let empty = parse(&xar_from_zlib_toc(&padding, 0), &limits).expect("xar");
     assert_eq!(empty.halted, Some(XarHalt::TocMalformed));
@@ -672,7 +672,7 @@ fn toc_of_empty_dynamic_blocks_halts_as_too_large() {
         ..XarLimits::default()
     };
     let blocks = inflate::work_cap(limits.max_toc_bytes) / inflate::DYNAMIC_BLOCK_WORK * 2;
-    let raw = inflate::empty_dynamic_blocks(blocks);
+    let raw = inflate::tests_support::empty_dynamic_blocks(blocks);
     let mut z = vec![0x78, 0x9c];
     z.extend_from_slice(&raw);
     z.extend_from_slice(&1u32.to_be_bytes());
@@ -1134,7 +1134,7 @@ impl NestedSink for Collect {
 /// A gzip of `n` empty dynamic blocks: no output, `n` KiB of block work.
 fn gzip_of_empty_dynamic_blocks(n: usize) -> Vec<u8> {
     let mut gz = vec![0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 3];
-    gz.extend(inflate::empty_dynamic_blocks(n));
+    gz.extend(inflate::tests_support::empty_dynamic_blocks(n));
     gz.extend_from_slice(&[0; 8]); // CRC-32 and ISIZE of nothing
     gz
 }
@@ -1194,8 +1194,8 @@ fn nested_block_work_is_bounded_by_the_budget() {
 #[test]
 fn outer_block_work_is_bounded_by_the_budget() {
     let mut blob = vec![0x78, 0x01];
-    blob.extend(inflate::empty_dynamic_blocks(64));
-    blob.extend_from_slice(&inflate::adler32(&[]).to_be_bytes());
+    blob.extend(inflate::tests_support::empty_dynamic_blocks(64));
+    blob.extend_from_slice(&inflate::checksum::adler32(&[]).to_be_bytes());
     let work = 64 * inflate::DYNAMIC_BLOCK_WORK;
     // Alone, it decodes in full with exactly its input and block work.
     let one = single_entry(&blob);
@@ -1390,7 +1390,7 @@ fn a_nested_read_reports_a_cut_at_a_size_limit() {
     gz.extend_from_slice(&n.to_le_bytes());
     gz.extend_from_slice(&(!n).to_le_bytes());
     gz.extend_from_slice(&body);
-    gz.extend_from_slice(&inflate::crc32(&body).to_le_bytes());
+    gz.extend_from_slice(&inflate::checksum::crc32(&body).to_le_bytes());
     gz.extend_from_slice(&5000u32.to_le_bytes());
     let ((gap, held), flags) = read(&stored_zlib(&gz), 1000);
     assert_eq!(held, Some(4000));
@@ -2224,7 +2224,7 @@ fn a_read_capped_at_the_range_limit_is_not_a_share_cut() {
         zlib.extend_from_slice(&(!n).to_le_bytes());
         zlib.extend_from_slice(chunk);
     }
-    zlib.extend_from_slice(&inflate::adler32(&body).to_be_bytes());
+    zlib.extend_from_slice(&inflate::checksum::adler32(&body).to_be_bytes());
     // Share 20 MiB, over the 16 MiB cap; half a lone share is 10 MiB.
     let limits = XarLimits {
         max_entry_bytes: 64 << 20,

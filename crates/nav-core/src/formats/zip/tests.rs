@@ -8,7 +8,8 @@ use crate::engine::source::ByteSource;
 
 use super::detect::ends_with_entries;
 use super::locate::{end_readings, end_records, first_records, libarchive_zip64, MAX_PROBE_BYTES};
-use super::reader::{display_name, Resumed, Resync};
+use super::reader::display_name;
+use super::resync::{Resumed, Resync};
 use super::tests_support::*;
 use super::*;
 
@@ -598,7 +599,7 @@ fn work_cap_is_budget_limit() {
         ..ZipLimits::default()
     };
     let mut spec = Spec::deflated("empty", b"");
-    spec.payload = crate::formats::inflate::empty_dynamic_blocks(2000);
+    spec.payload = crate::formats::inflate::tests_support::empty_dynamic_blocks(2000);
     spec.csize = spec.payload.len() as u64;
     spec.local_csize = spec.csize;
     spec.usize = 1000;

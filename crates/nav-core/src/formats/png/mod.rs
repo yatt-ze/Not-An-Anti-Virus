@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::formats::inflate::crc32_extend;
+use crate::formats::inflate::checksum::crc32_extend;
 
 /// The 8-byte PNG signature.
 pub const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -133,7 +133,7 @@ pub(crate) fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut c = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
     c.extend_from_slice(kind);
     c.extend_from_slice(body);
-    c.extend_from_slice(&crate::formats::inflate::crc32(&c[4..]).to_be_bytes());
+    c.extend_from_slice(&crate::formats::inflate::checksum::crc32(&c[4..]).to_be_bytes());
     c
 }
 

@@ -20,13 +20,15 @@ use crate::formats::bytes::{be_u16, be_u32, be_u64};
 use crate::formats::decode::DecodeError;
 use crate::formats::inflate;
 
+mod budget;
 mod entry;
 mod toc;
 
 use entry::{decode_entry, held_entry};
 use toc::walk_toc;
 
-pub use entry::{entry_allowance, entry_cost, NestedEntry, NestedRead, NestedSink, ReadBudget};
+pub use budget::ReadBudget;
+pub use entry::{entry_allowance, entry_cost, NestedEntry, NestedRead, NestedSink};
 
 /// `xar!`, read big-endian.
 const XAR_MAGIC: u32 = 0x7861_7221;
@@ -360,7 +362,7 @@ pub(crate) fn toc_xar_bytes(toc_body: &str) -> Vec<u8> {
     z.extend_from_slice(&len.to_le_bytes());
     z.extend_from_slice(&(!len).to_le_bytes());
     z.extend_from_slice(toc.as_bytes());
-    z.extend_from_slice(&inflate::adler32(toc.as_bytes()).to_be_bytes());
+    z.extend_from_slice(&inflate::checksum::adler32(toc.as_bytes()).to_be_bytes());
     xar_from_zlib_toc(&z, toc.len() as u64)
 }
 
@@ -387,7 +389,7 @@ pub(crate) fn stored_zlib(toc: &[u8]) -> Vec<u8> {
     z.extend_from_slice(&len.to_le_bytes());
     z.extend_from_slice(&(!len).to_le_bytes());
     z.extend_from_slice(toc);
-    z.extend_from_slice(&inflate::adler32(toc).to_be_bytes());
+    z.extend_from_slice(&inflate::checksum::adler32(toc).to_be_bytes());
     z
 }
 

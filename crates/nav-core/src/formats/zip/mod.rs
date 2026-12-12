@@ -15,10 +15,13 @@ use std::ops::Range;
 
 use crate::formats::bytes::{le_u16, le_u32, le_u64};
 
+mod descriptor;
 mod detect;
+mod items;
 mod locate;
 mod reader;
 mod record;
+mod resync;
 
 pub use detect::is_zip_format;
 pub use reader::read;

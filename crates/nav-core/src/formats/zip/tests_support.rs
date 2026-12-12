@@ -32,7 +32,7 @@ pub(crate) fn with_names(zip: &[u8], names: &[String]) -> Vec<u8> {
 }
 
 pub(crate) fn crc(data: &[u8]) -> u32 {
-    crate::formats::inflate::crc32_extend(0, data)
+    crate::formats::inflate::checksum::crc32_extend(0, data)
 }
 
 /// DEFLATE made of stored blocks.

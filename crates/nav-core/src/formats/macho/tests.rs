@@ -1,5 +1,8 @@
 //! Unit tests for the Mach-O parser.
 
+use std::borrow::Cow;
+
+use super::ranged::{parsed_cmds_end, read_known};
 use super::tests_support::{
     build_segments, seg, synth_fat, synth_fat_with_bogus_arches, synth_fat_with_duplicate_offsets,
     synth_macho_64, synth_macho_64_der, synth_macho_64_duplicate_code_signature,
