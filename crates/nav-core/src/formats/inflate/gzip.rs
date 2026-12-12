@@ -17,7 +17,7 @@ pub(super) fn gzip_stream(
 }
 
 /// Length of the RFC 1952 header that opens `data`. `BadHeader` if it is not
-/// one [`gzip_decompress`] accepts, `Truncated` if `data` ends inside it.
+/// one [`gzip_decompress`](super::gzip_decompress) accepts, `Truncated` if `data` ends inside it.
 fn gzip_header_len(data: &[u8]) -> Result<usize, InflateError> {
     const FHCRC: u8 = 1 << 1;
     const FEXTRA: u8 = 1 << 2;

@@ -12,7 +12,7 @@ use super::{
 use crate::engine::source::ByteSource;
 use crate::formats::bytes::be_u32;
 
-/// Bytes one [`scan_ranged`] call may still read, charged across every slice
+/// Bytes one [`scan_ranged`](super::scan_ranged) call may still read, charged across every slice
 /// and signature it reads — bounds total work on a hostile fat table, not
 /// just a single slice.
 pub(super) struct RangeBudget {

@@ -4,7 +4,7 @@ use super::{
 };
 
 impl StreamedMember {
-    /// As [`CpioEntry::is_regular_file`].
+    /// As [`CpioEntry::is_regular_file`](super::CpioEntry::is_regular_file).
     pub fn is_regular_file(&self) -> bool {
         self.mode & 0o170000 == 0o100000
     }
@@ -248,7 +248,7 @@ fn header_want(pending: &[u8]) -> usize {
 }
 
 /// Reads the [`CpioStream`] header that opens `avail`, at archive offset
-/// `base`, as [`parse`] would, once enough of it is there or `at_end`. `None`
+/// `base`, as [`parse`](super::parse) would, once enough of it is there or `at_end`. `None`
 /// to wait for more input; `Ok(n)` when it moved `walk` to the member's body
 /// after `n` header and name bytes; `Err` with the walk's end (`None` at the
 /// trailer).
