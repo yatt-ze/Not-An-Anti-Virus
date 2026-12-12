@@ -1,20 +1,22 @@
 //! The walk over both views that decodes each member once.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::engine::budget::ShareBudget;
 use crate::formats::decode::DecodeError;
 use crate::formats::{bzip2, inflate};
 
+use super::descriptor::{descriptor_crc, find_stored_end, skip_descriptor};
 use super::detect::{header_offsets, is_zip_format};
+use super::items::{dedup, enqueue, Extent, Item, Key};
 use super::locate::{directory_starts, end_readings, end_records, first_records, Directory, End};
-use super::record::{central_at, local_at, Central, Local};
+use super::record::{central_at, local_at, Central};
+use super::resync::{ends_stream, Resumed, Resync};
 use super::{
-    le_u32, le_u64, mask, merged, sig_at, Damage, Disagreement, Gap, GapKind, Limit, Member,
-    Unmasked, ZipLimits, ZipRead, AES, BZIP2, CENTRAL_SIG, COMPARED_FLAGS, DEFLATE, DESCRIPTOR_SIG,
-    END64_SIG, END_SIG, ENTRY_COST, FLAG_DESCRIPTOR, FLAG_ENCRYPTED, FLAG_STRONG_ENCRYPTION,
-    LOCAL_SIG, MAX_GAPS, MAX_NAME_CHARS, STORED,
+    mask, merged, sig_at, Damage, Disagreement, Gap, GapKind, Limit, Member, Unmasked, ZipLimits,
+    ZipRead, BZIP2, CENTRAL_SIG, COMPARED_FLAGS, DEFLATE, ENTRY_COST, FLAG_DESCRIPTOR, LOCAL_SIG,
+    MAX_GAPS, MAX_NAME_CHARS, STORED,
 };
 
 /// Reads every member of the zip in `data` under `limits`, passing each
@@ -44,195 +46,12 @@ pub fn read(data: &[u8], limits: &ZipLimits, visit: &mut dyn FnMut(Member)) -> Z
     }
 }
 
-/// How far a member's data runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Extent {
-    Known(u64),
-    /// A self-terminating stream whose end the decode finds.
-    Stream,
-}
-
-/// One reading of a member: where its data is and how to decode it.
-#[derive(Debug, Clone)]
-struct Item {
-    name: Vec<u8>,
-    /// Other names merged readings of the same bytes carry (§11.8).
-    aliases: Vec<Vec<u8>>,
-    header: usize,
-    start: usize,
-    method: u16,
-    flags: u16,
-    extent: Extent,
-    /// The CRC the data must match; `None` for a stream whose descriptor
-    /// gives it.
-    crc: Option<u32>,
-    /// The local header carries Zip64 sizes (descriptor width).
-    zip64: bool,
-    /// A streaming reader finds this member's end by decoding and walks on
-    /// from there, so an early end resumes the walk.
-    verify_end: bool,
-}
-
-/// Interpretations with equal keys decode the same bytes the same way.
-type Key = (usize, u16, Extent, bool);
-
-impl Item {
-    fn encrypted(&self) -> bool {
-        self.flags & (FLAG_ENCRYPTED | FLAG_STRONG_ENCRYPTION) != 0 || self.method == AES
-    }
-
-    fn key(&self) -> Key {
-        (self.start, self.method, self.extent, self.encrypted())
-    }
-
-    /// Allowance to read it in full: input plus output at 1:1.
-    fn cost(&self, data_len: usize) -> u64 {
-        match self.extent {
-            Extent::Known(n) => n,
-            Extent::Stream => data_len.saturating_sub(self.start) as u64,
-        }
-        .saturating_mul(2)
-    }
-
-    /// Adds `name` unless it displays as one the item already has.
-    fn add_alias(&mut self, name: &[u8]) {
-        let shown = display_name(name);
-        let known = std::iter::once(&self.name)
-            .chain(&self.aliases)
-            .any(|n| display_name(n) == shown);
-        if !known {
-            self.aliases.push(name.to_vec());
-        }
-    }
-
-    fn from_local(header: usize, local: &Local) -> Self {
-        let mut item = Item {
-            name: local.name.to_vec(),
-            aliases: Vec::new(),
-            header,
-            start: local.start,
-            method: local.method,
-            flags: local.flags,
-            extent: Extent::Known(local.csize),
-            crc: Some(local.crc),
-            zip64: local.zip64,
-            verify_end: false,
-        };
-        if let Some(name) = local.unicode {
-            item.add_alias(name);
-        }
-        item
-    }
-}
-
 /// Where a local-header walk resumes: at `pos`, past a data descriptor
 /// first when `descriptor` is set (its value: Zip64 sizes).
 #[derive(Debug, Clone, Copy)]
 struct Walk {
     pos: usize,
     descriptor: Option<bool>,
-}
-
-/// A directory or end record signature at `at`: where a streaming reader
-/// stops.
-pub(super) fn ends_stream(data: &[u8], at: usize) -> bool {
-    [CENTRAL_SIG, END_SIG, END64_SIG]
-        .iter()
-        .any(|sig| sig_at(data, at, sig))
-}
-
-/// What a resync search reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Resumed {
-    /// A local header signature: the walk goes on from it.
-    Header(usize),
-    /// A directory or end record signature, or the end of the data.
-    End,
-    /// The budget ran out first.
-    BudgetCut,
-}
-
-/// Where a walk stopped at junk resumes: each byte of one archive is
-/// searched at most once, however many walks stop (§6.2).
-#[derive(Debug, Default)]
-pub(super) struct Resync {
-    /// Ranges already searched, start -> end, non-empty and merged.
-    searched: BTreeMap<usize, usize>,
-    /// Every signature that starts inside `searched`; true for a local
-    /// header. A search stops at its first hit, so this stays complete.
-    found: BTreeMap<usize, bool>,
-}
-
-impl Resync {
-    /// Records `start..end` as searched, merging touching ranges; ignores
-    /// an empty range.
-    fn mark(&mut self, mut start: usize, mut end: usize) {
-        if start >= end {
-            return;
-        }
-        if let Some((&s, &e)) = self.searched.range(..=start).next_back() {
-            if e >= start {
-                start = s;
-                end = end.max(e);
-                self.searched.remove(&s);
-            }
-        }
-        while let Some((&s, &e)) = self.searched.range(start..).next() {
-            if s > end {
-                break;
-            }
-            end = end.max(e);
-            self.searched.remove(&s);
-        }
-        self.searched.insert(start, end);
-    }
-
-    /// The first local header, directory or end record signature at or
-    /// after `from`, charging `shares` for each byte not searched before.
-    pub(super) fn next(&mut self, data: &[u8], from: usize, shares: &mut ShareBudget) -> Resumed {
-        let resumed = |local: bool, at: usize| {
-            if local {
-                Resumed::Header(at)
-            } else {
-                Resumed::End
-            }
-        };
-        let mut at = from;
-        while at < data.len() {
-            if let Some((_, &e)) = self.searched.range(..=at).next_back().filter(|r| *r.1 > at) {
-                if let Some((&sig, &local)) = self.found.range(at..e).next() {
-                    return resumed(local, sig);
-                }
-                at = e;
-                continue;
-            }
-            // `at` is not searched, so the next searched range starts past it.
-            let stop = self
-                .searched
-                .range(at..)
-                .next()
-                .map_or(data.len(), |(&s, _)| s.min(data.len()));
-            let room = shares.remaining();
-            if room == 0 {
-                return Resumed::BudgetCut;
-            }
-            let end = stop.min(at.saturating_add(room));
-            let hit = (at..end).find(|&p| sig_at(data, p, LOCAL_SIG) || ends_stream(data, p));
-            let upto = hit.map_or(end, |p| p + 1);
-            shares.charge(upto - at);
-            self.mark(at, upto);
-            if let Some(sig) = hit {
-                let local = sig_at(data, sig, LOCAL_SIG);
-                self.found.insert(sig, local);
-                return resumed(local, sig);
-            }
-            if end < stop {
-                return Resumed::BudgetCut;
-            }
-            at = stop;
-        }
-        Resumed::End
-    }
 }
 
 fn decodable(method: u16) -> bool {
@@ -843,113 +662,6 @@ struct Sizes {
     csize: u64,
     usize: u64,
     crc: u32,
-}
-
-/// Queues `item`, and for a stored member whose uncompressed size `usize`
-/// differs from its extent also the reading of that many bytes (ditto's).
-fn enqueue(queue: &mut Vec<Item>, item: Item, usize: u64) {
-    let alternative = match item.extent {
-        Extent::Known(n) if item.method == STORED && n != usize => Some(Item {
-            extent: Extent::Known(usize),
-            ..item.clone()
-        }),
-        _ => None,
-    };
-    queue.push(item);
-    queue.extend(alternative);
-}
-
-/// `items` without those already decoded, one per key; a merged item keeps
-/// every name that displays differently and checks its stream end if any
-/// copy does.
-fn dedup(items: Vec<Item>, done: &HashSet<Key>) -> Vec<Item> {
-    let mut index: HashMap<Key, usize> = HashMap::new();
-    let mut out: Vec<Item> = Vec::new();
-    let mut shown: Vec<HashSet<String>> = Vec::new();
-    for item in items {
-        let key = item.key();
-        if done.contains(&key) {
-            continue;
-        }
-        match index.get(&key) {
-            Some(&i) => {
-                let kept = &mut out[i];
-                kept.verify_end |= item.verify_end;
-                for name in std::iter::once(item.name).chain(item.aliases) {
-                    if shown[i].insert(display_name(&name)) {
-                        kept.aliases.push(name);
-                    }
-                }
-            }
-            None => {
-                index.insert(key, out.len());
-                let names = std::iter::once(&item.name).chain(&item.aliases);
-                shown.push(names.map(|n| display_name(n)).collect());
-                out.push(item);
-            }
-        }
-    }
-    out
-}
-
-/// Where the next header is after a data descriptor at `at`: signature
-/// optional, sizes 4 or 8 bytes. Prefers the width `zip64` gives, unless
-/// only the other lands on a header.
-fn skip_descriptor(data: &[u8], at: usize, zip64: bool) -> usize {
-    let base = if sig_at(data, at, DESCRIPTOR_SIG) {
-        at.saturating_add(4)
-    } else {
-        at
-    };
-    let after = |wide: bool| base.saturating_add(if wide { 20 } else { 12 });
-    let is_header = |p: usize| sig_at(data, p, LOCAL_SIG) || sig_at(data, p, CENTRAL_SIG);
-    if !is_header(after(zip64)) && is_header(after(!zip64)) {
-        after(!zip64)
-    } else {
-        after(zip64)
-    }
-}
-
-/// The CRC in a data descriptor at `at`, signature optional.
-fn descriptor_crc(data: &[u8], at: usize) -> Option<u32> {
-    if sig_at(data, at, DESCRIPTOR_SIG) {
-        le_u32(data, at.checked_add(4)?)
-    } else {
-        le_u32(data, at)
-    }
-}
-
-/// A stored member with a data descriptor and no central entry: the first
-/// signed descriptor whose compressed size is its distance from `start`,
-/// as a streaming reader finds it. Returns that size and the CRC, and the
-/// bytes searched, at most `limit`.
-fn find_stored_end(
-    data: &[u8],
-    start: usize,
-    zip64: bool,
-    limit: usize,
-) -> (Option<(u64, u32)>, usize) {
-    let Some(rest) = data.get(start..) else {
-        return (None, 0);
-    };
-    let rest = &rest[..rest.len().min(limit)];
-    let found = rest
-        .windows(4)
-        .enumerate()
-        .filter(|(_, w)| *w == DESCRIPTOR_SIG)
-        .find_map(|(n, _)| {
-            let at = start + n;
-            let size = if zip64 {
-                le_u64(data, at + 8)?
-            } else {
-                u64::from(le_u32(data, at + 8)?)
-            };
-            (size == n as u64).then(|| (n, size, le_u32(data, at + 4).unwrap_or(0)))
-        });
-    match found {
-        Some((n, size, crc)) => (Some((size, crc)), n + 4),
-        None => (None, rest.len()),
-    }
 }
 
 fn member_label(archive: &str, name: &[u8]) -> String {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::engine::source::ByteSource;
 
-use super::reader::ends_stream;
+use super::resync::ends_stream;
 use super::{
     le_u16, le_u32, le_u64, sig_at, END64_LEN, END64_SIG, END_LEN, END_SEARCH_LEN, END_SIG,
     LOCATOR_LEN, LOCATOR_SIG, U16_MAX, U32_MAX,
