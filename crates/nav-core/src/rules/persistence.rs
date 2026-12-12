@@ -13,10 +13,11 @@
 use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 
-use super::{shown_text, Rule, RuleOutcome};
+use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
+use crate::rules::helpers::shown::shown_text;
 
 /// Weight ceiling for this rule's single signal — comfortably in `Notify`
 /// range, never near the high-severity threshold.
@@ -220,7 +221,7 @@ impl<'a> LaunchdJob<'a> {
 
     /// The executable path if it sits somewhere a legitimate launchd job's
     /// program almost never does — a temp/cache tree or a hidden directory.
-    /// Judged in [`super::normalize_path`] form, as the kernel resolves it
+    /// Judged in [`crate::rules::helpers::transient_path::normalize_path`] form, as the kernel resolves it
     /// (#431); a relative path is read from `/`. Every location before a `..`
     /// is judged too, since the kernel follows a symlink there before the `..`
     /// and lexical resolution can't see it. Returns the original spelling.
@@ -378,9 +379,9 @@ fn hidden_component(path: &str) -> Option<(&str, bool)> {
 /// True if `path`, normalized, is under a transient prefix or has a hidden
 /// component that isn't a home-directory tool root.
 fn unusual_normalized(path: &str) -> bool {
-    let (n, _) = super::normalize_path(path);
+    let (n, _) = crate::rules::helpers::transient_path::normalize_path(path);
     // A trailing `/` lets a directory prefix such as `/tmp/link` match `/tmp/`.
-    super::in_transient(&format!("{n}/"))
+    crate::rules::helpers::transient_path::in_transient(&format!("{n}/"))
         || hidden_component(&n)
             .is_some_and(|(name, under_home)| !(under_home && TOOL_ROOTS.contains(&name)))
 }

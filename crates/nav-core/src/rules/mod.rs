@@ -11,6 +11,7 @@ mod container;
 mod credential_phish;
 mod credential_stores;
 mod entropy;
+mod helpers;
 mod image_root;
 mod macho_structure;
 mod package;
@@ -56,75 +57,6 @@ pub enum RuleOutcome {
     /// The rule couldn't be evaluated here (macOS-only check on Linux,
     /// unreadable file, …). Must degrade `ScanCompleteness`, not silently pass.
     NotApplicable,
-}
-
-/// Per-user/system temp and shared-writable locations a legitimate program
-/// almost never runs or loads from. Shared so the persistence and
-/// Mach-O-loader rules can't drift apart on what counts as transient (#39).
-/// Private is enough: `persistence`/`macho_structure` are child modules of
-/// `rules`, so they can already see a private item of their parent.
-const TRANSIENT_PREFIXES: &[&str] = &[
-    "/tmp/",
-    "/private/tmp/",
-    "/var/tmp/",
-    "/private/var/tmp/",
-    "/var/folders/",
-    "/private/var/folders/",
-    "/Users/Shared/",
-    "/Library/Caches/",
-];
-
-/// Lexical form of an absolute path for location checks: repeated `/`
-/// collapsed, `.` dropped, `..` resolved (clamped at the root), leading
-/// `/Volumes/<name>` and `/System/Volumes/Data` prefixes removed (repeatedly,
-/// in any order), and case-folded as APFS does by default. The flag is true
-/// if a `/Volumes/<name>` was removed: that volume may not be the boot one.
-/// Callers keep the original string for messages.
-fn normalize_path(path: &str) -> (String, bool) {
-    let mut parts: Vec<String> = Vec::new();
-    for c in path.split('/') {
-        match c {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(c.chars().map(fold_case).collect()),
-        }
-    }
-    // `/Volumes/Macintosh HD` links to `/`, so the prefixes can repeat.
-    let mut on_volume = false;
-    loop {
-        if parts.len() > 2 && parts[0] == "volumes" {
-            parts.drain(..2);
-            on_volume = true;
-        } else if parts.len() > 3 && parts[..3] == ["system", "volumes", "data"] {
-            parts.drain(..3);
-        } else {
-            break;
-        }
-    }
-    (format!("/{}", parts.join("/")), on_volume)
-}
-
-/// ASCII lowercase, plus the two non-ASCII letters whose case folding is
-/// ASCII: `ſ` (U+017F) and the Kelvin sign (U+212A). APFS folds both.
-fn fold_case(c: char) -> char {
-    match c {
-        '\u{17f}' => 's',
-        '\u{212a}' => 'k',
-        _ => c.to_ascii_lowercase(),
-    }
-}
-
-/// True if `normalized` (from [`normalize_path`]) lies under a
-/// [`TRANSIENT_PREFIXES`] entry, compared ASCII-case-insensitively.
-fn in_transient(normalized: &str) -> bool {
-    TRANSIENT_PREFIXES.iter().any(|p| {
-        normalized
-            .as_bytes()
-            .get(..p.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
-    })
 }
 
 pub trait Rule: Send + Sync {
@@ -196,45 +128,4 @@ pub fn embedded_content_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(TerminalKillRule),
         Box::new(LaunchdPersistenceRule),
     ]
-}
-
-/// Most file-controlled items [`shown_list`] lists before `(+N more)`.
-const MAX_SHOWN_ITEMS: usize = 10;
-/// Longest file-controlled text [`shown_text`] keeps, in chars.
-const MAX_SHOWN_CHARS: usize = 200;
-
-/// File-controlled `s` made safe inside a description: `%`, `;`, `,`, `(`
-/// and `)` percent-encoded (they delimit clauses and lists, §5.2), cut to
-/// `MAX_SHOWN_CHARS` with a trailing `…`.
-pub(crate) fn shown_text(s: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i == MAX_SHOWN_CHARS {
-            out.push('…');
-            break;
-        }
-        if !push_delimiter(&mut out, c) {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Pushes `c` percent-encoded and returns true if it is a description
-/// delimiter (`%;,()`, §5.2); otherwise pushes nothing and returns false.
-pub(crate) fn push_delimiter(out: &mut String, c: char) -> bool {
-    let delimiter = matches!(c, '%' | ';' | ',' | '(' | ')');
-    if delimiter {
-        out.push_str(&format!("%{:02X}", c as u32));
-    }
-    delimiter
-}
-
-/// The first `MAX_SHOWN_ITEMS` of `items` joined by `, `, then `(+N more)`.
-pub(crate) fn shown_list(items: &[String]) -> String {
-    let mut out = items[..items.len().min(MAX_SHOWN_ITEMS)].join(", ");
-    if let Some(more) = items.len().checked_sub(MAX_SHOWN_ITEMS).filter(|&n| n > 0) {
-        out.push_str(&format!(" (+{more} more)"));
-    }
-    out
 }

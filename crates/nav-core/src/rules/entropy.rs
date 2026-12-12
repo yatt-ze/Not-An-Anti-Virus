@@ -255,12 +255,12 @@ impl PayloadRegion {
 
 /// Render a raw NUL-padded 16-byte name: stops at the first NUL, and
 /// escapes anything but printable ASCII, percent-encoding the description
-/// delimiters via [`super::push_delimiter`] (names are attacker-controlled).
+/// delimiters via [`crate::rules::helpers::shown::push_delimiter`] (names are attacker-controlled).
 fn escaped_name(raw: &[u8; 16]) -> String {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     let mut out = String::new();
     for c in String::from_utf8_lossy(&raw[..end]).chars() {
-        if super::push_delimiter(&mut out, c) {
+        if crate::rules::helpers::shown::push_delimiter(&mut out, c) {
             continue;
         }
         if (c.is_ascii_graphic() || c == ' ') && c != '"' && c != '\\' {

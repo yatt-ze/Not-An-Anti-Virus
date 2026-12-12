@@ -16,12 +16,13 @@
 //! high-severity threshold, so this rule alone can never push a verdict past
 //! `Notify`.
 
-use super::{shown_list, shown_text, Rule, RuleOutcome};
+use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::der_entitlements;
 use crate::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
+use crate::rules::helpers::shown::{shown_list, shown_text};
 use std::collections::{HashMap, HashSet};
 
 /// Weight for at least one dylib/rpath load path in a writable/transient
@@ -491,10 +492,10 @@ fn load_path_weight(path: &str) -> Option<i32> {
     let (n, on_volume) = if climbed {
         climbed_tail(path)?
     } else {
-        super::normalize_path(path)
+        crate::rules::helpers::transient_path::normalize_path(path)
     };
 
-    let transient = super::in_transient(&n);
+    let transient = crate::rules::helpers::transient_path::in_transient(&n);
     const SYSTEM_PREFIXES: &[&str] = &["/system/", "/usr/lib/", "/library/"];
     if !transient && !on_volume && SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return None;
@@ -546,7 +547,9 @@ fn climbed_tail(path: &str) -> Option<(String, bool)> {
             _ => parts.push(c),
         }
     }
-    escaped.then(|| super::normalize_path(&format!("/{}", parts.join("/"))))
+    escaped.then(|| {
+        crate::rules::helpers::transient_path::normalize_path(&format!("/{}", parts.join("/")))
+    })
 }
 
 #[cfg(test)]
