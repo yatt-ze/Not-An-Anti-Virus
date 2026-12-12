@@ -2,7 +2,7 @@ use super::*;
 
 macro_rules! vector {
     ($name:literal) => {
-        include_bytes!(concat!("../../../testdata/cpio/", $name, ".cpio")).as_slice()
+        include_bytes!(concat!("../../../fixtures/formats/cpio/", $name, ".cpio")).as_slice()
     };
 }
 
@@ -107,7 +107,7 @@ fn reads_archives_written_by_the_system_tool() {
 /// cpio archive. Testing the layers separately would miss a mismatch.
 #[test]
 fn gzip_then_cpio_recovers_the_install_script() {
-    let heap_bytes = include_bytes!("../../../testdata/gzip/real_scripts.in").as_slice();
+    let heap_bytes = include_bytes!("../../../fixtures/formats/gzip/real_scripts.in").as_slice();
     let archive_bytes = crate::formats::inflate::gzip_decompress(heap_bytes, 1 << 20)
         .expect("heap entry should be a gzip stream");
     let a = parse(&archive_bytes, &CpioLimits::default()).expect("should inflate to cpio");

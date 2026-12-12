@@ -40,7 +40,8 @@ fn resolves_sole_exec_when_name_does_not_match() {
 fn info_plist_cfbundleexecutable_wins_over_the_naming_convention() {
     // NamedDiff.app: a binary Info.plist with CFBundleExecutable `realmain`
     // and a `Contents/MacOS/NamedDiff` decoy the convention would pick.
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/benign/NamedDiff.app");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/benign/bundles/NamedDiff.app");
     let layout = BundleLayout::detect(&fixture).expect("should detect");
     assert_eq!(
         layout.main_executable,

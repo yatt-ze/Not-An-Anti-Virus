@@ -61,8 +61,8 @@ fn stored_and_deflated_members_are_read_once_with_no_gaps() {
 
 #[test]
 fn bzip2_member_is_decoded() {
-    let packed = include_bytes!("../../../testdata/bzip2/all_bytes.in");
-    let plain_bytes = include_bytes!("../../../testdata/bzip2/all_bytes.out");
+    let packed = include_bytes!("../../../fixtures/formats/bzip2/all_bytes.in");
+    let plain_bytes = include_bytes!("../../../fixtures/formats/bzip2/all_bytes.out");
     let mut spec = Spec::stored("b.bin", plain_bytes);
     spec.method = BZIP2;
     spec.local_method = BZIP2;
@@ -1003,11 +1003,11 @@ fn disagreement_cases() -> Vec<(&'static str, Vec<u8>)> {
     ));
     let mut bz = Spec::stored(
         "b.bin",
-        include_bytes!("../../../testdata/bzip2/all_bytes.out"),
+        include_bytes!("../../../fixtures/formats/bzip2/all_bytes.out"),
     );
     bz.method = BZIP2;
     bz.local_method = BZIP2;
-    bz.payload = include_bytes!("../../../testdata/bzip2/all_bytes.in").to_vec();
+    bz.payload = include_bytes!("../../../fixtures/formats/bzip2/all_bytes.in").to_vec();
     bz.csize = bz.payload.len() as u64;
     bz.local_csize = bz.csize;
     cases.push(("bzip2 member", plain(&[bz])));
@@ -1217,12 +1217,12 @@ fn gap_cases() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// `testdata/zip/` holds [`disagreement_cases`] and [`gap_cases`] as
+/// `fixtures/formats/zip/` holds [`disagreement_cases`] and [`gap_cases`] as
 /// fuzz seeds; this keeps them in step. `UPDATE_ZIP_SEEDS=1` rewrites
 /// them.
 #[test]
 fn seed_vectors_match_the_cases() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/zip");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/formats/zip");
     let update = std::env::var_os("UPDATE_ZIP_SEEDS").is_some();
     for (case, zip) in disagreement_cases().into_iter().chain(gap_cases()) {
         let path = dir.join(format!("{}.zip", case.replace([' ', ','], "_")));

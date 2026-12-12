@@ -6,7 +6,7 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run parse_der_entitlements
 //!
-//! Seed with `testdata/der_entitlements/`.
+//! Seed with `fixtures/formats/der_entitlements/`.
 
 use libfuzzer_sys::fuzz_target;
 use nav_core::formats::plist::PlistValue;

@@ -17,7 +17,7 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run parse_xar
 //!
-//! Seed from `testdata/xar/` (real packages + adversarial set). Per §3, seed
+//! Seed from `fixtures/formats/xar/` (real packages + adversarial set). Per §3, seed
 //! the amplification shapes: a huge declared TOC, a tiny TOC expanding to
 //! deep nesting, a tiny heap entry declaring megabytes.
 

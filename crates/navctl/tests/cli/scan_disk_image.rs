@@ -19,7 +19,7 @@ use nav_core::PlistValue;
 
 const DROPPER_SH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../nav-core/fixtures/suspicious/dropper.sh"
+    "/../nav-core/fixtures/suspicious/dropper/dropper.sh"
 );
 
 /// `Sandbox::new(tag)`, or returns from the calling test when disk-image

@@ -22,7 +22,7 @@ set -u
 NAVCTL=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 shift
 REPO=$(cd "$(dirname "$0")/../.." && pwd -P)
-DROPPER=$REPO/crates/nav-core/fixtures/suspicious/dropper.sh
+DROPPER=$REPO/crates/nav-core/fixtures/suspicious/dropper/dropper.sh
 WORK=$(cd "$(mktemp -d /tmp/navrepro.XXXXXX)" && pwd -P)
 HD=/usr/bin/hdiutil
 C=

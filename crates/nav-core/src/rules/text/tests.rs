@@ -730,7 +730,7 @@ mod suspicious_strings {
     fn macho_with(tail: &[u8]) -> Vec<u8> {
         let mut c = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fixtures/benign/tiny_hello_arm64"),
+                .join("fixtures/benign/macho/tiny_hello_arm64"),
         )
         .expect("fixture");
         c.extend_from_slice(tail);
@@ -1198,12 +1198,15 @@ mod credential_phish {
         let phish = format!("with hidden answer\n{TARGETS}\n").into_bytes();
         let cases: [(&dyn Rule, Vec<u8>); 5] = [
             (&CredentialPhishRule, phish),
-            (&CredentialStoresRule, fx("stealer_store_upload.sh")),
-            (&TerminalKillRule, fx("dropper_terminal_kill.sh")),
-            (&SuspiciousStringsRule, fx("dropper_curl_pipe_osascript.sh")),
+            (&CredentialStoresRule, fx("stealer/stealer_store_upload.sh")),
+            (&TerminalKillRule, fx("dropper/dropper_terminal_kill.sh")),
+            (
+                &SuspiciousStringsRule,
+                fx("dropper/dropper_curl_pipe_osascript.sh"),
+            ),
             (
                 &QuarantineStripRule,
-                fx("dropper_quarantine_strip_noargs.sh"),
+                fx("dropper/dropper_quarantine_strip_noargs.sh"),
             ),
         ];
         let sip = crate::rules::helpers::sip::sip_enabled();

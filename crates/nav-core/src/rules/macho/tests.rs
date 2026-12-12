@@ -1375,7 +1375,7 @@ mod fixture_gen {
             true,
             Some(benign_entitlements),
         );
-        std::fs::write(root.join("benign/macho_normal_loader"), benign).unwrap();
+        std::fs::write(root.join("benign/macho/macho_normal_loader"), benign).unwrap();
 
         // Benign: an ad-hoc "Sign to Run Locally" Xcode Debug build shape —
         // CS_ADHOC CodeDirectory flags, app-sandbox + get-task-allow
@@ -1396,7 +1396,7 @@ mod fixture_gen {
                 .cd_flags(Some(CS_ADHOC))
                 .build();
         std::fs::write(
-            root.join("benign/macho_adhoc_debug_get_task_allow"),
+            root.join("benign/macho/macho_adhoc_debug_get_task_allow"),
             adhoc_debug,
         )
         .unwrap();
@@ -1416,7 +1416,7 @@ mod fixture_gen {
             Some(bad_entitlements),
         );
         std::fs::write(
-            root.join("suspicious/macho_tmp_rpath_disable_lib_validation"),
+            root.join("suspicious/macho/macho_tmp_rpath_disable_lib_validation"),
             suspicious,
         )
         .unwrap();
@@ -1433,7 +1433,11 @@ mod fixture_gen {
             false,
             None,
         );
-        std::fs::write(root.join("suspicious/macho_tmpdir_dylib"), tmpdir_dylib).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_tmpdir_dylib"),
+            tmpdir_dylib,
+        )
+        .unwrap();
 
         // Suspicious: an `@executable_path` rpath that climbs to /tmp from
         // any install depth (#388).
@@ -1445,7 +1449,11 @@ mod fixture_gen {
             false,
             None,
         );
-        std::fs::write(root.join("suspicious/macho_rpath_climbs_to_tmp"), climb).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_rpath_climbs_to_tmp"),
+            climb,
+        )
+        .unwrap();
 
         // Suspicious: `/Userſ/Shared`, which APFS resolves to /Users/Shared (#372).
         let (folded, _, _) = synth_macho_64_full(
@@ -1455,12 +1463,16 @@ mod fixture_gen {
             false,
             None,
         );
-        std::fs::write(root.join("suspicious/macho_rpath_folded_shared"), folded).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_rpath_folded_shared"),
+            folded,
+        )
+        .unwrap();
 
         // Suspicious: a /tmp dylib behind 5000 no-op load commands; the
         // loader has no command-count cap (#372).
         std::fs::write(
-            root.join("suspicious/macho_many_load_commands"),
+            root.join("suspicious/macho/macho_many_load_commands"),
             synth_macho_many_commands(5000, "/tmp/libevil.dylib"),
         )
         .unwrap();
@@ -1477,7 +1489,7 @@ mod fixture_gen {
             false,
             None,
         );
-        std::fs::write(root.join("benign/macho_wheel_dylibs_climb"), wheel).unwrap();
+        std::fs::write(root.join("benign/macho/macho_wheel_dylibs_climb"), wheel).unwrap();
 
         // Suspicious: a /tmp rpath past the parser's rpath cap, so a gap (#370).
         let mut capped: Vec<String> = (0..MAX_RPATHS)
@@ -1486,13 +1498,13 @@ mod fixture_gen {
         capped.push("/tmp/navaudit".into());
         let capped: Vec<&str> = capped.iter().map(String::as_str).collect();
         let (capped, _, _) = synth_macho_64_full(b"rpath cap", &[], &capped, false, None);
-        std::fs::write(root.join("suspicious/macho_rpath_past_cap"), capped).unwrap();
+        std::fs::write(root.join("suspicious/macho/macho_rpath_past_cap"), capped).unwrap();
 
         // Suspicious: an LC_DYLD_ENVIRONMENT inserting a /tmp dylib (#387).
         let env_image =
             synth_macho_dyld_env(&["DYLD_INSERT_LIBRARIES=/tmp/navaudit3/libins.dylib"]);
         std::fs::write(
-            root.join("suspicious/macho_dyld_environment_tmp"),
+            root.join("suspicious/macho/macho_dyld_environment_tmp"),
             env_image,
         )
         .unwrap();
@@ -1502,7 +1514,11 @@ mod fixture_gen {
         let insert = synth_macho_dyld_env(&[
             "DYLD_INSERT_LIBRARIES=@executable_path/../Resources/libins.dylib",
         ]);
-        std::fs::write(root.join("suspicious/macho_dyld_insert_bundle"), insert).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_dyld_insert_bundle"),
+            insert,
+        )
+        .unwrap();
 
         // Benign: the hardened runtime ignores the insert (#396).
         let insert_runtime = synth_macho_dyld_env_signed(
@@ -1511,7 +1527,7 @@ mod fixture_gen {
             Some(CS_RUNTIME),
         );
         std::fs::write(
-            root.join("benign/macho_dyld_insert_runtime"),
+            root.join("benign/macho/macho_dyld_insert_runtime"),
             insert_runtime,
         )
         .unwrap();
@@ -1532,7 +1548,7 @@ mod fixture_gen {
                 .cd_flags(Some(CS_ADHOC))
                 .build();
         std::fs::write(
-            root.join("suspicious/macho_adhoc_disable_lib_validation"),
+            root.join("suspicious/macho/macho_adhoc_disable_lib_validation"),
             adhoc,
         )
         .unwrap();
@@ -1552,7 +1568,7 @@ mod fixture_gen {
         );
         let malformed_slice: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let fat = synth_fat(&[&clean_slice, malformed_slice]);
-        std::fs::write(root.join("suspicious/macho_fat_malformed_slice"), fat).unwrap();
+        std::fs::write(root.join("suspicious/macho/macho_fat_malformed_slice"), fat).unwrap();
 
         // Suspicious: a fat binary shaped like the #46 regression — 24 bogus
         // arch entries (the kernel runs binaries like this; an arch-count cap
@@ -1572,7 +1588,11 @@ mod fixture_gen {
             None,
         );
         let many_arches = synth_fat_with_bogus_arches_aligned(&many_arches_slice, 24, 16);
-        std::fs::write(root.join("suspicious/macho_fat_many_arches"), many_arches).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_fat_many_arches"),
+            many_arches,
+        )
+        .unwrap();
 
         // Suspicious: thin, two LC_CODE_SIGNATURE commands — the first
         // carrying a real ad-hoc signature with disable-library-validation,
@@ -1593,7 +1613,7 @@ mod fixture_gen {
             Some(CS_ADHOC),
         );
         std::fs::write(
-            root.join("suspicious/macho_duplicate_code_signature"),
+            root.join("suspicious/macho/macho_duplicate_code_signature"),
             duplicate_cs,
         )
         .unwrap();
@@ -1616,7 +1636,7 @@ mod fixture_gen {
                 .cds(&[(0, 0)]) // slot 0, flags=0, no CMS blob
                 .build();
         std::fs::write(
-            root.join("suspicious/macho_identity_claim_without_cms"),
+            root.join("suspicious/macho/macho_identity_claim_without_cms"),
             identity_claim,
         )
         .unwrap();
@@ -1641,7 +1661,7 @@ mod fixture_gen {
                 .cms(Some(4))
                 .build();
         std::fs::write(
-            root.join("suspicious/macho_unanchored_identity_jvm_entitlements"),
+            root.join("suspicious/macho/macho_unanchored_identity_jvm_entitlements"),
             jvm,
         )
         .unwrap();
@@ -1656,7 +1676,7 @@ mod fixture_gen {
             Some(CS_ADHOC),
         );
         std::fs::write(
-            root.join("suspicious/macho_der_entitlements_only"),
+            root.join("suspicious/macho/macho_der_entitlements_only"),
             der_only,
         )
         .unwrap();
@@ -1675,7 +1695,11 @@ mod fixture_gen {
             Some(DYLD_INJECTION_DER),
             Some(CS_ADHOC),
         );
-        std::fs::write(root.join("suspicious/macho_der_behind_xml_decoy"), decoy).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_der_behind_xml_decoy"),
+            decoy,
+        )
+        .unwrap();
 
         // Benign: unsigned, with LC_RPATHs into a leaked build directory under
         // another user's home (Steam's libavif shape). Corroboration-only (§5.2).
@@ -1686,18 +1710,22 @@ mod fixture_gen {
             false,
             None,
         );
-        std::fs::write(root.join("benign/macho_leaked_build_rpath"), leaked).unwrap();
+        std::fs::write(root.join("benign/macho/macho_leaked_build_rpath"), leaked).unwrap();
 
         // Benign: `__text` uniform over 147 byte values (7.20 bits/byte, the
         // dense-SIMD range): elevated tier, corroboration-only (§5.2, #62).
         let dense: Vec<u8> = (0..147 * 40).map(|i| (i % 147) as u8).collect();
         let (dense_simd, _) = synth_macho_64(&dense);
-        std::fs::write(root.join("benign/macho_dense_simd_text"), dense_simd).unwrap();
+        std::fs::write(root.join("benign/macho/macho_dense_simd_text"), dense_simd).unwrap();
 
         // Suspicious: pseudo-random `__text` (~8.0 bits/byte), packed tier.
         let packed = crate::test_support::xorshift_bytes(8192);
         let (packed_text, _) = synth_macho_64(&packed);
-        std::fs::write(root.join("suspicious/macho_packed_text"), &packed_text).unwrap();
+        std::fs::write(
+            root.join("suspicious/macho/macho_packed_text"),
+            &packed_text,
+        )
+        .unwrap();
 
         // Suspicious: the same, with segname `__TEXT\0x`, which the loader
         // reads as `__TEXT` (#372).
@@ -1708,7 +1736,7 @@ mod fixture_gen {
             .unwrap();
         nul_name[at + 7] = b'x';
         std::fs::write(
-            root.join("suspicious/macho_packed_text_nul_segname"),
+            root.join("suspicious/macho/macho_packed_text_nul_segname"),
             nul_name,
         )
         .unwrap();

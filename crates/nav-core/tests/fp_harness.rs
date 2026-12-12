@@ -1,8 +1,10 @@
 //! False-positive evaluation harness (§11.1). Known-benign and
 //! synthetic-suspicious fixtures under `fixtures/`, checked against the
-//! engine's output. Grow it by adding files or `.app` dirs under
-//! `fixtures/benign/` or `fixtures/suspicious/` — no code changes, but a
-//! new or changed fixture requires regenerating the golden snapshot below
+//! engine's output. Grow it by adding a file (or an `.app`/`.pkg` bundle
+//! directory, listed as one fixture) inside a kind group directory under
+//! `fixtures/benign/<group>/` or `fixtures/suspicious/<group>/` — no code
+//! changes; a new group is just a new extensionless directory, and groups do
+//! not nest. A new or changed fixture requires regenerating the golden snapshot below
 //! (`UPDATE_GOLDEN=1 cargo test -p nav-core --test fp_harness`) and
 //! committing the result.
 //!
@@ -28,27 +30,48 @@ fn fixtures_dir(sub: &str) -> PathBuf {
         .join(sub)
 }
 
-/// A fixture is a plain file or an `.app` bundle directory (other dirs just
-/// contain bundle fixtures).
-fn is_fixture(path: &Path) -> bool {
-    if path.is_file() {
-        return true;
-    }
-    path.is_dir()
-        && path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".app"))
+/// A directory whose name has an extension (`Foo.app`, `Bar.pkg`) is one
+/// bundle fixture.
+fn is_bundle(path: &Path) -> bool {
+    path.is_dir() && path.extension().is_some()
 }
 
+/// Every fixture under `fixtures/<sub>/`, sorted. Layout: `<sub>/<group>/<fixture>`,
+/// where a group is an extensionless directory and a fixture is a file or an
+/// extension-named bundle directory. Groups do not nest; anything else
+/// (a loose top-level file, an extensionless directory inside a group)
+/// panics so a misplaced fixture fails loudly.
 fn list_fixtures(sub: &str) -> Vec<PathBuf> {
     let dir = fixtures_dir(sub);
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("failed to read fixtures dir {}: {e}", dir.display()))
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| is_fixture(p))
-        .collect();
+    let entries = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .unwrap_or_else(|e| panic!("failed to read fixtures dir {}: {e}", d.display()))
+            .map(|e| e.expect("readable fixtures entry").path())
+            .filter(|p| {
+                !p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            })
+            .collect()
+    };
+    let mut files = Vec::new();
+    for group in entries(&dir) {
+        assert!(
+            group.is_dir() && !is_bundle(&group),
+            "{} is not in a kind group: put it under {}/<group>/ (a group is a directory \
+             without an extension)",
+            group.display(),
+            dir.display()
+        );
+        for fixture in entries(&group) {
+            assert!(
+                fixture.is_file() || is_bundle(&fixture),
+                "{} is neither a file nor a bundle directory (a name with an extension): \
+                 groups do not nest",
+                fixture.display()
+            );
+            files.push(fixture);
+        }
+    }
     files.sort();
     assert!(
         !files.is_empty(),
@@ -96,10 +119,19 @@ fn fired_rule_ids(scan: &TargetScan) -> Vec<String> {
     ids
 }
 
-/// `sub/filename` — the golden file's key and the metrics report's label for
-/// a fixture.
+/// `sub/group/filename` — the golden file's key and the metrics report's label
+/// for a fixture.
 fn fixture_key(sub: &str, path: &Path) -> String {
-    format!("{sub}/{}", path.file_name().unwrap().to_string_lossy())
+    let group = path
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy();
+    format!(
+        "{sub}/{group}/{}",
+        path.file_name().unwrap().to_string_lossy()
+    )
 }
 
 #[test]
@@ -124,99 +156,99 @@ fn benign_fixtures_never_alert() {
 /// least an incomplete scan.
 const SUB_THRESHOLD_ALLOWLIST: &[(&str, &str)] = &[
     (
-        "suspicious/macho_dyld_insert_bundle",
+        "suspicious/macho/macho_dyld_insert_bundle",
         "a baked-in insert from an unflagged path only corroborates (§5.2, #396); must still score",
     ),
     (
-        "suspicious/dropper_quarantine_strip_args.sh",
+        "suspicious/dropper/dropper_quarantine_strip_args.sh",
         "a temp-dir download run with arguments weighs 10, under Notify (§5.2, #461); must still score",
     ),
     (
-        "suspicious/dropper_heredoc_comment_line.sh",
+        "suspicious/dropper/dropper_heredoc_comment_line.sh",
         "a `#`-led heredoc line reads as a comment and only corroborates (§5.2, #323); must still score",
     ),
     (
-        "suspicious/dropper_in_disk_image.dmg",
+        "suspicious/dropper/dropper_in_disk_image.dmg",
         "disk image contents not inspected until #86 part 2; must scan Partial, never clean",
     ),
     (
-        "suspicious/dropper_in_encrypted_disk_image.dmg",
+        "suspicious/dropper/dropper_in_encrypted_disk_image.dmg",
         "an encrypted disk image cannot be inspected (§6.2); must scan Partial, never clean",
     ),
     (
-        "suspicious/installer_scripts_disk_image_member.pkg",
+        "suspicious/installer/installer_scripts_disk_image_member.pkg",
         "a disk image in a pkg's Scripts is not inspected until #86 part 2; must scan Partial, never clean",
     ),
     (
-        "suspicious/unparsed_plist_in_zip.zip",
+        "suspicious/archives/unparsed_plist_in_zip.zip",
         "a plist-named member NAV cannot parse (UTF-7) is a gap only (§5.2, #400); must scan Partial, never clean",
     ),
     (
-        "suspicious/unicode_path_script_in_zip.zip",
+        "suspicious/archives/unicode_path_script_in_zip.zip",
         "a raw `note.txt` that bsdtar extracts as `run.sh` (§6.2, #356); name markers alone, must still score",
     ),
     (
-        "suspicious/dropper_in_encrypted_zip.zip",
+        "suspicious/dropper/dropper_in_encrypted_zip.zip",
         "an encrypted member cannot be inspected (§6.2); must scan Partial, never clean",
     ),
     (
-        "suspicious/dropper_in_zip_past_count_cut_record.zip",
+        "suspicious/dropper/dropper_in_zip_past_count_cut_record.zip",
         "a directory record past the count that does not parse is not read (§6.2); must scan Partial, never clean",
     ),
     (
-        "suspicious/macho_self_signed_identity",
+        "suspicious/macho/macho_self_signed_identity",
         "an unanchored signing identity is corroboration-only by design (§5.1, #89); needs a second signal",
     ),
     (
-        "suspicious/macho_adhoc_modified_after_signing",
+        "suspicious/macho/macho_adhoc_modified_after_signing",
         "a signature that fails verification is corroboration-only by design (§5.1, #92); needs a second signal",
     ),
     (
-        "suspicious/macho_fat_adhoc_native_self_signed_slice",
+        "suspicious/macho/macho_fat_adhoc_native_self_signed_slice",
         "an unanchored signing identity is corroboration-only by design (§5.1, #92); needs a second signal",
     ),
     (
-        "suspicious/macho_self_signed_corrupt_cms_header",
+        "suspicious/macho/macho_self_signed_corrupt_cms_header",
         "a signature that fails verification is corroboration-only by design (§5.1, #92); needs a second signal",
     ),
     (
-        "suspicious/macho_self_signed_corrupt_cms",
+        "suspicious/macho/macho_self_signed_corrupt_cms",
         "a signature that fails verification is corroboration-only by design (§5.1, #92); needs a second signal",
     ),
     (
-        "suspicious/macho_duplicate_code_signature",
+        "suspicious/macho/macho_duplicate_code_signature",
         "exercises a parser edge case, not a complete malicious sample",
     ),
     (
-        "suspicious/macho_fat_malformed_slice",
+        "suspicious/macho/macho_fat_malformed_slice",
         "exercises a parser edge case, not a complete malicious sample",
     ),
     (
-        "suspicious/macho_rpath_past_cap",
+        "suspicious/macho/macho_rpath_past_cap",
         "exercises a parser cap: the result is Partial, not a detection",
     ),
     (
-        "suspicious/macho_fat_many_arches",
+        "suspicious/macho/macho_fat_many_arches",
         "exercises a parser edge case, not a complete malicious sample",
     ),
     (
-        "suspicious/adhoc_named_flags=0x20000",
+        "suspicious/macho/adhoc_named_flags=0x20000",
         "exercises a parser edge case, not a complete malicious sample",
     ),
     (
-        "suspicious/macho_data_payload_stub",
+        "suspicious/macho/macho_data_payload_stub",
         "payload in a standard segment is corroboration-only (§5.2, #67); needs a second signal",
     ),
     (
-        "suspicious/installer_distribution_js_shell_launch.pkg",
+        "suspicious/installer/installer_distribution_js_shell_launch.pkg",
         "corroboration-only marker by design (§5.1); needs a second signal",
     ),
     (
-        "suspicious/ResourcesLoad.app",
+        "suspicious/bundles/ResourcesLoad.app",
         "bundle-load-from-resources is corroboration-only (§5.8, §5.1); needs a second signal",
     ),
     (
-        "suspicious/RpathLoad.app",
+        "suspicious/bundles/RpathLoad.app",
         "bundle-load-from-resources is corroboration-only (§5.8, §5.1); needs a second signal",
     ),
 ];
@@ -263,7 +295,7 @@ fn suspicious_fixtures_reach_notify_unless_allowlisted() {
 /// carry the bundle verdict for the others (§5.8, #155).
 #[test]
 fn disguised_bundle_members_are_each_scored() {
-    let app = fixtures_dir("suspicious").join("DisguisedResources.app");
+    let app = fixtures_dir("suspicious/bundles").join("DisguisedResources.app");
     let scan = scan(&app);
     assert!(scan.skipped.is_empty(), "skipped: {:?}", scan.skipped);
     for member in [
@@ -285,13 +317,13 @@ fn disguised_bundle_members_are_each_scored() {
 /// is not (§5.8).
 #[test]
 fn resources_load_is_flagged_only_outside_a_framework() {
-    let bad = scan(&fixtures_dir("suspicious").join("ResourcesLoad.app"));
+    let bad = scan(&fixtures_dir("suspicious/bundles").join("ResourcesLoad.app"));
     assert!(
         fired_rule_ids(&bad).contains(&"bundle-load-from-resources".to_string()),
         "{:?}",
         fired_rule_ids(&bad)
     );
-    let good = scan(&fixtures_dir("benign").join("FrameworkOwnResources.app"));
+    let good = scan(&fixtures_dir("benign/bundles").join("FrameworkOwnResources.app"));
     assert!(!fired_rule_ids(&good).contains(&"bundle-load-from-resources".to_string()));
 }
 
@@ -299,7 +331,7 @@ fn resources_load_is_flagged_only_outside_a_framework() {
 /// `LC_RPATH` entry (§5.8).
 #[test]
 fn rpath_load_is_flagged() {
-    let bad = scan(&fixtures_dir("suspicious").join("RpathLoad.app"));
+    let bad = scan(&fixtures_dir("suspicious/bundles").join("RpathLoad.app"));
     assert!(
         fired_rule_ids(&bad).contains(&"bundle-load-from-resources".to_string()),
         "{:?}",

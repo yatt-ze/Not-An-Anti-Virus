@@ -10,12 +10,12 @@ use super::*;
 
 macro_rules! pkg {
     ($name:literal) => {
-        include_bytes!(concat!("../../../testdata/xar/", $name, ".pkg")).as_slice()
+        include_bytes!(concat!("../../../fixtures/formats/xar/", $name, ".pkg")).as_slice()
     };
 }
 macro_rules! adversarial {
     ($name:literal) => {
-        include_bytes!(concat!("../../../testdata/xar/", $name, ".xar")).as_slice()
+        include_bytes!(concat!("../../../fixtures/formats/xar/", $name, ".xar")).as_slice()
     };
 }
 
@@ -743,7 +743,7 @@ fn xz_entries_are_unknown_encodings() {
 
 #[test]
 fn bzip2_entries_are_decoded() {
-    let hello = include_bytes!("../../../testdata/bzip2/hello.in");
+    let hello = include_bytes!("../../../fixtures/formats/bzip2/hello.in");
     assert_eq!(
         read_single(hello, &XarLimits::default()),
         Ok(b"hello".to_vec())
@@ -752,7 +752,7 @@ fn bzip2_entries_are_decoded() {
 
 #[test]
 fn a_corrupt_bzip2_entry_is_undecodable() {
-    let mut bad = include_bytes!("../../../testdata/bzip2/hello.in").to_vec();
+    let mut bad = include_bytes!("../../../fixtures/formats/bzip2/hello.in").to_vec();
     bad[10] ^= 0x80; // block CRC
     assert_eq!(
         read_single(&bad, &XarLimits::default()),
@@ -769,7 +769,7 @@ fn a_corrupt_bzip2_entry_is_undecodable() {
 /// Installer) still yields the plaintext; the partial reader does too.
 #[test]
 fn a_bzip2_entry_without_its_trailer_reads_partially() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.in");
     let cut = crate::formats::bzip2::cut_trailer(full);
     let limits = XarLimits::default();
     let bytes = single_entry(cut);
@@ -777,7 +777,7 @@ fn a_bzip2_entry_without_its_trailer_reads_partially() {
     let f = a.files.first().expect("entry");
     let trunc = XarEntryError::Undecodable(DecodeError::Truncated);
     assert_eq!(read_entry(&bytes, &a, f, &limits), Err(trunc));
-    let plain = include_bytes!("../../../testdata/bzip2/distribution_dropper.out");
+    let plain = include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.out");
     assert_eq!(
         read_entry_partial(&bytes, &a, f, &limits),
         Ok((plain.to_vec(), Some(trunc)))
@@ -812,8 +812,8 @@ fn assert_reads_partially(blob: &[u8], want: &[u8], err: DecodeError) {
 
 #[test]
 fn a_zlib_entry_without_its_adler_reads_partially() {
-    let full = include_bytes!("../../../testdata/inflate/zlib_distribution_dropper.in");
-    let plain = include_bytes!("../../../testdata/inflate/zlib_distribution_dropper.out");
+    let full = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_dropper.in");
+    let plain = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_dropper.out");
     assert_reads_partially(&full[..full.len() - 4], plain, DecodeError::Truncated);
     assert_reads_partially(&full[..full.len() - 2], plain, DecodeError::Truncated);
 
@@ -824,8 +824,8 @@ fn a_zlib_entry_without_its_adler_reads_partially() {
 
 #[test]
 fn a_zlib_entry_cut_mid_stream_reads_a_prefix() {
-    let full = include_bytes!("../../../testdata/inflate/zlib_distribution_padded.in");
-    let plain = include_bytes!("../../../testdata/inflate/zlib_distribution_padded.out");
+    let full = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_padded.in");
+    let plain = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_padded.out");
     let e = XarEntryError::Undecodable(DecodeError::Truncated);
     let (strict, partial) = read_both(&full[..full.len() - 10], &XarLimits::default());
     assert_eq!(strict, Err(e));
@@ -837,15 +837,15 @@ fn a_zlib_entry_cut_mid_stream_reads_a_prefix() {
 
 #[test]
 fn a_gzip_entry_without_its_trailer_reads_partially() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
-    let plain = include_bytes!("../../../testdata/gzip/scripts_dropper.out");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
+    let plain = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.out");
     assert_reads_partially(&full[..full.len() - 8], plain, DecodeError::Truncated);
 }
 
 #[test]
 fn a_gzip_entry_cut_mid_stream_reads_a_prefix() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper_long.in");
-    let plain = include_bytes!("../../../testdata/gzip/scripts_dropper_long.out");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.in");
+    let plain = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.out");
     let e = XarEntryError::Undecodable(DecodeError::Truncated);
     let (strict, partial) = read_both(&full[..full.len() - 8 - 100], &XarLimits::default());
     assert_eq!(strict, Err(e));
@@ -857,8 +857,8 @@ fn a_gzip_entry_cut_mid_stream_reads_a_prefix() {
 
 #[test]
 fn a_gzip_entry_with_a_bad_crc_or_isize_reads_in_full() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
-    let plain = include_bytes!("../../../testdata/gzip/scripts_dropper.out");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
+    let plain = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.out");
     for from_end in [8, 4] {
         let mut bad = full.to_vec();
         let i = bad.len() - from_end;
@@ -869,8 +869,8 @@ fn a_gzip_entry_with_a_bad_crc_or_isize_reads_in_full() {
 
 #[test]
 fn an_over_budget_gzip_entry_yields_exactly_the_budget() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper_long.in");
-    let plain = include_bytes!("../../../testdata/gzip/scripts_dropper_long.out");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.in");
+    let plain = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.out");
     let limits = XarLimits {
         max_entry_bytes: 100,
         ..XarLimits::default()
@@ -891,8 +891,8 @@ fn a_zlib_entry_failing_before_any_output_is_undecodable() {
 
 #[test]
 fn an_over_budget_zlib_entry_yields_exactly_the_budget() {
-    let full = include_bytes!("../../../testdata/inflate/zlib_distribution_padded.in");
-    let plain = include_bytes!("../../../testdata/inflate/zlib_distribution_padded.out");
+    let full = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_padded.in");
+    let plain = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_padded.out");
     let limits = XarLimits {
         max_entry_bytes: 100,
         ..XarLimits::default()
@@ -913,7 +913,8 @@ fn budget_limits() -> XarLimits {
 
 const BUDGET_ERR: XarEntryError = XarEntryError::Undecodable(DecodeError::BudgetExceeded);
 
-const ORDINARY: &[u8] = include_bytes!("../../../testdata/inflate/zlib_distribution_ordinary.in");
+const ORDINARY: &[u8] =
+    include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_ordinary.in");
 /// Compressed length and decoded length of `ORDINARY`.
 const ORDINARY_IN: usize = 402;
 const ORDINARY_OUT: usize = 844;
@@ -955,7 +956,7 @@ fn shared_blob_entries(blob: &[u8], n: usize) -> Vec<u8> {
 #[test]
 fn the_read_back_budget_is_charged_for_input_and_output() {
     assert_eq!(ORDINARY.len(), ORDINARY_IN);
-    let plain = include_bytes!("../../../testdata/inflate/zlib_distribution_ordinary.out");
+    let plain = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_ordinary.out");
     assert_eq!(plain.len(), ORDINARY_OUT);
     let limits = XarLimits {
         max_entry_bytes: 1000,
@@ -1061,7 +1062,7 @@ fn a_stored_entry_larger_than_the_remaining_budget_yields_its_prefix() {
 
 #[test]
 fn a_nested_read_splits_zlib_in_three_and_stored_in_two() {
-    let zlib = include_bytes!("../../../testdata/inflate/zlib_scripts_gzip_stored.in");
+    let zlib = include_bytes!("../../../fixtures/formats/inflate/zlib_scripts_gzip_stored.in");
     let limits = XarLimits {
         max_entry_bytes: 1 << 20,
         max_read_back_bytes: 3000,
@@ -1379,7 +1380,7 @@ fn a_nested_read_reports_a_cut_at_a_size_limit() {
         let flags = (budget.last_cut_at_limit(), budget.last_cut_by_share());
         ((read.gap, read.held.map(|h| h.len())), flags)
     };
-    let big = include_bytes!("../../../testdata/bzip2/distribution_big.in");
+    let big = include_bytes!("../../../fixtures/formats/bzip2/distribution_big.in");
     let ((gap, _), flags) = read(big, 4 << 20);
     assert_eq!((gap, flags), (Some(BUDGET_ERR), (true, false)));
 
@@ -1536,7 +1537,7 @@ fn a_locate_failure_or_an_xz_entry_charges_nothing() {
 
 #[test]
 fn an_entry_at_or_over_its_allowance_is_cut_and_reports_the_budget() {
-    let plain = include_bytes!("../../../testdata/inflate/zlib_distribution_ordinary.out");
+    let plain = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_ordinary.out");
     // Equal to, then larger than, the allowance. A cut leaves less than
     // the 1 KiB a dynamic block is charged, so nothing decodes.
     for allowance in [ORDINARY_IN, ORDINARY_IN - 100] {
@@ -1568,8 +1569,8 @@ fn an_entry_at_or_over_its_allowance_is_cut_and_reports_the_budget() {
 
 #[test]
 fn a_cut_holding_a_whole_stream_is_still_a_gap() {
-    let mut blob = include_bytes!("../../../testdata/inflate/zlib_hello.in").to_vec();
-    let plain = include_bytes!("../../../testdata/inflate/zlib_hello.out");
+    let mut blob = include_bytes!("../../../fixtures/formats/inflate/zlib_hello.in").to_vec();
+    let plain = include_bytes!("../../../fixtures/formats/inflate/zlib_hello.out");
     blob.extend_from_slice(&[0u8; 100]);
     // The stream sits inside the first half of a 200-byte allowance, and
     // the rest pays its fixed block and output.
@@ -1629,7 +1630,7 @@ fn entry_cost_is_the_input_length_or_a_bzip2_block() {
     };
     assert_eq!(cost_of(ORDINARY), Ok(ORDINARY_IN));
     assert_eq!(cost_of(b"abc"), Ok(3));
-    let hello = include_bytes!("../../../testdata/bzip2/hello.in");
+    let hello = include_bytes!("../../../fixtures/formats/bzip2/hello.in");
     assert_eq!(cost_of(hello), Ok(900_000));
     let mut small = b"BZh1".to_vec();
     small.resize(30, 0);
@@ -1657,7 +1658,7 @@ fn entry_cost_is_the_input_length_or_a_bzip2_block() {
 
 #[test]
 fn a_bzip2_entry_is_charged_a_block_or_refused() {
-    let hello = include_bytes!("../../../testdata/bzip2/hello.in");
+    let hello = include_bytes!("../../../fixtures/formats/bzip2/hello.in");
     let block = 900_000;
     assert_eq!(crate::formats::bzip2::block_size(hello), Some(block));
     // A block over half the allowance: refused, nothing charged.
@@ -1675,7 +1676,7 @@ fn a_bzip2_entry_is_charged_a_block_or_refused() {
 
 #[test]
 fn bzip2_reads_are_bounded_by_the_budget_over_the_block_size() {
-    let hello = include_bytes!("../../../testdata/bzip2/hello.in");
+    let hello = include_bytes!("../../../fixtures/formats/bzip2/hello.in");
     let block = 900_000;
     let limits = XarLimits {
         max_entry_bytes: 1 << 20,
@@ -1730,7 +1731,10 @@ fn a_bzip2_bomb_entry_is_stopped_by_the_entry_budget() {
         ..XarLimits::default()
     };
     assert_eq!(
-        read_single(include_bytes!("../../../testdata/bzip2/bomb.in"), &limits),
+        read_single(
+            include_bytes!("../../../fixtures/formats/bzip2/bomb.in"),
+            &limits
+        ),
         Err(XarEntryError::Undecodable(DecodeError::BudgetExceeded))
     );
 }
@@ -1738,7 +1742,7 @@ fn a_bzip2_bomb_entry_is_stopped_by_the_entry_budget() {
 /// libxar extracts only the first stream and ignores what follows.
 #[test]
 fn a_bzip2_entry_followed_by_junk_decodes_the_first_stream() {
-    let mut blob = include_bytes!("../../../testdata/bzip2/hello.in").to_vec();
+    let mut blob = include_bytes!("../../../fixtures/formats/bzip2/hello.in").to_vec();
     blob.extend_from_slice(b"\x00\x01 trailing junk");
     assert_eq!(
         read_single(&blob, &XarLimits::default()),

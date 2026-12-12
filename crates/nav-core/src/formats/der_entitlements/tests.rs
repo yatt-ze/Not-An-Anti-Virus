@@ -111,19 +111,19 @@ fn legacy_rules() {
     assert_eq!(one(&tlv(TAG_SET, &[])), None);
 }
 
-/// The fuzz seeds in `testdata/der_entitlements/` decode.
+/// The fuzz seeds in `fixtures/formats/der_entitlements/` decode.
 #[test]
 fn fuzz_seeds_decode() {
     assert!(decode(include_bytes!(
-        "../../../testdata/der_entitlements/mixed.der"
+        "../../../fixtures/formats/der_entitlements/mixed.der"
     ))
     .is_some());
     assert!(decode(include_bytes!(
-        "../../../testdata/der_entitlements/dyld_injection.der"
+        "../../../fixtures/formats/der_entitlements/dyld_injection.der"
     ))
     .is_some());
     assert!(decode(include_bytes!(
-        "../../../testdata/der_entitlements/legacy_set.der"
+        "../../../fixtures/formats/der_entitlements/legacy_set.der"
     ))
     .is_some());
 }

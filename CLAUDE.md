@@ -147,8 +147,11 @@ it with `--no-verify` — fix the failure instead.
   high severity (§5.1's invariant, enforced today in `scan.rs`'s
   `classify()`) — keep new high-weight rules narrowly scoped and specific,
   or make sure they only contribute alongside another category.
-- Add at least one fixture under `crates/nav-core/fixtures/benign/` or
-  `fixtures/suspicious/` that exercises the new rule, in the same commit.
+- Add at least one fixture in a kind group under
+  `crates/nav-core/fixtures/benign/` or `fixtures/suspicious/` (e.g.
+  `suspicious/dropper/`; a group is an extensionless directory, a bundle
+  like `Foo.app` is one fixture) that exercises the new rule, in the same
+  commit.
   `crates/nav-core/tests/fp_harness.rs` picks up new fixtures automatically
   — no code changes needed, but a rule with zero fixture coverage is an
   untested rule.

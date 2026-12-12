@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the PNG differential corpus in crates/nav-core/testdata/png/.
+"""Regenerate the PNG differential corpus in crates/nav-core/fixtures/formats/png/.
 
 Writes the synthetic vectors, then parses every *.png in the directory with
 the reference walker below (Python's struct and zlib, not nav-core) and

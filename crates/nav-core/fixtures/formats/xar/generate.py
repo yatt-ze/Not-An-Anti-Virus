@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the adversarial xar vectors under crates/nav-core/testdata/xar/.
+"""Regenerate the adversarial xar vectors under crates/nav-core/fixtures/formats/xar/.
 
 These are synthetic and fully deterministic, unlike the .pkg fixtures (pkgbuild
 embeds inode/mtime/uid, so those are committed as static bytes instead).

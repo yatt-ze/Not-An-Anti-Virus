@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the gzip (RFC 1952) vectors under crates/nav-core/testdata/gzip/.
+"""Regenerate the gzip (RFC 1952) vectors under crates/nav-core/fixtures/formats/gzip/.
 
 NAV reads .pkg install scripts out of a gzip stream stored in the xar heap
 (design doc §5.2, §6.1), so the optional-field permutations matter: pkgbuild

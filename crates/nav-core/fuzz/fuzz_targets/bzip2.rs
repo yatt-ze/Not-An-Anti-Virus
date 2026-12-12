@@ -7,7 +7,7 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run bzip2
 //!
-//! Seed from `testdata/bzip2/*.in` plus hostile streams: a huge RUNA/RUNB
+//! Seed from `fixtures/formats/bzip2/*.in` plus hostile streams: a huge RUNA/RUNB
 //! run, more than 18002 selectors, a 6-group block, the 512 MiB bomb —
 //! none reachable by mutating a valid stream. Each input is also tried with
 //! a `BZh9` header prepended so mutations reach the block parser quickly.

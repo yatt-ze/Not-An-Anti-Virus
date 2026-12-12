@@ -624,7 +624,7 @@ fn unreadable_subdirectory_is_recorded_and_traversal_continues() {
     assert!(!scan.coverage_complete());
 }
 
-const DROPPER: &[u8] = include_bytes!("../../../fixtures/suspicious/dropper.sh");
+const DROPPER: &[u8] = include_bytes!("../../../fixtures/suspicious/dropper/dropper.sh");
 
 /// Walk `root`, run `swap` between the walk and the scan, then scan.
 fn scan_after(root: &Path, swap: impl FnOnce()) -> Vec<ScanResult> {
