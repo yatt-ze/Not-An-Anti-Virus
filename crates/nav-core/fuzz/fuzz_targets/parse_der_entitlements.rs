@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::der_entitlements::decode` (§5.2, §11.9,
+//! libFuzzer target for `nav_core::formats::der_entitlements::decode` (§5.2, §11.9,
 //! #371). Property: for any input, no panic, no OOB read, terminates, and
 //! anything returned respects the decoder's ceilings.
 //!
@@ -9,14 +9,14 @@
 //! Seed with `testdata/der_entitlements/`.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::plist::PlistValue;
+use nav_core::formats::plist::PlistValue;
 
 // The decoder's own limits (MAX_DEPTH = 16, MAX_NODES = 4096).
 const DEPTH_CEILING: usize = 16;
 const NODE_CEILING: usize = 4096;
 
 fuzz_target!(|data: &[u8]| {
-    let Some(root) = nav_core::der_entitlements::decode(data) else {
+    let Some(root) = nav_core::formats::der_entitlements::decode(data) else {
         return;
     };
     assert!(matches!(root, PlistValue::Dict(_)));

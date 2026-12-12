@@ -29,7 +29,7 @@ pub(crate) struct MemberSignature {
 
 /// [`MemberSignature`] of a parsed member. Unlike the file rules, every
 /// slice counts: there is no native slice to prefer.
-pub(crate) fn member_signature(scan: &crate::macho::MachOScan) -> MemberSignature {
+pub(crate) fn member_signature(scan: &crate::formats::macho::MachOScan) -> MemberSignature {
     let statuses: Vec<Option<DvStatus>> = scan.images.iter().map(slice_status).collect();
     let any = |status| statuses.contains(&Some(status));
     let finding = if any(DvStatus::Unsigned) {

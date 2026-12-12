@@ -14,8 +14,8 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 
 use crate::context::ScanContext;
+use crate::formats::plist::{self, PlistValue};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::plist::{self, PlistValue};
 use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::{Rule, RuleOutcome};

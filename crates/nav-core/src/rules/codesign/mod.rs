@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use super::{Rule, RuleOutcome};
 use crate::bundle_signals::{SigningKind, SigningSummary};
 use crate::context::ScanContext;
-use crate::macho::CS_RUNTIME;
+use crate::formats::macho::CS_RUNTIME;
 #[cfg(target_os = "macos")]
 use crate::process;
 use crate::process::Captured;
@@ -212,7 +212,7 @@ fn pkg_is_unsigned(ctx: &ScanContext, content: &[u8]) -> bool {
     let Some(archive) = crate::rules::helpers::xar_parse::parse_within(
         ctx,
         content,
-        &crate::xar::XarLimits::default(),
+        &crate::formats::xar::XarLimits::default(),
     ) else {
         return false;
     };

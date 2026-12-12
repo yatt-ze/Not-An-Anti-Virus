@@ -46,7 +46,7 @@ impl Rule for RevokedSignatureRule {
             return Err(RuleOutcome::NotApplicable);
         }
         let content = ctx.content.as_deref().ok_or(RuleOutcome::NotApplicable)?;
-        if crate::xar::has_xar_magic(content) {
+        if crate::formats::xar::has_xar_magic(content) {
             if pkg_is_unsigned(ctx, content) {
                 return Ok(None);
             }

@@ -6,12 +6,12 @@
 use std::ops::Range;
 
 use crate::context::ScanContext;
+use crate::formats::textclass::{classify_text, TextClass};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::text_scan::{
     can_stream, is_documentation, scan_hits, Hits, STREAM_OVERLAP,
 };
 use crate::rules::{Rule, RuleOutcome};
-use crate::textclass::{classify_text, TextClass};
 
 /// Score per matched name marker in a script/text file.
 pub(super) const NAME_WEIGHT: i32 = 2;

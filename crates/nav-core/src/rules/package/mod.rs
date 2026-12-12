@@ -17,6 +17,8 @@ use super::{
     ZipMemberRule,
 };
 use crate::context::{MemberLabel, ScanContext};
+use crate::formats::zip::ZipLimits;
+use crate::formats::{cpio, xar, xml};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
 use crate::rules::helpers::container_kind::unread_container_reasons;
 use crate::rules::helpers::shown::shown_text;
@@ -24,8 +26,6 @@ use crate::rules::helpers::xar_parse::parse_within;
 use crate::rules::helpers::zip_inspection::{inspection_with, ZipInspection};
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
-use crate::zip::ZipLimits;
-use crate::{cpio, xar, xml};
 use std::collections::{HashMap, HashSet};
 
 mod distribution;

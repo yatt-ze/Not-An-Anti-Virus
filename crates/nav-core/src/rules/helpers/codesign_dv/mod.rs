@@ -9,7 +9,7 @@ use super::codesign_tool::CODESIGN;
 use super::system_tool::run_tool;
 use super::system_tool::{complete_stderr, path_is_line_safe};
 use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED};
+use crate::formats::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED};
 #[cfg(target_os = "macos")]
 use crate::process;
 use crate::process::Captured;

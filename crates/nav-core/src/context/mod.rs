@@ -91,7 +91,7 @@ pub struct ScanContext {
     /// Memoized offset-based Mach-O scan (§5.2, #45) — several rules ask
     /// about the same file. `pub(crate)` for the same reason as the caches
     /// above; use [`ScanContext::macho`] to read it.
-    pub(crate) macho_cache: OnceLock<crate::macho::MachOScan>,
+    pub(crate) macho_cache: OnceLock<crate::formats::macho::MachOScan>,
     /// Memoized ZIP read (§6.2, #86): the member rule and the container rule
     /// both use it. `None` inside: not read.
     pub(crate) zip_cache: OnceLock<Option<crate::rules::ZipInspection>>,
@@ -528,13 +528,13 @@ impl ScanContext {
         (held == by_path).then_some(held)
     }
 
-    /// Runs [`crate::macho::scan_ranged`] against this context at most once
+    /// Runs [`crate::formats::macho::scan_ranged`] against this context at most once
     /// per scan and returns the cached result — the offset-based Mach-O scan
     /// several rules ask about (§5.2, #45). An unreadable context (no
     /// `file_len`) scans as `is_macho: false` rather than panicking.
-    pub fn macho(&self) -> &crate::macho::MachOScan {
+    pub fn macho(&self) -> &crate::formats::macho::MachOScan {
         self.macho_cache
-            .get_or_init(|| crate::macho::scan_ranged(self))
+            .get_or_init(|| crate::formats::macho::scan_ranged(self))
     }
 
     /// Records that `rule_id` evaluated but could not cover everything it

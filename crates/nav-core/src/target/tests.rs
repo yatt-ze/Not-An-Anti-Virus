@@ -267,7 +267,7 @@ fn bytes_read_scanning(path: &Path) -> u64 {
 fn total_bytes_charges_bytes_read() {
     const MIB: usize = 1024 * 1024;
     let payload: Vec<u8> = (0..12 * MIB).map(|i| (i % 251) as u8).collect();
-    let (image, _) = crate::macho::tests_support::synth_macho_64(&payload);
+    let (image, _) = crate::formats::macho::tests_support::synth_macho_64(&payload);
     let dir = TempDir::new("budget-reread");
     fs::write(dir.path().join("a"), &image).unwrap();
     fs::write(dir.path().join("b"), &image).unwrap();
@@ -315,7 +315,7 @@ fn scan_dir_within(
 fn a_file_is_cut_at_its_allowance_and_the_total_never_exceeds_the_budget() {
     const MIB: usize = 1024 * 1024;
     let payload: Vec<u8> = (0..12 * MIB).map(|i| (i % 251) as u8).collect();
-    let (image, _) = crate::macho::tests_support::synth_macho_64(&payload);
+    let (image, _) = crate::formats::macho::tests_support::synth_macho_64(&payload);
     let dir = TempDir::new("budget-allowance");
     fs::write(dir.path().join("a"), &image).unwrap();
     fs::write(dir.path().join("b"), b"#!/bin/sh\necho hi\n").unwrap();
@@ -338,7 +338,7 @@ fn a_file_is_cut_at_its_allowance_and_the_total_never_exceeds_the_budget() {
 /// its rules report not-applicable and the target the byte budget.
 #[test]
 fn a_tool_is_not_run_once_the_allowance_cannot_cover_the_file() {
-    let (image, _) = crate::macho::tests_support::synth_macho_64(b"code");
+    let (image, _) = crate::formats::macho::tests_support::synth_macho_64(b"code");
     let dir = TempDir::new("budget-tool");
     fs::write(dir.path().join("a"), &image).unwrap();
     let len = image.len() as u64;
@@ -373,7 +373,7 @@ fn a_tool_is_not_run_once_the_allowance_cannot_cover_the_file() {
 /// target at `TotalBytes` once the decoded bytes add up (#166).
 #[test]
 fn total_bytes_charges_decoded_container_bytes() {
-    use crate::zip::tests_support::{plain, Spec};
+    use crate::formats::zip::tests_support::{plain, Spec};
     const MIB: usize = 1024 * 1024;
     let zip = plain(&[Spec::run("a.txt", b'a', MIB)]);
     assert!(zip.len() < 64 * 1024, "{}", zip.len());

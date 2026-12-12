@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 /// Uniform access to file-like bytes for offset-based parsing
-/// ([`crate::macho::scan_ranged`]): shared by `[u8]` (a whole in-memory
+/// ([`crate::formats::macho::scan_ranged`]): shared by `[u8]` (a whole in-memory
 /// buffer — tests, the fuzz target) and [`crate::context::ScanContext`] (reads through the
 /// scan's own file handle past its in-memory prefix).
 pub trait ByteSource {

@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::cpio::parse` (§11.9/§12). Property: no
+//! libFuzzer target for `nav_core::formats::cpio::parse` (§11.9/§12). Property: no
 //! panic, no OOB read, always terminates — the last matters because entry
 //! strides come from the header (a zero-size entry loops). Also asserts the
 //! reader's own ceilings, and that `CpioStream` fed the input in pieces walks
@@ -14,7 +14,7 @@
 //! structural seeds from `fuzz/seeds/gen_cpio_structural.py`.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::cpio::{self, CpioLimits, CpioStream, MemberEnd, StreamEnd, StreamLimits};
+use nav_core::formats::cpio::{self, CpioLimits, CpioStream, MemberEnd, StreamEnd, StreamLimits};
 
 fuzz_target!(|data: &[u8]| {
     // XOR of the bytes: a single byte won't do, since a valid archive starts

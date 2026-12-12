@@ -17,10 +17,10 @@
 //! `Notify`.
 
 use crate::context::ScanContext;
-use crate::der_entitlements;
-use crate::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
+use crate::formats::der_entitlements;
+use crate::formats::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
+use crate::formats::plist::{self, PlistValue};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::plist::{self, PlistValue};
 use crate::rules::helpers::shown::{shown_list, shown_text};
 use crate::rules::{Rule, RuleOutcome};
 use std::collections::{HashMap, HashSet};

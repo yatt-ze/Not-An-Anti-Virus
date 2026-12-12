@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::inflate` (§11.9/§12). Property: for any
+//! libFuzzer target for `nav_core::formats::inflate` (§11.9/§12). Property: for any
 //! input, no panic, no OOB read, terminates (a compressed format makes the
 //! last easy to get wrong — a back-reference loop hangs). Plus the §3
 //! amplification rule — output never exceeds the budget, partial results
@@ -22,21 +22,21 @@ const BUDGET: usize = 1 << 20;
 
 fuzz_target!(|data: &[u8]| {
     // Each entry point locates the payload differently; give each the same bytes.
-    if let Ok(out) = nav_core::inflate::inflate(data, BUDGET) {
+    if let Ok(out) = nav_core::formats::inflate::inflate(data, BUDGET) {
         assert!(
             out.len() <= BUDGET,
             "raw deflate produced {} bytes against a {BUDGET}-byte budget",
             out.len()
         );
     }
-    if let Ok(out) = nav_core::inflate::zlib_decompress(data, BUDGET) {
+    if let Ok(out) = nav_core::formats::inflate::zlib_decompress(data, BUDGET) {
         assert!(
             out.len() <= BUDGET,
             "zlib produced {} bytes against a {BUDGET}-byte budget",
             out.len()
         );
     }
-    if let Ok(out) = nav_core::inflate::gzip_decompress(data, BUDGET) {
+    if let Ok(out) = nav_core::formats::inflate::gzip_decompress(data, BUDGET) {
         assert!(
             out.len() <= BUDGET,
             "gzip produced {} bytes against a {BUDGET}-byte budget",
@@ -46,11 +46,11 @@ fuzz_target!(|data: &[u8]| {
     for (name, (out, _)) in [
         (
             "zlib partial",
-            nav_core::inflate::zlib_decompress_partial(data, BUDGET),
+            nav_core::formats::inflate::zlib_decompress_partial(data, BUDGET),
         ),
         (
             "gzip partial",
-            nav_core::inflate::gzip_decompress_partial(data, BUDGET),
+            nav_core::formats::inflate::gzip_decompress_partial(data, BUDGET),
         ),
     ] {
         assert!(
@@ -61,7 +61,7 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // Callers slice the unread rest at `consumed`.
-    let (out, consumed, _) = nav_core::inflate::gzip_decompress_consumed(data, BUDGET);
+    let (out, consumed, _) = nav_core::formats::inflate::gzip_decompress_consumed(data, BUDGET);
     assert!(out.len() <= BUDGET, "gzip consumed exceeded the budget");
     assert!(
         consumed <= data.len(),
@@ -82,17 +82,17 @@ fuzz_target!(|data: &[u8]| {
     let pairs = [
         (
             "raw",
-            nav_core::inflate::inflate(data, BUDGET).ok(),
+            nav_core::formats::inflate::inflate(data, BUDGET).ok(),
             reference(Box::new(flate2::read::DeflateDecoder::new(data))),
         ),
         (
             "zlib",
-            nav_core::inflate::zlib_decompress(data, BUDGET).ok(),
+            nav_core::formats::inflate::zlib_decompress(data, BUDGET).ok(),
             reference(Box::new(flate2::read::ZlibDecoder::new(data))),
         ),
         (
             "gzip",
-            nav_core::inflate::gzip_decompress(data, BUDGET).ok(),
+            nav_core::formats::inflate::gzip_decompress(data, BUDGET).ok(),
             reference(Box::new(flate2::read::GzDecoder::new(data))),
         ),
     ];
@@ -106,29 +106,29 @@ fuzz_target!(|data: &[u8]| {
     // never an empty run.
     for budget in [BUDGET, 1000] {
         let mut streamed = Vec::new();
-        let r = nav_core::inflate::inflate_to(data, budget, &mut |b| {
+        let r = nav_core::formats::inflate::inflate_to(data, budget, &mut |b| {
             assert!(!b.is_empty(), "empty run");
             streamed.extend_from_slice(b)
         });
-        match nav_core::inflate::inflate(data, budget) {
+        match nav_core::formats::inflate::inflate(data, budget) {
             Ok(out) => assert_eq!((out, Ok(())), (streamed, r), "raw stream differs"),
             Err(e) => assert_eq!(r, Err(e), "raw stream result differs"),
         }
         let mut streamed = Vec::new();
-        let r = nav_core::inflate::zlib_decompress_to(data, budget, &mut |b| {
+        let r = nav_core::formats::inflate::zlib_decompress_to(data, budget, &mut |b| {
             streamed.extend_from_slice(b)
         });
         assert_eq!(
-            nav_core::inflate::zlib_decompress_partial(data, budget),
+            nav_core::formats::inflate::zlib_decompress_partial(data, budget),
             (streamed, r),
             "zlib stream differs"
         );
         let mut streamed = Vec::new();
-        let (used, r) = nav_core::inflate::gzip_decompress_to(data, budget, &mut |b| {
+        let (used, r) = nav_core::formats::inflate::gzip_decompress_to(data, budget, &mut |b| {
             streamed.extend_from_slice(b)
         });
         assert_eq!(
-            nav_core::inflate::gzip_decompress_consumed(data, budget),
+            nav_core::formats::inflate::gzip_decompress_consumed(data, budget),
             (streamed, used, r),
             "gzip stream differs"
         );
@@ -136,9 +136,9 @@ fuzz_target!(|data: &[u8]| {
 
     // A zero budget must never yield output — the clamp-to-budget boundary.
     for out in [
-        nav_core::inflate::inflate(data, 0),
-        nav_core::inflate::zlib_decompress(data, 0),
-        nav_core::inflate::gzip_decompress(data, 0),
+        nav_core::formats::inflate::inflate(data, 0),
+        nav_core::formats::inflate::zlib_decompress(data, 0),
+        nav_core::formats::inflate::gzip_decompress(data, 0),
     ]
     .into_iter()
     .flatten()
@@ -146,8 +146,8 @@ fuzz_target!(|data: &[u8]| {
         assert!(out.is_empty(), "produced output under a zero budget");
     }
     for (out, _) in [
-        nav_core::inflate::zlib_decompress_partial(data, 0),
-        nav_core::inflate::gzip_decompress_partial(data, 0),
+        nav_core::formats::inflate::zlib_decompress_partial(data, 0),
+        nav_core::formats::inflate::gzip_decompress_partial(data, 0),
     ] {
         assert!(
             out.is_empty(),

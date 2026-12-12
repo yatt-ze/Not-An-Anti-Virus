@@ -4,7 +4,7 @@
 //! worst single file's, and the main executable is called out for context.
 //!
 //! The main executable is resolved from `Contents/Info.plist`'s
-//! `CFBundleExecutable` via [`crate::plist`], falling back to the
+//! `CFBundleExecutable` via [`crate::formats::plist`], falling back to the
 //! `Contents/MacOS/<name>` convention. An Info.plist that exists but can't be
 //! used sets [`BundleLayout::info_plist_unread`] (§11.8). Resolution decides
 //! which member is *labelled* primary and judged by the bundle rules; the whole
@@ -88,13 +88,13 @@ fn executable_from_info_plist(bundle: &Path, contents: &Path) -> Result<Option<P
         return Err(());
     }
 
-    let info = crate::plist::parse(&buf).ok_or(())?;
+    let info = crate::formats::plist::parse(&buf).ok_or(())?;
     Ok(named_executable(&info, &buf, contents))
 }
 
 /// The `CFBundleExecutable` file under `Contents/MacOS`, if `info` names one.
 fn named_executable(
-    info: &crate::plist::PlistValue,
+    info: &crate::formats::plist::PlistValue,
     buf: &[u8],
     contents: &Path,
 ) -> Option<PathBuf> {

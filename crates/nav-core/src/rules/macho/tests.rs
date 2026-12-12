@@ -5,15 +5,16 @@ use super::macho_loader_anomaly::{
 };
 use super::*;
 use crate::context::{ScanContext, MAX_CONTENT_BYTES};
-use crate::macho::tests_support::{
+use crate::formats::der_entitlements;
+use crate::formats::macho::tests_support::{
     synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
     synth_macho_dyld_env, synth_macho_dyld_env_signed, Thin, DYLD_INJECTION_DER,
 };
-use crate::macho::{CS_ADHOC, CS_RUNTIME};
-use crate::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
+use crate::formats::macho::{CS_ADHOC, CS_RUNTIME};
+use crate::formats::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
 use crate::rules::Rule;
 use crate::test_support::write_temp_file;
-use crate::{der_entitlements, MatchedSignal, RuleOutcome, SignalCategory};
+use crate::{MatchedSignal, RuleOutcome, SignalCategory};
 use std::path::PathBuf;
 
 fn flagged(path: &str) -> bool {
@@ -1209,7 +1210,7 @@ fn signature_declared_past_an_authoritative_eof_is_determined() {
 /// can't be walked is undetermined, not clean.
 #[test]
 fn unwalkable_signature_superblob_is_not_applicable() {
-    use crate::macho::tests_support::{synth_macho_64_bad_superblob, SuperBlobFault};
+    use crate::formats::macho::tests_support::{synth_macho_64_bad_superblob, SuperBlobFault};
     for fault in [
         SuperBlobFault::BadMagic,
         SuperBlobFault::TooManyBlobs,
@@ -1320,7 +1321,7 @@ fn listed_paths_capped() {
 /// shared `/tmp` paths but doesn't pay for them per slice (#369).
 #[test]
 fn overlapping_slices_cheap() {
-    let bytes = crate::macho::tests_support::overlapping_slices(64, 512, 4000, false);
+    let bytes = crate::formats::macho::tests_support::overlapping_slices(64, 512, 4000, false);
     let ctx = ctx_for(bytes);
     assert_eq!(ctx.macho().images.len(), 1);
     let out = MachOStructureRule.evaluate_with(&ctx, || false);
@@ -1334,12 +1335,12 @@ fn overlapping_slices_cheap() {
 /// deliberate change; review the resulting `git diff` before committing.
 #[cfg(test)]
 mod fixture_gen {
-    use crate::macho::tests_support::{
+    use crate::formats::macho::tests_support::{
         synth_fat, synth_fat_with_bogus_arches_aligned, synth_macho_64, synth_macho_64_der,
         synth_macho_64_duplicate_code_signature, synth_macho_64_full, synth_macho_dyld_env,
         synth_macho_dyld_env_signed, synth_macho_many_commands, Thin, DYLD_INJECTION_DER,
     };
-    use crate::macho::{CS_ADHOC, CS_RUNTIME, MAX_RPATHS};
+    use crate::formats::macho::{CS_ADHOC, CS_RUNTIME, MAX_RPATHS};
     use std::path::Path;
 
     #[test]
