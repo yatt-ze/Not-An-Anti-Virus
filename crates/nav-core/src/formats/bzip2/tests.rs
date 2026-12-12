@@ -7,15 +7,15 @@ const BIG: usize = 4 << 20;
 const FLIP_BUDGET: usize = 4096;
 
 /// Vectors generated from CPython's bz2 (real libbz2). See
-/// `testdata/bzip2/` and its generator.
+/// `fixtures/formats/bzip2/` and its generator.
 macro_rules! vec_in {
     ($name:literal) => {
-        include_bytes!(concat!("../../../testdata/bzip2/", $name, ".in")).as_slice()
+        include_bytes!(concat!("../../../fixtures/formats/bzip2/", $name, ".in")).as_slice()
     };
 }
 macro_rules! vec_out {
     ($name:literal) => {
-        include_bytes!(concat!("../../../testdata/bzip2/", $name, ".out")).as_slice()
+        include_bytes!(concat!("../../../fixtures/formats/bzip2/", $name, ".out")).as_slice()
     };
 }
 macro_rules! pairs {
@@ -64,7 +64,7 @@ fn decodes_reference_vectors() {
 #[test]
 fn decodes_every_block_size_level() {
     macro_rules! levels {
-            ($($n:literal),*) => { [$(include_bytes!(concat!("../../../testdata/bzip2/level_", $n, ".in")).as_slice()),*] };
+            ($($n:literal),*) => { [$(include_bytes!(concat!("../../../fixtures/formats/bzip2/level_", $n, ".in")).as_slice()),*] };
         }
     let expected = vec_out!("text");
     for (i, input) in levels!("1", "2", "3", "4", "5", "6", "7", "8", "9")

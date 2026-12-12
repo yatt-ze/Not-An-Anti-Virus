@@ -10,7 +10,7 @@
 //! Replay the corpus against unzip/ditto/bsdtar with the ignored
 //! `corpus_extractor_diff` test in `src/zip/tests.rs` (`NAV_ZIP_DIFF_DIR`).
 //!
-//! Seed from `testdata/zip/` (both views disagreeing in each way the
+//! Seed from `fixtures/formats/zip/` (both views disagreeing in each way the
 //! differential tests cover) and the fixture zips.
 
 use libfuzzer_sys::fuzz_target;

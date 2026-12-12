@@ -224,20 +224,20 @@ jobs:
           # The multi-block vectors exceed bzip2's -max_len; these fit it.
           small=$(mktemp -d)
           python3 -I fuzz/seeds/gen_bzip2_small.py "${small}"
-          seed bzip2 testdata/bzip2/*.in "${small}"/*.in
+          seed bzip2 fixtures/formats/bzip2/*.in "${small}"/*.in
           # The inflate target tries raw deflate, zlib and gzip on each input.
-          seed inflate testdata/inflate/*.in testdata/gzip/*.in
+          seed inflate fixtures/formats/inflate/*.in fixtures/formats/gzip/*.in
           cpio=$(mktemp -d)
           python3 -I fuzz/seeds/gen_cpio_structural.py "${cpio}"
-          seed parse_cpio testdata/cpio/*.cpio "${cpio}"/*.cpio
-          seed parse_xar testdata/xar/*.xar testdata/xar/*.pkg fixtures/*/*.pkg
-          seed parse_zip testdata/zip/*.zip fixtures/*/*.zip
-          seed parse_png testdata/png/*.png fixtures/*/*.png
+          seed parse_cpio fixtures/formats/cpio/*.cpio "${cpio}"/*.cpio
+          seed parse_xar fixtures/formats/xar/*.xar fixtures/formats/xar/*.pkg fixtures/{benign,suspicious}/*.pkg
+          seed parse_zip fixtures/formats/zip/*.zip fixtures/{benign,suspicious}/*.zip
+          seed parse_png fixtures/formats/png/*.png fixtures/{benign,suspicious}/*.png
           plists=()
           while IFS= read -r -d '' f; do plists+=("$f"); done \
-            < <(find fixtures -name '*.plist' -print0)
+            < <(find fixtures -path fixtures/formats -prune -o -name '*.plist' -print0)
           seed parse_plist "${plists[@]}"
-          seed parse_der_entitlements testdata/der_entitlements/*.der
+          seed parse_der_entitlements fixtures/formats/der_entitlements/*.der
           # Mach-O by magic (thin 32/64-bit either endian, fat 32/64), not by
           # name. Java .class shares cafebabe; its bytes 4-7 are a version
           # (>= 45) where a fat header has a small arch count.
@@ -252,7 +252,7 @@ jobs:
                 fi
                 ;;
             esac
-          done < <(find fixtures -type f -print0)
+          done < <(find fixtures -path fixtures/formats -prune -o -type f -print0)
           seed parse_macho "${machos[@]}"
       # Built once up front so fuzzing time isn't spent compiling.
       - name: build fuzz targets

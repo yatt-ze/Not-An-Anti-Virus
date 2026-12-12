@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 macro_rules! pkg {
     ($name:literal) => {
-        include_bytes!(concat!("../../../testdata/xar/", $name, ".pkg")).as_slice()
+        include_bytes!(concat!("../../../fixtures/formats/xar/", $name, ".pkg")).as_slice()
     };
 }
 
@@ -396,10 +396,10 @@ fn bzip2_distribution_pkg(blob: &[u8]) -> Vec<u8> {
     distribution_pkg("application/x-bzip2", blob)
 }
 
-/// Real bzip2 (`testdata/bzip2/distribution_dropper.in`) of a dropper Distribution.
+/// Real bzip2 (`fixtures/formats/bzip2/distribution_dropper.in`) of a dropper Distribution.
 #[test]
 fn a_bzip2_distribution_in_a_package_is_checked() {
-    let blob = include_bytes!("../../../testdata/bzip2/distribution_dropper.in");
+    let blob = include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.in");
     let c = ctx("bz.pkg", &bzip2_distribution_pkg(blob));
     let signal = InstallerScriptRule
         .evaluate(&c)
@@ -417,7 +417,7 @@ fn a_bzip2_distribution_in_a_package_is_checked() {
 /// Installer runs it. The decoded part is scanned and the gap reported.
 #[test]
 fn a_trailerless_bzip2_dropper_distribution_scores_and_marks_incomplete() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.in");
     let cut = crate::formats::bzip2::cut_trailer(full);
     assert!(cut.len() < full.len());
     let bytes = bzip2_distribution_pkg(cut);
@@ -444,7 +444,7 @@ fn a_trailerless_bzip2_dropper_distribution_scores_and_marks_incomplete() {
 /// Same cut, nothing found: unreadable, never clean.
 #[test]
 fn a_trailerless_bzip2_benign_distribution_is_not_applicable() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_ordinary.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_ordinary.in");
     let cut = crate::formats::bzip2::cut_trailer(full);
     let c = ctx("cut.pkg", &bzip2_distribution_pkg(cut));
     assert!(matches!(
@@ -464,7 +464,7 @@ fn zlib_distribution_pkg(blob: &[u8]) -> Vec<u8> {
 /// the decoded text is scanned and the gap reported (#75).
 #[test]
 fn a_trailerless_zlib_dropper_distribution_scores_and_marks_incomplete() {
-    let full = include_bytes!("../../../testdata/inflate/zlib_distribution_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_dropper.in");
     assert_scored_but_partial(&zlib_distribution_pkg(&full[..full.len() - 4]));
     assert_scored_but_partial(&zlib_distribution_pkg(&full[..full.len() - 2]));
 }
@@ -472,13 +472,13 @@ fn a_trailerless_zlib_dropper_distribution_scores_and_marks_incomplete() {
 /// Cut mid-stream, with the dropper still inside the decoded prefix.
 #[test]
 fn a_zlib_distribution_cut_mid_stream_scores_the_decoded_prefix() {
-    let full = include_bytes!("../../../testdata/inflate/zlib_distribution_padded.in");
+    let full = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_padded.in");
     assert_scored_but_partial(&zlib_distribution_pkg(&full[..full.len() / 2]));
 }
 
 #[test]
 fn a_trailerless_zlib_benign_distribution_is_not_applicable() {
-    let full = include_bytes!("../../../testdata/inflate/zlib_distribution_ordinary.in");
+    let full = include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_ordinary.in");
     let c = ctx("cut.pkg", &zlib_distribution_pkg(&full[..full.len() - 4]));
     assert!(matches!(
         InstallerScriptRule.evaluate(&c),
@@ -493,7 +493,7 @@ fn a_trailerless_zlib_benign_distribution_is_not_applicable() {
 /// decoded members are scanned and the gap reported (#75).
 #[test]
 fn a_trailerless_gzip_scripts_entry_scores_and_marks_incomplete() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
     let c = ctx("s.pkg", &pkg_with_scripts(&full[..full.len() - 8]));
     let signal = InstallerScriptRule
         .evaluate(&c)
@@ -549,7 +549,8 @@ fn halted_walk_scans_scripts() {
 /// without checking, so they are scanned and the entry reported unreadable.
 #[test]
 fn a_bzip2_distribution_with_a_wrong_crc_is_scanned_and_marked_incomplete() {
-    let mut blob = include_bytes!("../../../testdata/bzip2/distribution_dropper.in").to_vec();
+    let mut blob =
+        include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.in").to_vec();
     blob[10] ^= 0x80; // block CRC
     let c = ctx("bad.pkg", &bzip2_distribution_pkg(&blob));
     let signal = InstallerScriptRule
@@ -592,7 +593,7 @@ fn assert_scored_but_partial(pkg: &[u8]) {
 /// Valid stream, but over the entry budget: the in-budget prefix holds the dropper.
 #[test]
 fn a_bzip2_distribution_over_budget_is_scanned_and_marked_incomplete() {
-    let blob = include_bytes!("../../../testdata/bzip2/distribution_big.in");
+    let blob = include_bytes!("../../../fixtures/formats/bzip2/distribution_big.in");
     assert_scored_but_partial(&bzip2_distribution_pkg(blob));
 }
 
@@ -600,14 +601,14 @@ fn a_bzip2_distribution_over_budget_is_scanned_and_marked_incomplete() {
 /// text is scanned.
 #[test]
 fn a_trailerless_bzip2_distribution_with_a_junk_tail_is_scanned() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_junk_tail.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_junk_tail.in");
     let cut = crate::formats::bzip2::cut_trailer(full);
     assert_scored_but_partial(&bzip2_distribution_pkg(cut));
 }
 
 #[test]
 fn a_wrong_crc_trailerless_bzip2_distribution_is_scanned() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.in");
     let mut cut = crate::formats::bzip2::cut_trailer(full).to_vec();
     cut[10] ^= 0x01;
     assert_scored_but_partial(&bzip2_distribution_pkg(&cut));
@@ -616,7 +617,7 @@ fn a_wrong_crc_trailerless_bzip2_distribution_is_scanned() {
 /// The benign counterpart of the junk-tail case: nothing to report.
 #[test]
 fn a_trailerless_benign_distribution_with_a_junk_tail_is_not_applicable() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_ordinary_junk_tail.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_ordinary_junk_tail.in");
     let cut = crate::formats::bzip2::cut_trailer(full);
     let c = ctx("d.pkg", &bzip2_distribution_pkg(cut));
     assert!(matches!(
@@ -652,7 +653,7 @@ fn assert_fallback_scores(dist: &[u8]) {
 /// tail: the raw text shows `&#99;url`, only the decoded form matches.
 #[test]
 fn an_entity_encoded_dropper_behind_a_junk_tail_is_scored() {
-    let full = include_bytes!("../../../testdata/bzip2/distribution_entity_junk_tail.in");
+    let full = include_bytes!("../../../fixtures/formats/bzip2/distribution_entity_junk_tail.in");
     let cut = crate::formats::bzip2::cut_trailer(full);
     let c = ctx("e.pkg", &bzip2_distribution_pkg(cut));
     let signal = InstallerScriptRule
@@ -789,7 +790,7 @@ fn zlib_stored(inner: &[u8]) -> Vec<u8> {
 /// cut-short inner gzip is scanned and reported incomplete (#75).
 #[test]
 fn a_damaged_inner_gzip_scripts_stream_scores_and_marks_incomplete() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
     let c = ctx(
         "s.pkg",
         &pkg_with_scripts(&zlib_stored(&full[..full.len() - 8])),
@@ -818,8 +819,8 @@ fn a_damaged_inner_gzip_scripts_stream_scores_and_marks_incomplete() {
 /// member's body is short, its decoded part is still scanned (#75).
 #[test]
 fn a_scripts_gzip_cut_mid_stream_scans_the_cut_short_member() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper_long.in");
-    let plain = include_bytes!("../../../testdata/gzip/scripts_dropper_long.out");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.in");
+    let plain = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.out");
     let cut = &full[..full.len() - 8 - 100];
 
     let (prefix, err) = crate::formats::inflate::gzip_decompress_partial(cut, 1 << 20);
@@ -1242,7 +1243,7 @@ fn entry_decoded(pkg: &[u8]) -> u64 {
 /// never clean, never past the allowance, and recorded (§11.12, #104).
 #[test]
 fn the_scripts_read_back_is_capped_at_the_file_allowance() {
-    let gz = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
+    let gz = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
     let pkg = pkg_with_scripts(&zlib_stored(gz));
     let toc = xar::parse(&pkg, &xar::XarLimits::default())
         .unwrap()
@@ -1269,7 +1270,7 @@ fn a_stored_scripts_entry_charges_only_the_toc() {
 
 #[test]
 fn a_zlib_scripts_entry_charges_both_layers() {
-    let gz = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
+    let gz = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
     let (inner, _) = crate::formats::inflate::gzip_decompress_partial(gz, 1 << 20);
     let charged = entry_decoded(&pkg_with_scripts(&zlib_stored(gz)));
     assert!(charged >= (gz.len() + inner.len()) as u64, "{charged}");
@@ -1664,9 +1665,9 @@ fn the_two_package_rules_are_independent_categories() {
 // --- per-archive read-back budget (#76) -------------------------------
 
 const ZLIB_ORDINARY: &[u8] =
-    include_bytes!("../../../testdata/inflate/zlib_distribution_ordinary.in");
+    include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_ordinary.in");
 const ZLIB_DROPPER: &[u8] =
-    include_bytes!("../../../testdata/inflate/zlib_distribution_dropper.in");
+    include_bytes!("../../../fixtures/formats/inflate/zlib_distribution_dropper.in");
 
 fn small_limits() -> xar::XarLimits {
     xar::XarLimits {
@@ -1813,7 +1814,7 @@ fn an_entry_the_budget_cannot_reach_is_unread_not_clean() {
 /// incomplete, never clean.
 #[test]
 fn a_tight_allowance_leaves_a_zlib_scripts_incomplete() {
-    let full = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
+    let full = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
     let bytes = pkg_with_scripts(&zlib_stored(full));
     for spare in [0, 5] {
         let limits = xar::XarLimits {
@@ -1939,7 +1940,7 @@ fn scripts_then_distribution(scripts_blob: &[u8]) -> Vec<u8> {
 
 #[test]
 fn findings_are_reported_in_toc_order_and_match_unlimited_limits() {
-    let gz = include_bytes!("../../../testdata/gzip/scripts_dropper.in");
+    let gz = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper.in");
     let scripts = zlib_stored(gz);
     assert!(scripts.len() > ZLIB_DROPPER.len(), "Scripts is read second");
     let bytes = scripts_then_distribution(&scripts);
@@ -2048,7 +2049,7 @@ fn a_budget_cut_scripts_read_is_incomplete() {
 /// scanned raw, and the entry is incomplete, never clean.
 #[test]
 fn a_gzip_scripts_entry_the_budget_cannot_decode_is_incomplete() {
-    let blob = include_bytes!("../../../testdata/inflate/gzip_scripts_gzip_stored.in");
+    let blob = include_bytes!("../../../fixtures/formats/inflate/gzip_scripts_gzip_stored.in");
     let bytes = pkg_with_scripts(blob);
     // The input fits in half; its block and output then take the rest.
     let limits = xar::XarLimits {
@@ -2079,7 +2080,7 @@ fn a_gzip_scripts_entry_the_budget_cannot_decode_is_incomplete() {
 /// inner gzip, so its cut-short member is scanned (#110).
 #[test]
 fn a_cut_outer_read_still_decodes_the_inner_gzip() {
-    let gz = include_bytes!("../../../testdata/gzip/scripts_dropper_long.in");
+    let gz = include_bytes!("../../../fixtures/formats/gzip/scripts_dropper_long.in");
     let blob = zlib_stored(gz);
     let limits = xar::XarLimits {
         max_entry_bytes: 1 << 20,
@@ -2110,7 +2111,7 @@ fn a_cut_outer_read_still_decodes_the_inner_gzip() {
 /// input, and still leaves the inner gzip room for its first member (#110).
 #[test]
 fn a_compressible_outer_read_leaves_the_inner_gzip_room() {
-    let blob = include_bytes!("../../../testdata/inflate/zlib_scripts_gzip_stored.in");
+    let blob = include_bytes!("../../../fixtures/formats/inflate/zlib_scripts_gzip_stored.in");
     let limits = xar::XarLimits {
         max_entry_bytes: 1 << 20,
         max_read_back_bytes: 3000,
@@ -2223,7 +2224,8 @@ fn a_cut_scripts_entry_with_a_broken_inner_layer_is_scanned_as_text() {
     assert!(c.marked_incomplete("installer-script-suspicious"));
 }
 
-const BZIP2_DROPPER: &[u8] = include_bytes!("../../../testdata/bzip2/distribution_dropper.in");
+const BZIP2_DROPPER: &[u8] =
+    include_bytes!("../../../fixtures/formats/bzip2/distribution_dropper.in");
 
 /// `n` top-level `Scripts` entries over the heap bytes `[0, len)`.
 fn scripts_toc(len: usize, n: usize) -> String {

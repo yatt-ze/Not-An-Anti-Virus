@@ -8,7 +8,7 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run parse_cpio
 //!
-//! Seed from `testdata/cpio/`: both formats, the real pkgbuild archive, the
+//! Seed from `fixtures/formats/cpio/`: both formats, the real pkgbuild archive, the
 //! adversarial set (huge namesize/filesize, truncation at each boundary,
 //! missing trailer, non-numeric fields, many tiny entries), plus the
 //! structural seeds from `fuzz/seeds/gen_cpio_structural.py`.

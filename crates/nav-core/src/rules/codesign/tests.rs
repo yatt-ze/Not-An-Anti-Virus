@@ -610,9 +610,10 @@ fn pkg_newline_path() {
 /// A complete unsigned xar skips the spawn; a truncated header does not.
 #[test]
 fn pkg_unsigned_skips() {
-    let body =
-        std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/xar/benign.pkg"))
-            .unwrap();
+    let body = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/formats/xar/benign.pkg"),
+    )
+    .unwrap();
     let c = ctx("a.pkg", &body);
     assert!(pkg_is_unsigned(&c, &body));
     let c = ctx("b.pkg", b"xar!\x00\x1c\x00\x01");
@@ -623,7 +624,7 @@ fn pkg_unsigned_skips() {
 #[cfg(target_os = "macos")]
 #[test]
 fn pkg_unsigned_clean() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/xar/benign.pkg");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/formats/xar/benign.pkg");
     let ctx = ScanContext::load(&path);
     assert!(matches!(RevokedSignatureRule.evaluate(&ctx), Ok(None)));
 }

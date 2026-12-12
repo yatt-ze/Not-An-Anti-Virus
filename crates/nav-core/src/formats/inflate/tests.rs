@@ -9,13 +9,13 @@ const BIG: usize = 1 << 20;
 const FLIP_BUDGET: usize = 4096;
 
 /// Vectors generated from CPython's zlib — checked against a reference
-/// implementation, not this decoder. See `testdata/inflate/` and its generator.
+/// implementation, not this decoder. See `fixtures/formats/inflate/` and its generator.
 macro_rules! raw_vectors {
         ($($name:literal),* $(,)?) => {
             [$((
                 $name,
-                include_bytes!(concat!("../../../testdata/inflate/", $name, ".in")).as_slice(),
-                include_bytes!(concat!("../../../testdata/inflate/", $name, ".out")).as_slice(),
+                include_bytes!(concat!("../../../fixtures/formats/inflate/", $name, ".in")).as_slice(),
+                include_bytes!(concat!("../../../fixtures/formats/inflate/", $name, ".out")).as_slice(),
             )),*]
         };
     }
@@ -43,7 +43,7 @@ fn gzip_over_gzip_vector_decodes_to_the_inner_gzip() {
     assert_eq!(gzip_decompress(input, 1 << 20).as_deref(), Ok(expected));
 }
 
-const BOMB: &[u8] = include_bytes!("../../../testdata/inflate/bomb.in");
+const BOMB: &[u8] = include_bytes!("../../../fixtures/formats/inflate/bomb.in");
 
 #[test]
 fn decodes_reference_vectors() {
@@ -331,8 +331,8 @@ macro_rules! gzip_vectors {
         ($($name:literal),* $(,)?) => {
             [$((
                 $name,
-                include_bytes!(concat!("../../../testdata/gzip/", $name, ".in")).as_slice(),
-                include_bytes!(concat!("../../../testdata/gzip/", $name, ".out")).as_slice(),
+                include_bytes!(concat!("../../../fixtures/formats/gzip/", $name, ".in")).as_slice(),
+                include_bytes!(concat!("../../../fixtures/formats/gzip/", $name, ".out")).as_slice(),
             )),*]
         };
     }
@@ -353,7 +353,7 @@ fn gzip_cases() -> [(&'static str, &'static [u8], &'static [u8]); 9] {
     ]
 }
 
-const GZIP_BOMB: &[u8] = include_bytes!("../../../testdata/gzip/bomb.in");
+const GZIP_BOMB: &[u8] = include_bytes!("../../../fixtures/formats/gzip/bomb.in");
 
 #[test]
 fn decodes_gzip_vectors() {
@@ -1078,11 +1078,11 @@ fn metered_work_reports_only_a_paid_cap_stop() {
 /// decodes to zlib's output in every wrapper and streams in bounded runs.
 #[test]
 fn long_output_streams_through_the_window() {
-    let plain = include_bytes!("../../../testdata/inflate/window_long.out");
+    let plain = include_bytes!("../../../fixtures/formats/inflate/window_long.out");
     assert!(plain.len() > 2 * (WINDOW + FLUSH_CHUNK));
-    let raw = include_bytes!("../../../testdata/inflate/window_long.in");
-    let zlib = include_bytes!("../../../testdata/inflate/zlib_window_long.in");
-    let gzip = include_bytes!("../../../testdata/inflate/gzip_window_long.in");
+    let raw = include_bytes!("../../../fixtures/formats/inflate/window_long.in");
+    let zlib = include_bytes!("../../../fixtures/formats/inflate/zlib_window_long.in");
+    let gzip = include_bytes!("../../../fixtures/formats/inflate/gzip_window_long.in");
     type Decode<'a> = Box<dyn Fn(&mut Sink) -> Result<(), InflateError> + 'a>;
     let cases: [(&str, Decode); 3] = [
         ("raw", Box::new(|s: &mut Sink| inflate_to(raw, BIG, s))),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate adversarial cpio vectors under crates/nav-core/testdata/cpio/.
+"""Regenerate adversarial cpio vectors under crates/nav-core/fixtures/formats/cpio/.
 
 NAV reaches .pkg install-script contents through a gzip'd cpio archive stored
 in the xar heap (design doc §5.2, §6.1). pkgbuild emits the *odc* format

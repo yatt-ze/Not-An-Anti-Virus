@@ -8,7 +8,7 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run parse_png
 //!
-//! Seed from `testdata/png/` and the PNG fixtures.
+//! Seed from `fixtures/formats/png/` and the PNG fixtures.
 
 use libfuzzer_sys::fuzz_target;
 use nav_core::formats::png::{compressed_ranges, MAX_CHUNKS, MAX_CHUNK_LEN, SIGNATURE};

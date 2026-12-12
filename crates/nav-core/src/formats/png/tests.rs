@@ -197,11 +197,11 @@ fn chunk_count_capped() {
     assert_eq!(compressed_ranges(&over), None);
 }
 
-/// Every file in `testdata/png/` against `expected.txt`, written by the
+/// Every file in `fixtures/formats/png/` against `expected.txt`, written by the
 /// independent Python walker in its `generate.py`.
 #[test]
 fn differential_corpus() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/png");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/formats/png");
     let expected = std::fs::read_to_string(dir.join("expected.txt")).unwrap();
     let mut checked = Vec::new();
     for line in expected.lines() {

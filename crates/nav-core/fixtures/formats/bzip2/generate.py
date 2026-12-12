@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the differential bzip2 vectors under crates/nav-core/testdata/bzip2/.
+"""Regenerate the differential bzip2 vectors under crates/nav-core/fixtures/formats/bzip2/.
 
 Ground truth comes from CPython's bz2 (i.e. real libbz2), so nav-core's
 hand-rolled decoder is checked against a reference implementation rather

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the differential inflate vectors under crates/nav-core/testdata/inflate/.
+"""Regenerate the differential inflate vectors under crates/nav-core/fixtures/formats/inflate/.
 
 Ground truth comes from CPython's zlib (i.e. real zlib), so nav-core's
 hand-rolled RFC1951/RFC1950 decoder is checked against a reference
