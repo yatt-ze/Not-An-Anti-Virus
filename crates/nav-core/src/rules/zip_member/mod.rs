@@ -4,13 +4,13 @@
 //! `uninspected-container` reports what could not be read.
 
 use super::codesign::member_signature;
-use super::container::{is_zip, unread_container_reasons};
 use super::persistence::{in_launchd_dir, looks_like_plist_target};
 use super::text_scan::has_doc_extension;
 use super::text_scan::CUT_LINE_BUDGET;
 use super::{embedded_content_ruleset, Rule, RuleOutcome};
 use crate::context::{MemberLabel, NestedZip, ScanContext};
 use crate::model::{MatchedSignal, ScanCompleteness, SignalCategory};
+use crate::rules::helpers::container_kind::{is_zip, unread_container_reasons};
 use crate::rules::helpers::shown::shown_text;
 use crate::scan::scan_context;
 use crate::textclass::has_script_extension;

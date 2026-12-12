@@ -6,18 +6,13 @@ use std::io;
 use super::{zip_member, Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::helpers::container_kind::{
+    disk_image_format, is_zip, probe_image_format, DISK_IMAGE_PREFIX, ENCRYPTED,
+};
 use crate::source::ByteSource;
-use crate::{xar, zip};
 
 /// Id of the signal [`UninspectedContainerRule`] emits.
 pub const UNINSPECTED_CONTAINER_ID: &str = "uninspected-container";
-
-/// Start of a disk-image `uninspected-container` description; shared by the
-/// rule and [`is_mountable_image_signal`].
-const DISK_IMAGE_PREFIX: &str = "disk image (";
-
-/// Format name of an encrypted disk image.
-const ENCRYPTED: &str = "encrypted";
 
 /// The description of an unmounted disk image of `format`.
 fn disk_image_description(format: &str) -> String {
@@ -37,66 +32,11 @@ pub fn is_mountable_image_signal(signal: &MatchedSignal) -> bool {
         && !signal.description[DISK_IMAGE_PREFIX.len()..].starts_with(ENCRYPTED)
 }
 
-/// Where a disk-image magic sits.
-#[derive(Clone, Copy)]
-enum Anchor {
-    Start(u64),
-    /// Offset back from the end of the file.
-    End(u64),
-}
-
-/// Mountable disk-image formats and their magics, probed in order. UDIF's
-/// 4-byte `koly` is deliberately not version-checked; HFS+/HFSX include the
-/// version word because the bare signature false-matches other files. An
-/// encrypted image's `koly` is inside the ciphertext; `hdiutil` writes only
-/// the v2 `encrcdsa` header.
-const IMAGE_FORMATS: &[(&str, Anchor, &[u8])] = &[
-    ("UDIF", Anchor::End(512), b"koly"),
-    (ENCRYPTED, Anchor::Start(0), b"encrcdsa"),
-    ("sparse", Anchor::Start(0), b"sprs"),
-    ("raw GPT", Anchor::Start(512), b"EFI PART"),
-    ("raw APFS", Anchor::Start(32), b"NXSB"),
-    ("raw HFS+", Anchor::Start(1024), b"H+\x00\x04"),
-    ("raw HFS+", Anchor::Start(1024), b"HX\x00\x05"),
-    ("ISO 9660", Anchor::Start(0x8001), b"CD001"),
-];
-
 /// Flags a mountable disk image, or a zip not read in full, as not
 /// inspected. Weight 0: it only marks the scan incomplete so the file never
 /// reads as clean (§10, §11.8).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UninspectedContainerRule;
-
-/// The disk-image format of `ctx`. Outer `None`: length unknown or an
-/// in-range probe could not be read. Inner `None`: not a disk image. A probe
-/// that falls outside the file is "not this format", not a read failure.
-pub(super) fn disk_image_format(ctx: &ScanContext) -> Option<Option<&'static str>> {
-    probe_image_format(ctx.file_len?, |offset, len| ctx.read_at(offset, len))
-}
-
-/// [`IMAGE_FORMATS`] probed against a source of `len` bytes; `read_at`
-/// returns `None` when an in-range read fails.
-fn probe_image_format(
-    len: u64,
-    mut read_at: impl FnMut(u64, usize) -> Option<Vec<u8>>,
-) -> Option<Option<&'static str>> {
-    for &(name, anchor, magic) in IMAGE_FORMATS {
-        let offset = match anchor {
-            Anchor::Start(o) => o,
-            Anchor::End(back) => match len.checked_sub(back) {
-                Some(o) => o,
-                None => continue,
-            },
-        };
-        if offset.saturating_add(magic.len() as u64) > len {
-            continue;
-        }
-        if read_at(offset, magic.len())? == magic {
-            return Some(Some(name));
-        }
-    }
-    Some(None)
-}
 
 /// The disk-image format of the open `file`, as the `uninspected-container`
 /// rule detects it, or `None` if it is not one. Errors if a probe cannot be
@@ -120,28 +60,6 @@ pub fn disk_image_format_of_file(file: &std::fs::File) -> io::Result<Option<&'st
         (None, Some(e)) => Err(e),
         (None, None) => Err(io::Error::other("disk-image probe failed")),
     }
-}
-
-/// Why `ctx`, as a member of another container, is not inspected: one reason
-/// per kind nothing here reads (a disk image, an installer package). Empty
-/// otherwise.
-pub(super) fn unread_container_reasons(ctx: &ScanContext) -> Vec<String> {
-    let mut reasons = Vec::new();
-    if let Some(Some(format)) = disk_image_format(ctx) {
-        reasons.push(format!("{DISK_IMAGE_PREFIX}{format}) not inspected"));
-    }
-    if ctx.content.as_deref().is_some_and(xar::has_xar_magic) {
-        reasons.push("installer package not inspected".to_string());
-    }
-    reasons
-}
-
-/// Whether `ctx` is ZIP-format ([`zip::is_zip_format`], read through the
-/// file), memoized per scan. `None` if the length is unknown or a read
-/// failed.
-pub(super) fn is_zip(ctx: &ScanContext) -> Option<bool> {
-    *ctx.zip_format_cache
-        .get_or_init(|| ctx.file_len.and_then(|_| zip::is_zip_format(ctx)))
 }
 
 /// Gaps shown in the description before the rest are counted.
@@ -211,6 +129,7 @@ mod tests {
     use super::*;
     use crate::context::MAX_CONTENT_BYTES;
     use crate::model::{Recommendation, ScanCompleteness};
+    use crate::rules::helpers::container_kind::{Anchor, IMAGE_FORMATS};
     use crate::scan::scan_context;
     use crate::test_support::{sparse_temp_file, write_at, TempDir};
 
@@ -302,38 +221,6 @@ mod tests {
             let sig = UninspectedContainerRule.evaluate(&ctx).unwrap().unwrap();
             assert!(sig.description.starts_with(&format!("disk image ({name})")));
         }
-    }
-
-    #[test]
-    fn near_misses_are_not_disk_images() {
-        let cases: &[(usize, &[u8])] = &[
-            (0, b"encrcdsb"),
-            (0, b"spro"),
-            (512, b"EFI PARU"),
-            (32, b"NXSC"),
-            (1024, b"H+\x00\x05"),
-            (1024, b"HX\x00\x04"),
-            (1024, b"H+\x00\x03"),
-            (0x8001, b"CD002"),
-        ];
-        for &(at, magic) in cases {
-            let ctx = with_magic_at(0x9000, at, magic);
-            assert_eq!(format_of(&ctx), None, "{magic:?} at {at}");
-        }
-    }
-
-    #[test]
-    fn buffers_too_short_for_a_probe_are_not_disk_images() {
-        // Magic ends exactly at the buffer end vs. one byte short of it.
-        assert_eq!(
-            format_of(&with_magic_at(0x8001 + 5, 0x8001, b"CD001")),
-            Some("ISO 9660")
-        );
-        let mut short = vec![0u8; 0x8001 + 4];
-        short[0x8001..].copy_from_slice(b"CD00");
-        assert_eq!(format_of(&embedded(short)), None);
-        assert_eq!(format_of(&embedded(b"EFI PART".to_vec())), None);
-        assert_eq!(format_of(&embedded(Vec::new())), None);
     }
 
     #[test]
