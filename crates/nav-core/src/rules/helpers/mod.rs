@@ -1,5 +1,6 @@
 //! Code shared by rules in more than one family; one module per job.
 
+pub(crate) mod codesign_dv;
 pub(crate) mod codesign_tool;
 pub(crate) mod container_kind;
 pub(crate) mod launchd_path;
