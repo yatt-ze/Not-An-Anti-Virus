@@ -417,9 +417,11 @@ fn run_signer_check(ctx: &ScanContext) -> Result<SignerCheck, RuleOutcome> {
 /// signature, so there is no certificate to revoke and no spawn is needed.
 /// Any doubt (unparsed, incomplete, signature present) is `false`.
 fn pkg_is_unsigned(ctx: &ScanContext, content: &[u8]) -> bool {
-    let Some(archive) =
-        super::package::parse_within(ctx, content, &crate::xar::XarLimits::default())
-    else {
+    let Some(archive) = crate::rules::helpers::xar_parse::parse_within(
+        ctx,
+        content,
+        &crate::xar::XarLimits::default(),
+    ) else {
         return false;
     };
     let source_len = ctx.file_len.unwrap_or(content.len() as u64);

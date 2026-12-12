@@ -21,6 +21,7 @@ use crate::context::{MemberLabel, ScanContext};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
 use crate::rules::helpers::container_kind::unread_container_reasons;
 use crate::rules::helpers::shown::shown_text;
+use crate::rules::helpers::xar_parse::parse_within;
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
 use crate::zip::ZipLimits;
@@ -36,26 +37,6 @@ use distribution::*;
 pub use installer_script_suspicious::InstallerScriptRule;
 use scripts::*;
 pub use unsigned_installer_package::UnsignedPackageRule;
-
-/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
-/// work charged to `ctx`.
-pub(super) fn parse_within(
-    ctx: &ScanContext,
-    content: &[u8],
-    limits: &xar::XarLimits,
-) -> Option<xar::XarArchive> {
-    let (max_toc_bytes, lowered) = ctx.decode_cap(limits.max_toc_bytes);
-    let limits = xar::XarLimits {
-        max_toc_bytes,
-        ..*limits
-    };
-    let archive = xar::parse(content, &limits)?;
-    ctx.add_decoded(archive.toc_bytes);
-    if lowered && !archive.is_complete() {
-        ctx.note_allowance_hit();
-    }
-    Some(archive)
-}
 
 /// A `Scripts` or `Distribution` TOC entry; `nested` if it is read with
 /// `read_entry_nested`, and `cost` is the allowance needed to read its input

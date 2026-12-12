@@ -17,6 +17,7 @@ use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::plist::{self, PlistValue};
+use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
 use crate::rules::helpers::shown::shown_text;
 
 /// Weight ceiling for this rule's single signal — comfortably in `Notify`
@@ -396,22 +397,6 @@ fn truthy(v: Option<&PlistValue>) -> bool {
 /// container sits doesn't count (#400, #420).
 fn name_path(ctx: &ScanContext) -> &Path {
     ctx.member_name.as_deref().unwrap_or(&ctx.path)
-}
-
-/// Is `path` something we'd expect to *be* a plist — so a parse failure is a
-/// coverage gap rather than a non-match?
-pub(crate) fn looks_like_plist_target(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("plist"))
-        || in_launchd_dir(path)
-}
-
-/// True if any component of `path` is `LaunchAgents` or `LaunchDaemons`.
-pub(crate) fn in_launchd_dir(path: &Path) -> bool {
-    path.components().any(|c| {
-        let s = c.as_os_str().to_string_lossy();
-        s == "LaunchAgents" || s == "LaunchDaemons"
-    })
 }
 
 /// If the job plist itself is sitting somewhere transient rather than in an
