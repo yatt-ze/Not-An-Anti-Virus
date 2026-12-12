@@ -20,13 +20,15 @@ use crate::formats::bytes::{be_u16, be_u32, be_u64};
 use crate::formats::decode::DecodeError;
 use crate::formats::inflate;
 
+mod budget;
 mod entry;
 mod toc;
 
 use entry::{decode_entry, held_entry};
 use toc::walk_toc;
 
-pub use entry::{entry_allowance, entry_cost, NestedEntry, NestedRead, NestedSink, ReadBudget};
+pub use budget::ReadBudget;
+pub use entry::{entry_allowance, entry_cost, NestedEntry, NestedRead, NestedSink};
 
 /// `xar!`, read big-endian.
 const XAR_MAGIC: u32 = 0x7861_7221;
