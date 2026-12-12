@@ -5,6 +5,8 @@ use crate::formats::decode::DecodeError;
 use crate::formats::inflate;
 use std::borrow::Cow;
 
+#[cfg(doc)]
+use super::ReadBudget;
 use super::{XarArchive, XarEntryError, XarFile, XarLimits};
 
 /// Where `file`'s bytes lie in `src`: absolute start and length. `OutOfRange`
@@ -145,7 +147,7 @@ pub(super) fn is_xz(raw: &[u8]) -> bool {
     raw.starts_with(&[0xFD, b'7', b'z', b'X', b'Z', 0x00])
 }
 
-/// What [`ReadBudget::read_entry_partial`](super::ReadBudget::read_entry_partial) charges for `file`'s input: its heap
+/// What [`ReadBudget::read_entry_partial`] charges for `file`'s input: its heap
 /// length, or for a bzip2 stream at least one block of its declared size.
 /// `Err` for an entry that cannot be located, or is xz (reading it costs
 /// nothing). `data` as for [`read_entry`](super::read_entry).
@@ -181,9 +183,9 @@ pub(super) fn may_nest(raw: &[u8]) -> bool {
 }
 
 /// The allowance a read of `file` needs to take all its input: [`entry_cost`]
-/// times 3 for a [`ReadBudget::read_entry_nested`](super::ReadBudget::read_entry_nested) read of a zlib entry
+/// times 3 for a [`ReadBudget::read_entry_nested`] read of a zlib entry
 /// (`nested`), else times 2. Errors as `entry_cost`; `data` as for
-/// [`read_entry`](super::read_entry) ([`ReadBudget::entry_allowance`](super::ReadBudget::entry_allowance) probes past a prefix).
+/// [`read_entry`](super::read_entry) ([`ReadBudget::entry_allowance`] probes past a prefix).
 pub fn entry_allowance(
     data: &[u8],
     archive: &XarArchive,
@@ -213,7 +215,7 @@ pub(super) fn decode_entry(
     decoded.result.map(|gap| (bytes, gap))
 }
 
-/// Where [`ReadBudget::read_entry_nested`](super::ReadBudget::read_entry_nested) sends what it decodes.
+/// Where [`ReadBudget::read_entry_nested`] sends what it decodes.
 pub trait NestedSink {
     /// The decoded entry, or the first member of a gzip inside it, in order;
     /// if none of that member decoded, the gzip's bytes from where its decoder
@@ -226,12 +228,12 @@ pub trait NestedSink {
     fn later_from_entry(&mut self) {}
 }
 
-/// A [`ReadBudget::read_entry_partial_nested`](super::ReadBudget::read_entry_partial_nested) result.
+/// A [`ReadBudget::read_entry_partial_nested`] result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestedRead<'d> {
     /// Why the outer output is not the whole entry or first member, if it is not.
     pub gap: Option<XarEntryError>,
-    /// The outer output when it is a gzip, held for [`ReadBudget::decode_nested`](super::ReadBudget::decode_nested);
+    /// The outer output when it is a gzip, held for [`ReadBudget::decode_nested`];
     /// otherwise `None`, and the output went to [`NestedSink::first`].
     pub held: Option<Vec<u8>>,
     /// Bytes the outer read decoded, held or sent.
@@ -250,7 +252,7 @@ impl NestedRead<'_> {
     }
 }
 
-/// A [`ReadBudget::read_entry_nested`](super::ReadBudget::read_entry_nested) result; the bytes went to the sink.
+/// A [`ReadBudget::read_entry_nested`] result; the bytes went to the sink.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestedEntry {
     /// The nested gzip's input past where it failed, when some of it decoded;
@@ -401,7 +403,7 @@ pub(super) fn stopped_by_share(err: Option<DecodeError>, below_max: bool, capped
 pub(super) const HELD_ENTRY_MULTIPLE: usize = 4;
 
 /// Routes a nested read's outer output: held, up to a cap, when it opens with
-/// gzip magic (a layer for [`ReadBudget::decode_nested`](super::ReadBudget::decode_nested)), else passed to
+/// gzip magic (a layer for [`ReadBudget::decode_nested`]), else passed to
 /// [`NestedSink::first`].
 pub(super) enum Route {
     /// Fewer than two bytes seen.

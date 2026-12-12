@@ -3,6 +3,8 @@ use super::entry::{
     CachedProbe, Caps, Head, NestedEntry, NestedRead, NestedSink, Probe, Route,
     HELD_ENTRY_MULTIPLE, PROBE_LEN,
 };
+#[cfg(doc)]
+use super::entry_allowance;
 use super::{XarArchive, XarEntryError, XarFile, XarLimits};
 use crate::engine::budget::ShareBudget;
 use crate::engine::context::MAX_RANGE_READ;
@@ -43,7 +45,7 @@ impl ReadBudget {
         }
     }
 
-    /// [`entry_allowance`](super::entry_allowance) for an entry anywhere in `src`: its leading bytes
+    /// [`entry_allowance`] for an entry anywhere in `src`: its leading bytes
     /// are probed past `src.held_len()` if need be, as [`ReadBudget::charge`]d
     /// disk reads. `BudgetExceeded` if the allowance cannot pay for the probe.
     pub fn entry_allowance(
@@ -148,7 +150,7 @@ impl ReadBudget {
 
     /// Gives the next entry an equal share of what remains. `entries_left`
     /// counts it and every entry still to come. Call once before each entry,
-    /// cheapest ([`entry_allowance`](super::entry_allowance)) first, so unused allowance carries to later ones.
+    /// cheapest ([`entry_allowance`]) first, so unused allowance carries to later ones.
     pub fn start_entry(&mut self, entries_left: usize) {
         self.start_share(entries_left);
     }
@@ -205,7 +207,7 @@ impl ReadBudget {
     /// `max_entry_bytes`: the allowance and inflate's work cap stop it. A
     /// bzip2 entry's output is still cut there, and a held gzip at four times
     /// it ([`ReadBudget::last_cut_at_limit`]). `Err` as `read_entry_partial`,
-    /// with nothing sent. Sort such entries by [`entry_allowance`](super::entry_allowance) with
+    /// with nothing sent. Sort such entries by [`entry_allowance`] with
     /// `nested` set.
     pub fn read_entry_nested(
         &mut self,
