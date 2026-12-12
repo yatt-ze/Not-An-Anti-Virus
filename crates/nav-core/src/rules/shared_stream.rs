@@ -4,9 +4,10 @@
 
 use std::ops::Range;
 
-use super::entropy::{self, TextEntropy};
 use super::text_scan::{self, Hits};
 use crate::context::ScanContext;
+use crate::rules::helpers::entropy::TextEntropy;
+use crate::rules::helpers::macho_ranges::streamed_ranges;
 
 /// What the shared pass produced: the strings `Hits`, and one entropy
 /// accumulator per Mach-O range that extends past the prefix.
@@ -50,7 +51,7 @@ fn run(ctx: &ScanContext) -> Option<SharedStream> {
         return None;
     }
     let held = ctx.content.as_ref()?.len() as u64;
-    let mut ranges: Vec<RangeFeed> = entropy::streamed_ranges(ctx)?
+    let mut ranges: Vec<RangeFeed> = streamed_ranges(ctx)?
         .into_iter()
         .filter(|range| range.end > held)
         .map(|range| RangeFeed {

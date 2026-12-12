@@ -12,15 +12,20 @@
 //!   well-formed, whole PNG the raw check skips compressed chunk payloads.
 //! - **any other opaque binary**: not scored — expected to be high-entropy.
 
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::{Rule, RuleOutcome};
 use crate::base64;
-use crate::context::{ScanContext, MAX_STREAM_BYTES};
+use crate::context::ScanContext;
 use crate::macho;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::png;
+use crate::rules::helpers::entropy::{
+    miller_madow_entropy, shannon_entropy, TextEntropy, WINDOW_BLOCK_BYTES,
+};
+use crate::rules::helpers::macho_ranges::{
+    budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
+};
 use crate::source::ByteSource;
 use crate::textclass::{classify_text, TextClass, BINARY_MAGICS, MIN_SAMPLE_BYTES};
 
@@ -41,52 +46,8 @@ const TEXT_ELEVATED_WEIGHT: i32 = 4;
 /// Weight of a whole `__TEXT` section at or above [`TEXT_PACKED_THRESHOLD`].
 const TEXT_PACKED_WEIGHT: i32 = 15;
 
-/// Smallest file range a payload region may have, and so the window size
-/// it is scored on (§5.2, #67).
-const PAYLOAD_MIN_BYTES: u64 = 64 * 1024;
-
-/// Most payload regions measured per file; the rest count as left out (§11.9).
-const MAX_PAYLOAD_REGIONS: usize = 4096;
-
 /// A payload region's window entropy needs at least this to fire.
 const PAYLOAD_WINDOW_THRESHOLD: f64 = TEXT_PACKED_THRESHOLD;
-
-/// Weight of a payload region in a writable+executable segment, or in a
-/// non-standard segment beside a much smaller `__text` (§5.2, #67).
-const PAYLOAD_STRUCTURAL_WEIGHT: i32 = 15;
-
-/// Weight of a payload region with only one of the three shape qualifiers:
-/// corroboration-only (§5.2, #67).
-const PAYLOAD_CORROBORATING_WEIGHT: i32 = 4;
-
-/// A region is "small text" shaped when `__text` is under 1/N of its size.
-const PAYLOAD_TEXT_RATIO: u64 = 4;
-
-/// Non-executable segments with these names are never measured as payload;
-/// an executable one is not exempt (§5.2, #67).
-const PAYLOAD_EXCLUDED_SEGMENTS: &[&[u8]] = &[b"__PAGEZERO", b"__LINKEDIT", b"__DWARF", b"__LLVM"];
-
-/// Segment names a toolchain emits; any other name is "non-standard".
-const STANDARD_SEGMENTS: &[&[u8]] = &[
-    b"__PAGEZERO",
-    b"__TEXT",
-    b"__DATA",
-    b"__DATA_CONST",
-    b"__DATA_DIRTY",
-    b"__AUTH",
-    b"__AUTH_CONST",
-    b"__OBJC",
-    b"__IMPORT",
-    b"__LINKEDIT",
-    b"__DWARF",
-    b"__LLVM",
-    b"__CTF",
-    b"__RESTRICT",
-];
-
-/// Block size for window scoring: a window is two consecutive blocks (64 KiB,
-/// stride one block), aligned to the start of the scored range.
-const WINDOW_BLOCK_BYTES: usize = 32 * 1024;
 
 /// A base64 run shorter than this (alphabet characters, `=` and line breaks
 /// not counted) is too small to be a meaningful embedded payload rather than
@@ -200,258 +161,6 @@ fn declares_range_past_a_non_authoritative_capture(
                 .iter()
                 .any(|r| r.range.end > file_len)
     })
-}
-
-/// A non-`__text` region measured for a packed payload (§5.2, #67).
-#[derive(Clone, Debug)]
-struct PayloadRegion {
-    /// Absolute file range, unclipped; at least [`PAYLOAD_MIN_BYTES`].
-    range: Range<u64>,
-    /// The segment's `initprot` has both write and execute.
-    writable_executable: bool,
-    /// The segment name is not a standard one.
-    non_standard: bool,
-    /// `__text` is under 1/[`PAYLOAD_TEXT_RATIO`] of the region.
-    small_text: bool,
-    /// Escaped `__SEG` or `__SEG,__sect`, safe to embed in a description.
-    label: String,
-    /// Length of the image's clipped `__text` outside this region.
-    text_len: u64,
-}
-
-impl PayloadRegion {
-    /// Whether this region's qualifiers can reach
-    /// [`PAYLOAD_STRUCTURAL_WEIGHT`].
-    fn is_structural(&self) -> bool {
-        self.writable_executable || (self.non_standard && self.small_text)
-    }
-
-    fn weight(&self) -> i32 {
-        if self.is_structural() {
-            PAYLOAD_STRUCTURAL_WEIGHT
-        } else {
-            PAYLOAD_CORROBORATING_WEIGHT
-        }
-    }
-
-    fn describe(&self, window: f64) -> String {
-        let len = self.range.end - self.range.start;
-        let kib = PAYLOAD_MIN_BYTES / 1024;
-        let measured = format!("window entropy: {window:.2} bits/byte over {kib} KiB");
-        let label = &self.label;
-        if self.writable_executable {
-            format!("high-entropy payload in writable+executable segment {label} ({measured}; segment {len} bytes)")
-        } else if self.non_standard {
-            format!("high-entropy payload in non-standard segment {label} ({measured}; segment {len} bytes)")
-        } else if let Some(ratio) = len.checked_div(self.text_len) {
-            format!(
-                "high-entropy section {label} {ratio}x the size of __text — consistent with an unpacking stub and payload ({measured}; section {len} bytes)"
-            )
-        } else {
-            format!("high-entropy section {label} with no __text — consistent with an unpacking stub and payload ({measured}; section {len} bytes)")
-        }
-    }
-}
-
-/// Render a raw NUL-padded 16-byte name: stops at the first NUL, and
-/// escapes anything but printable ASCII, percent-encoding the description
-/// delimiters via [`crate::rules::helpers::shown::push_delimiter`] (names are attacker-controlled).
-fn escaped_name(raw: &[u8; 16]) -> String {
-    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    let mut out = String::new();
-    for c in String::from_utf8_lossy(&raw[..end]).chars() {
-        if crate::rules::helpers::shown::push_delimiter(&mut out, c) {
-            continue;
-        }
-        if (c.is_ascii_graphic() || c == ' ') && c != '"' && c != '\\' {
-            out.push(c);
-        } else {
-            out.extend(c.escape_default());
-        }
-    }
-    out
-}
-
-/// The image's regions worth measuring for a packed payload: each of at
-/// least [`PAYLOAD_MIN_BYTES`] with at least one shape qualifier — a
-/// writable+executable segment, a non-standard segment name, or a `__text`
-/// much smaller than the region (§5.2, #67).
-fn payload_regions(ctx: &ScanContext, image: &macho::MachOImage) -> Vec<PayloadRegion> {
-    // An object file is never loaded; its single unnamed rwx segment is normal.
-    if image.filetype == macho::MH_OBJECT {
-        return Vec::new();
-    }
-    // EOF-clipped, and per region minus its overlap with the region: a
-    // declared-huge `__text` header must not hide a small stub.
-    let text = image
-        .text_range
-        .clone()
-        .map(|r| clip_to_file_len(ctx, r))
-        .unwrap_or(0..0);
-    let mut out = Vec::new();
-    let mut push = |range: &Range<u64>,
-                    writable_executable: bool,
-                    non_standard: bool,
-                    label: &dyn Fn() -> String| {
-        let len = range.end - range.start;
-        let overlap = text
-            .end
-            .min(range.end)
-            .saturating_sub(text.start.max(range.start));
-        let text_len = text.end - text.start - overlap;
-        let small_text = text_len.saturating_mul(PAYLOAD_TEXT_RATIO) < len;
-        if len >= PAYLOAD_MIN_BYTES && (writable_executable || non_standard || small_text) {
-            out.push(PayloadRegion {
-                range: range.clone(),
-                writable_executable,
-                non_standard,
-                small_text,
-                label: label(),
-                text_len,
-            });
-        }
-    };
-    for seg in &image.segments {
-        if seg.initprot & macho::VM_PROT_EXECUTE == 0
-            && PAYLOAD_EXCLUDED_SEGMENTS.iter().any(|n| seg.is_named(n))
-        {
-            continue;
-        }
-        let seg_label = || escaped_name(&seg.name);
-        let non_standard = !STANDARD_SEGMENTS.iter().any(|n| seg.is_named(n));
-        let wx = seg.initprot & (macho::VM_PROT_WRITE | macho::VM_PROT_EXECUTE)
-            == (macho::VM_PROT_WRITE | macho::VM_PROT_EXECUTE);
-        if wx || non_standard {
-            if let Some(range) = &seg.file_range {
-                push(range, wx, non_standard, &seg_label);
-            }
-        } else if seg.sections.is_empty() {
-            // A section-less segment that is itself the `__text` fallback.
-            if let Some(range) = seg
-                .file_range
-                .as_ref()
-                .filter(|r| image.text_range.as_ref() != Some(*r))
-            {
-                push(range, false, false, &seg_label);
-            }
-        } else {
-            for sect in &seg.sections {
-                let Some(range) = &sect.file_range else {
-                    continue;
-                };
-                if image.text_range.as_ref() == Some(range) {
-                    continue;
-                }
-                let label = || format!("{},{}", seg_label(), escaped_name(&sect.name));
-                push(range, false, false, &label);
-            }
-        }
-    }
-    out
-}
-
-/// One range to score: a `__text` range (`None`) or a payload region.
-type Candidate = (Option<PayloadRegion>, Range<u64>);
-
-/// Decide which ranges get scored under one `MAX_STREAM_BYTES` budget for
-/// the whole file (§5.2): every image's `__text`, then payload regions that
-/// could reach [`PAYLOAD_STRUCTURAL_WEIGHT`], then the other payload
-/// regions; each group resident-first and deduped by EOF-clipped absolute
-/// range. A range that fits the remaining budget is included whole, else
-/// only its resident part (inside `ctx`'s held content) if that fits, else
-/// it is skipped. Returns the included candidates (with the clipped or
-/// resident range) and whether every non-empty range was included whole.
-/// More than [`MAX_PAYLOAD_REGIONS`] distinct payload regions leaves the
-/// rest out (`false`). Shared by evaluate and `covers_truncation` so they
-/// can't disagree.
-fn budgeted_ranges(ctx: &ScanContext, images: &[macho::MachOImage]) -> (Vec<Candidate>, bool) {
-    let held = ctx.content.as_ref().map_or(0, |c| c.len() as u64);
-    let mut seen = HashSet::new();
-    let mut texts: Vec<Candidate> = Vec::new();
-    // Payload regions deduped by clipped range, keeping the heaviest.
-    let mut payloads: Vec<Candidate> = Vec::new();
-    let mut payload_index: HashMap<(u64, u64), usize> = HashMap::new();
-    let mut capped = false;
-    for image in images {
-        if let Some(range) = image.text_range.clone() {
-            let range = clip_to_file_len(ctx, range);
-            if !range.is_empty() && seen.insert((false, range.start, range.end)) {
-                texts.push((None, range));
-            }
-        }
-        for region in payload_regions(ctx, image) {
-            let range = clip_to_file_len(ctx, region.range.clone());
-            if range.is_empty() {
-                continue;
-            }
-            match payload_index.get(&(range.start, range.end)) {
-                Some(&i) => {
-                    let existing = &mut payloads[i].0;
-                    if existing
-                        .as_ref()
-                        .is_some_and(|e| region.weight() > e.weight())
-                    {
-                        *existing = Some(region);
-                    }
-                }
-                None if payloads.len() >= MAX_PAYLOAD_REGIONS => capped = true,
-                None => {
-                    payload_index.insert((range.start, range.end), payloads.len());
-                    payloads.push((Some(region), range));
-                }
-            }
-        }
-    }
-    // Fully resident ranges first, so a decoy that spends the whole budget
-    // on streamed bytes can't crowd them out.
-    texts.sort_by_key(|(_, range)| range.end > held);
-    payloads.sort_by_key(|(region, range)| {
-        (
-            !region.as_ref().is_some_and(PayloadRegion::is_structural),
-            range.end > held,
-        )
-    });
-    for (_, range) in &payloads {
-        seen.insert((true, range.start, range.end));
-    }
-    let mut included = Vec::new();
-    let mut total = 0u64;
-    let mut all_scored = !capped;
-    for (region, range) in texts.into_iter().chain(payloads) {
-        let is_payload = region.is_some();
-        let remaining = MAX_STREAM_BYTES - total;
-        let mut chosen = range.clone();
-        if chosen.end - chosen.start > remaining {
-            all_scored = false;
-            chosen = range.start.min(held)..range.end.min(held);
-            if chosen.is_empty()
-                || chosen.end - chosen.start > remaining
-                || (chosen != range && !seen.insert((is_payload, chosen.start, chosen.end)))
-            {
-                continue;
-            }
-        }
-        total += chosen.end - chosen.start;
-        included.push((region, chosen));
-    }
-    (included, all_scored)
-}
-
-/// The ranges `evaluate` would score for a Mach-O, or `None` when it
-/// wouldn't take the Mach-O path (empty/unread content, zip members, no
-/// walkable image). Used by the shared stream (§11.12).
-pub(super) fn streamed_ranges(ctx: &ScanContext) -> Option<Vec<Range<u64>>> {
-    if ctx.content.as_ref().is_none_or(Vec::is_empty)
-        || crate::rules::helpers::zip_inspection::scored_through_members(ctx)
-    {
-        return None;
-    }
-    let images = &ctx.macho().images;
-    if images.is_empty() {
-        return None;
-    }
-    let (included, _) = budgeted_ranges(ctx, images);
-    Some(included.into_iter().map(|(_, range)| range).collect())
 }
 
 impl HighEntropyRule {
@@ -1108,93 +817,6 @@ fn data_uri_magic(mime: &[u8]) -> Option<&'static [u8]> {
         .map(|&(_, magic)| magic)
 }
 
-/// Clip `range`'s end to `ctx`'s real length — tolerates a section size
-/// claiming bytes past EOF. Never returns a range with `end < start`.
-fn clip_to_file_len(ctx: &ScanContext, range: Range<u64>) -> Range<u64> {
-    let file_len = ctx.file_len.unwrap_or(0);
-    let end = range.end.min(file_len).max(range.start);
-    range.start..end
-}
-
-/// Accumulates a `__TEXT` range's whole-range histogram and the highest
-/// Miller–Madow entropy over its 64 KiB windows ([`WINDOW_BLOCK_BYTES`]).
-/// Results do not depend on how the bytes are split across `feed` calls.
-#[derive(Clone)]
-pub(super) struct TextEntropy {
-    counts: [u64; 256],
-    len: u64,
-    block: [u64; 256],
-    block_len: usize,
-    prev: Option<[u64; 256]>,
-    max_window: Option<f64>,
-}
-
-impl TextEntropy {
-    pub(super) fn new() -> Self {
-        Self {
-            counts: [0; 256],
-            len: 0,
-            block: [0; 256],
-            block_len: 0,
-            prev: None,
-            max_window: None,
-        }
-    }
-
-    pub(super) fn feed(&mut self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            let take = bytes.len().min(WINDOW_BLOCK_BYTES - self.block_len);
-            let (head, rest) = bytes.split_at(take);
-            for &b in head {
-                self.block[b as usize] += 1;
-            }
-            self.block_len += take;
-            self.len += take as u64;
-            bytes = rest;
-            if self.block_len == WINDOW_BLOCK_BYTES {
-                self.score_window();
-                for (c, b) in self.counts.iter_mut().zip(self.block.iter()) {
-                    *c += *b;
-                }
-                self.prev = Some(self.block);
-                self.block = [0; 256];
-                self.block_len = 0;
-            }
-        }
-    }
-
-    /// Score the previous block plus the current (possibly partial) one.
-    fn score_window(&mut self) {
-        let Some(prev) = &self.prev else { return };
-        let mut window = *prev;
-        for (w, b) in window.iter_mut().zip(self.block.iter()) {
-            *w += *b;
-        }
-        let total = WINDOW_BLOCK_BYTES as u64 + self.block_len as u64;
-        let e = miller_madow_entropy(&window, total);
-        self.max_window = Some(self.max_window.map_or(e, |m| m.max(e)));
-    }
-
-    /// Returns the whole-range histogram, its length, and the best window
-    /// entropy (`None` under two blocks).
-    fn finish(mut self) -> ([u64; 256], u64, Option<f64>) {
-        if self.block_len > 0 {
-            if self.len >= 2 * WINDOW_BLOCK_BYTES as u64 {
-                self.score_window();
-            }
-            for (c, b) in self.counts.iter_mut().zip(self.block.iter()) {
-                *c += *b;
-            }
-        }
-        let max_window = if self.len >= 2 * WINDOW_BLOCK_BYTES as u64 {
-            self.max_window
-        } else {
-            None
-        };
-        (self.counts, self.len, max_window)
-    }
-}
-
 /// `content`'s bytes outside a well-formed PNG's compressed-by-design
 /// payloads (§5.2). `None` if `content` is not a well-formed PNG or holds
 /// only part of the file.
@@ -1212,50 +834,17 @@ fn outside_png_payloads(ctx: &ScanContext, content: &[u8]) -> Option<Vec<u8>> {
     Some(rest)
 }
 
-fn shannon_entropy(data: &[u8]) -> f64 {
-    let mut counts = [0u64; 256];
-    for &b in data {
-        counts[b as usize] += 1;
-    }
-    entropy_from_histogram(&counts, data.len() as u64)
-}
-
-/// Shannon entropy (bits/byte) of a byte distribution given as a 256-bucket
-/// histogram plus its total count — the shared core [`shannon_entropy`] and
-/// the streamed Mach-O path both use, so they can't disagree.
-fn entropy_from_histogram(counts: &[u64; 256], total: u64) -> f64 {
-    if total == 0 {
-        return 0.0;
-    }
-    let len = total as f64;
-    counts
-        .iter()
-        .filter(|&&c| c > 0)
-        .map(|&c| {
-            let p = c as f64 / len;
-            -p * p.log2()
-        })
-        .sum()
-}
-
-/// [`entropy_from_histogram`] plus the Miller-Madow bias correction
-/// `(K - 1) / (2 N ln 2)` (K distinct values seen, N samples): plug-in
-/// entropy reads low on small samples, so a short packed `__text` would
-/// otherwise miss the packed tier.
-fn miller_madow_entropy(counts: &[u64; 256], total: u64) -> f64 {
-    if total == 0 {
-        return 0.0;
-    }
-    let distinct = counts.iter().filter(|&&c| c > 0).count() as f64;
-    entropy_from_histogram(counts, total)
-        + (distinct - 1.0) / (2.0 * total as f64 * std::f64::consts::LN_2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::MAX_CONTENT_BYTES;
+
+    use crate::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES};
+    use crate::rules::helpers::macho_ranges::{
+        escaped_name, MAX_PAYLOAD_REGIONS, PAYLOAD_MIN_BYTES, PAYLOAD_STRUCTURAL_WEIGHT,
+    };
+
     use crate::test_support::write_temp_file;
+
     use std::path::{Path, PathBuf};
 
     /// `total_len` high-entropy bytes, starting with `magic` — for building
@@ -1268,39 +857,6 @@ mod tests {
 
     fn high_entropy_blob(len: usize) -> Vec<u8> {
         crate::test_support::xorshift_bytes(len)
-    }
-
-    #[test]
-    fn zero_bytes_all_same_is_low_entropy() {
-        let data = vec![0u8; 4096];
-        assert!(shannon_entropy(&data) < 1.0);
-    }
-
-    #[test]
-    fn uniform_random_bytes_are_high_entropy() {
-        assert!(shannon_entropy(&high_entropy_blob(65536)) > 7.5);
-    }
-
-    /// The histogram helper backing the streamed path must agree exactly
-    /// with the whole-buffer helper it now shares its core with.
-    #[test]
-    fn histogram_entropy_matches_shannon_entropy() {
-        let cycled_256: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
-        for data in [
-            vec![0u8; 4096],
-            cycled_256,
-            high_entropy_blob(65536),
-            Vec::new(),
-        ] {
-            let mut counts = [0u64; 256];
-            for &b in &data {
-                counts[b as usize] += 1;
-            }
-            assert_eq!(
-                entropy_from_histogram(&counts, data.len() as u64),
-                shannon_entropy(&data)
-            );
-        }
     }
 
     /// Uniform over the first `symbols` byte values: entropy is exactly
@@ -2730,6 +2286,7 @@ mod tests {
     use crate::macho::tests_support::{build_segments, seg, SegSpec};
 
     const TEXT_OFF: u64 = 0x1000;
+
     /// Default payload offset, past any `__text` of up to 0x1F000 bytes.
     const PAYLOAD_AT: u64 = 0x20000;
 
