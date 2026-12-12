@@ -7,15 +7,23 @@
 
 #[cfg(target_os = "macos")]
 use std::ffi::OsStr;
-use std::time::Duration;
 
 use super::{Rule, RuleOutcome};
 use crate::bundle_signals::{SigningKind, SigningSummary};
 use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED, CS_RUNTIME};
+use crate::macho::CS_RUNTIME;
 #[cfg(target_os = "macos")]
 use crate::process;
 use crate::process::Captured;
+use crate::rules::helpers::codesign_dv::{
+    classify_dv, code_directory_flags, reports_unsigned_slice, run_codesign_dv,
+    single_code_directory_line, slice_status, DvStatus,
+};
+#[cfg(target_os = "macos")]
+use crate::rules::helpers::codesign_tool::{run_anchor_verify, APPLE_GENERIC, CODESIGN};
+#[cfg(target_os = "macos")]
+use crate::rules::helpers::system_tool::run_tool;
+use crate::rules::helpers::system_tool::{complete_stderr, path_is_line_safe};
 
 mod adhoc_signed_binary;
 mod invalid_code_signature;
@@ -26,62 +34,19 @@ mod unanchored_signing_identity;
 mod unsigned_binary;
 
 pub use adhoc_signed_binary::AdHocSignedRule;
-use adhoc_signed_binary::{ADHOC_MANUAL_DESCRIPTION, ADHOC_MANUAL_WEIGHT};
 pub use invalid_code_signature::InvalidSignatureRule;
 pub use notarized_binary::NotarizedRule;
 pub use revoked_code_signature::RevokedSignatureRule;
 pub use signed_not_notarized::UnnotarizedSignedRule;
 pub use unanchored_signing_identity::UnanchoredIdentityRule;
 pub use unsigned_binary::UnsignedBinaryRule;
-use unsigned_binary::{UNSIGNED_DESCRIPTION, UNSIGNED_WEIGHT};
-
-/// What `codesign -dv` says about a code object's signature. Doesn't yet say
-/// anything about revocation or notarization — those are separate checks
-/// layered on top of `Signed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DvStatus {
-    Unsigned,
-    /// Ad-hoc, self-applied by hand (`codesign -s -`) — carries no identity.
-    AdHocManual,
-    /// Ad-hoc, but stamped on automatically by the linker at build time.
-    /// Every Apple Silicon binary gets one of these; it says nothing about
-    /// provenance and must not be scored the same as a manual ad-hoc sign.
-    AdHocLinkerSigned,
-    /// A real (non-ad-hoc) identity — Developer ID, Apple, or otherwise.
-    Signed,
-}
 
 /// System tools run by absolute path, so a hostile `PATH` cannot substitute
 /// them (§11.10).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use them
-const CODESIGN: &str = "/usr/bin/codesign";
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SPCTL: &str = "/usr/sbin/spctl";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PKGUTIL: &str = "/usr/sbin/pkgutil";
-
-/// Wall-clock limit on each `codesign`/`spctl` spawn (§11.12). Slowest
-/// measured run was 10.3 s (Xcode, `--verify --deep`); the rest is headroom
-/// for parallel jobs and a cold revocation cache.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Runs `program` with [`TOOL_TIMEOUT`] and the capture cap; `None` if it
-/// could not be spawned.
-#[cfg(target_os = "macos")]
-fn run_tool(program: &str, args: &[&OsStr]) -> Option<Captured> {
-    process::run_capped(program, args, TOOL_TIMEOUT, None).ok()
-}
-
-/// A tool's stderr, or `None` ("couldn't check", §11.8) if it timed out or
-/// its stderr was cut: a partial report must never be classified.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn complete_stderr(out: &Captured) -> Option<String> {
-    if out.timed_out || out.stderr_cut {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stderr).into_owned())
-}
 
 /// `codesign --verify` / `spctl` report: the whole stderr or `NotApplicable`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -91,14 +56,6 @@ fn stderr_report(out: Option<Captured>) -> Result<String, RuleOutcome> {
         .ok_or(RuleOutcome::NotApplicable)
 }
 
-/// `codesign -dv` report: exit success plus the whole stderr, or `NotApplicable`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn dv_report(out: Option<Captured>) -> Result<(bool, String), RuleOutcome> {
-    let out = out.ok_or(RuleOutcome::NotApplicable)?;
-    let stderr = complete_stderr(&out).ok_or(RuleOutcome::NotApplicable)?;
-    Ok((out.success(), stderr))
-}
-
 /// Signer-check report: exit code (`None` if signalled) plus the whole
 /// stderr. Outer `None` is "couldn't check" (§11.8).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -106,161 +63,6 @@ fn signer_report(out: Option<Captured>) -> Option<(Option<i32>, String)> {
     let out = out?;
     let stderr = complete_stderr(&out)?;
     Some((out.status.and_then(|s| s.code()), stderr))
-}
-
-/// Exit code of the strict anchor check; `None` (not verified) on a timeout
-/// or a signal. Only the exit code is read, so a cut stderr doesn't matter.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn anchor_exit_code(out: Option<Captured>) -> Option<i32> {
-    let out = out?;
-    if out.timed_out {
-        return None;
-    }
-    out.status?.code()
-}
-
-/// False if `path`'s string form contains a newline or carriage return. Both
-/// `codesign` and `spctl` echo the scanned path back into the stderr we parse
-/// line-anchored; a path containing a line break could forge an extra line
-/// (e.g. a fake `source=` or `CodeDirectory` line) (§11.9/#31). Callers treat
-/// a `false` result as "couldn't check" (§11.8), never "clean".
-fn path_is_line_safe(path: &std::path::Path) -> bool {
-    let s = path.to_string_lossy();
-    !s.contains('\n') && !s.contains('\r')
-}
-
-/// Finds the sole line in `codesign -dv --verbose=4` output that starts with
-/// `CodeDirectory `. Real output for a code object carries exactly one; a
-/// signer-chosen field that embeds a newline (e.g. `codesign -i`'s identifier)
-/// can echo a second line shaped like it, so anything but exactly one is
-/// forged, not parsed — `None` (§11.9/#31).
-fn single_code_directory_line(stderr: &str) -> Option<&str> {
-    let mut lines = stderr
-        .lines()
-        .filter(|line| line.trim_start().starts_with("CodeDirectory "));
-    let only = lines.next()?;
-    lines.next().is_none().then_some(only)
-}
-
-/// Parses the numeric `flags=0x<hex>` token off a `CodeDirectory` line.
-fn code_directory_flags(code_directory_line: &str) -> Option<u32> {
-    code_directory_line
-        .split("flags=0x")
-        .nth(1)
-        .and_then(|rest| rest.split(|c: char| !c.is_ascii_hexdigit()).next())
-        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-}
-
-/// True if `code_directory_line` (the sole `CodeDirectory` line, see
-/// [`single_code_directory_line`]) carries the linker-applied ad-hoc
-/// signature, as opposed to a hand-applied one. Prefers parsing its numeric
-/// `flags=0x<hex>` token and testing `CS_LINKER_SIGNED`; falls back to a
-/// textual `"linker-signed"` match on the line when the token is missing or
-/// malformed.
-fn is_linker_signed(code_directory_line: &str) -> bool {
-    code_directory_flags(code_directory_line)
-        .map(|flags| flags & CS_LINKER_SIGNED != 0)
-        .unwrap_or_else(|| code_directory_line.contains("linker-signed"))
-}
-
-/// Parses `codesign -dv --verbose=4` output. `codesign -dv` writes its report
-/// to stderr, not stdout, regardless of exit status. Line-anchored (§11.9/#31)
-/// since `codesign` echoes the scanned path (e.g. `Executable=<path>`) into
-/// the same stream, and a crafted filename must not be able to forge a match.
-///
-/// A signer-chosen field can go further and inject a whole extra
-/// `CodeDirectory `-prefixed line (a multi-line `-i` identifier); requiring
-/// exactly one such line before trusting its flags closes that gap (#31).
-fn classify_dv(success: bool, stderr: &str) -> Result<DvStatus, RuleOutcome> {
-    if success {
-        let cd_line = single_code_directory_line(stderr).ok_or(RuleOutcome::NotApplicable)?;
-        return Ok(match code_directory_flags(cd_line) {
-            // Numeric flags parsed: ad-hoc/linker-signed come straight from
-            // the bits — the `Signature=adhoc` line is not consulted.
-            Some(flags) => status_from_flags(flags),
-            // Flags token missing or malformed: fall back to the textual
-            // markers, as before #31's hardening.
-            None => {
-                let is_adhoc = stderr.lines().any(|line| line.trim() == "Signature=adhoc");
-                if !is_adhoc {
-                    DvStatus::Signed
-                } else if is_linker_signed(cd_line) {
-                    DvStatus::AdHocLinkerSigned
-                } else {
-                    DvStatus::AdHocManual
-                }
-            }
-        });
-    }
-    // `codesign -dv` exits non-zero for unsigned binaries *and* for genuine
-    // errors, so match the specific "not signed" message, not the exit code.
-    if reports_unsigned_slice(stderr) {
-        Ok(DvStatus::Unsigned)
-    } else {
-        // codesign missing or some other inconclusive error — don't claim
-        // a status we didn't actually determine.
-        Err(RuleOutcome::NotApplicable)
-    }
-}
-
-/// The status a CodeDirectory's `flags` give, for `classify_dv` and
-/// [`slice_status`] alike.
-fn status_from_flags(flags: u32) -> DvStatus {
-    if flags & CS_ADHOC == 0 {
-        DvStatus::Signed
-    } else if flags & CS_LINKER_SIGNED != 0 {
-        DvStatus::AdHocLinkerSigned
-    } else {
-        DvStatus::AdHocManual
-    }
-}
-
-/// One slice's signing status from the parser's CodeDirectory flags, read as
-/// `codesign -dv` reads them. `None` if the CodeDirectory couldn't be read, or
-/// it claims an identity with no CMS blob behind it (`-dv` calls that signed,
-/// `macho-loader-anomaly` ad-hoc).
-fn slice_status(image: &MachOImage) -> Option<DvStatus> {
-    if !image.has_code_signature {
-        return Some(DvStatus::Unsigned);
-    }
-    let status = status_from_flags(image.code_directory_flags?);
-    (status != DvStatus::Signed || image.has_cms_signature).then_some(status)
-}
-
-/// How a Mach-O held only as bytes (a container member) is signed, from the
-/// parser alone: `codesign` cannot run on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MemberSignature {
-    /// Some slice is unsigned, else hand-signed ad-hoc: the weight and
-    /// wording `unsigned-binary` / `adhoc-signed-binary` give a file.
-    /// Linker-signed scores nothing, as for a file.
-    pub(crate) finding: Option<(i32, &'static str)>,
-    /// Some slice carries a real (CMS) signature, which only `codesign` can
-    /// verify, or could not be classified.
-    pub(crate) unverified: bool,
-}
-
-/// [`MemberSignature`] of a parsed member. Unlike the file rules, every
-/// slice counts: there is no native slice to prefer.
-pub(crate) fn member_signature(scan: &crate::macho::MachOScan) -> MemberSignature {
-    let statuses: Vec<Option<DvStatus>> = scan.images.iter().map(slice_status).collect();
-    let any = |status| statuses.contains(&Some(status));
-    let finding = if any(DvStatus::Unsigned) {
-        Some((UNSIGNED_WEIGHT, UNSIGNED_DESCRIPTION))
-    } else if any(DvStatus::AdHocManual) {
-        Some((ADHOC_MANUAL_WEIGHT, ADHOC_MANUAL_DESCRIPTION))
-    } else {
-        None
-    };
-    let unverified = statuses.is_empty()
-        || scan.skipped_slices > 0
-        || statuses
-            .iter()
-            .any(|s| matches!(s, None | Some(DvStatus::Signed)));
-    MemberSignature {
-        finding,
-        unverified,
-    }
 }
 
 /// True if the native slice (`codesign -dv`'s `native`) has `status`, or, in
@@ -392,16 +194,6 @@ fn indicates_broken_signature(stderr: &str) -> bool {
     })
 }
 
-/// True if a line of `stderr` is exactly `codesign`'s "not signed at all"
-/// diagnostic, bare or after the echoed path (`-dv` and `--verify` both).
-fn reports_unsigned_slice(stderr: &str) -> bool {
-    stderr.lines().any(|line| {
-        let line = line.trim();
-        line == "code object is not signed at all"
-            || line.ends_with(": code object is not signed at all")
-    })
-}
-
 /// Runs the signer check. The spawn is cached on `ctx` and object-bound (§11.7).
 fn run_signer_check(ctx: &ScanContext) -> Result<SignerCheck, RuleOutcome> {
     if !path_is_line_safe(&ctx.path) {
@@ -417,9 +209,11 @@ fn run_signer_check(ctx: &ScanContext) -> Result<SignerCheck, RuleOutcome> {
 /// signature, so there is no certificate to revoke and no spawn is needed.
 /// Any doubt (unparsed, incomplete, signature present) is `false`.
 fn pkg_is_unsigned(ctx: &ScanContext, content: &[u8]) -> bool {
-    let Some(archive) =
-        super::package::parse_within(ctx, content, &crate::xar::XarLimits::default())
-    else {
+    let Some(archive) = crate::rules::helpers::xar_parse::parse_within(
+        ctx,
+        content,
+        &crate::xar::XarLimits::default(),
+    ) else {
         return false;
     };
     let source_len = ctx.file_len.unwrap_or(content.len() as u64);
@@ -531,152 +325,10 @@ fn spawn_codesign_verify(_path: &std::path::Path) -> Result<String, RuleOutcome>
     Err(RuleOutcome::NotApplicable)
 }
 
-/// Outcome of the strict Apple-anchor check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AnchorCheck {
-    Verified,
-    NotVerified,
-    /// Not run: the file's byte allowance could not cover it (§11.12).
-    Skipped,
-}
-
-/// Whether `codesign --verify --strict -R="anchor apple generic"` accepts the
-/// scanned file: the signature is intact and chains to an Apple anchor
-/// (Developer ID, Apple's own, App Store). `NotVerified` for embedded
-/// content, off macOS, a swapped object, a spawn failure, or any
-/// verification failure (§5.2).
-pub(super) fn apple_anchor_check(ctx: &ScanContext) -> AnchorCheck {
-    if ctx.source != crate::context::ContentSource::File {
-        return AnchorCheck::NotVerified;
-    }
-    if !ctx.tool_allowed() {
-        return AnchorCheck::Skipped;
-    }
-    match ctx.strict_anchor_check(|| spawn_strict_anchor_check(&ctx.path)) {
-        Some(0) => AnchorCheck::Verified,
-        _ => AnchorCheck::NotVerified,
-    }
-}
-
-/// [`apple_anchor_check`] as a demotion test for `rule_id`: only `Verified`
-/// demotes, and `Skipped` also marks `rule_id` incomplete.
-pub(super) fn verifies_apple_anchor(ctx: &ScanContext, rule_id: &'static str) -> bool {
-    match apple_anchor_check(ctx) {
-        AnchorCheck::Verified => true,
-        AnchorCheck::NotVerified => false,
-        AnchorCheck::Skipped => {
-            ctx.mark_incomplete(rule_id);
-            false
-        }
-    }
-}
-
-/// Requirement text for any Apple-anchored signature, Developer ID included.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
-const APPLE_GENERIC: &str = "anchor apple generic";
-
-/// Requirement text for Apple's own signature only (no Developer ID).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
-const APPLE_OWN: &str = "anchor apple";
-
-/// Whether the scanned file is SIP-protected: `SF_RESTRICTED` on the boot
-/// volume, with SIP fully enabled. Only Apple-entitled processes can write
-/// such a file, so the text rules that misread detection data skip it
-/// (§5.2, #482). False on any doubt, including a custom SIP configuration.
-pub(super) fn sip_protected(ctx: &ScanContext) -> bool {
-    ctx.source == crate::context::ContentSource::File && ctx.restricted && sip_enabled()
-}
-
-/// SIP state from `csrutil status`; only a complete answer is cached, so a
-/// timed-out or failed probe counts as off for this call alone.
-pub(super) fn sip_enabled() -> bool {
-    static SIP_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if let Some(on) = SIP_ENABLED.get() {
-        return *on;
-    }
-    probe_sip().is_some_and(|on| *SIP_ENABLED.get_or_init(|| on))
-}
-
-#[cfg(target_os = "macos")]
-fn probe_sip() -> Option<bool> {
-    let out = run_tool("/usr/bin/csrutil", &["status".as_ref()])?;
-    (out.success() && !out.stdout_cut)
-        .then(|| out.stdout == b"System Integrity Protection status: enabled.\n")
-}
-
-#[cfg(not(target_os = "macos"))]
-fn probe_sip() -> Option<bool> {
-    None
-}
-
-/// Whether `codesign --verify --strict --all-architectures -R="anchor apple"`
-/// accepts the scanned file: every slice is signed by Apple itself, not a
-/// Developer ID. Memoized per scan. `NotVerified` for embedded content, off
-/// macOS, a swapped object, a spawn failure or any verification failure;
-/// `Skipped` when the byte allowance can't cover the tool (§5.2, #305).
-pub(super) fn apple_own_check(ctx: &ScanContext) -> AnchorCheck {
-    if ctx.source != crate::context::ContentSource::File {
-        return AnchorCheck::NotVerified;
-    }
-    if !ctx.tool_allowed() {
-        return AnchorCheck::Skipped;
-    }
-    match ctx.apple_own_check(|| spawn_apple_own_check(&ctx.path)) {
-        Some(0) => AnchorCheck::Verified,
-        _ => AnchorCheck::NotVerified,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_apple_own_check(path: &std::path::Path) -> Option<i32> {
-    anchor_exit_code(run_anchor_verify(
-        &["--strict", "--all-architectures"],
-        APPLE_OWN,
-        path,
-    ))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn spawn_apple_own_check(_path: &std::path::Path) -> Option<i32> {
-    None
-}
-
-/// Whole signature, including the bundle seal, must verify. Used only to lower weights.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
-const STRICT_ANCHOR_FLAGS: &[&str] = &["--strict"];
-
 /// Who signed every slice. `--ignore-resources`: a broken bundle seal must not
 /// become "couldn't check". `--all-architectures`: fat binaries can mix signers.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const SIGNER_ANCHOR_FLAGS: &[&str] = &["--ignore-resources", "--all-architectures"];
-
-/// Exit code of `codesign --verify --strict -R="anchor apple generic" <path>`;
-/// `None` if it was killed by a signal or failed to spawn.
-/// Runs `codesign --verify <flags> -R="anchor apple generic" <path>`.
-#[cfg(target_os = "macos")]
-fn run_anchor_verify(
-    flags: &[&str],
-    requirement: &str,
-    path: &std::path::Path,
-) -> Option<Captured> {
-    let arg = process::path_arg(path);
-    let mut args: Vec<&OsStr> = vec!["--verify".as_ref()];
-    args.extend(flags.iter().map(OsStr::new));
-    let requirement = format!("-R={requirement}");
-    args.push(requirement.as_ref());
-    args.push(arg.as_os_str());
-    run_tool(CODESIGN, &args)
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_strict_anchor_check(path: &std::path::Path) -> Option<i32> {
-    anchor_exit_code(run_anchor_verify(STRICT_ANCHOR_FLAGS, APPLE_GENERIC, path))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn spawn_strict_anchor_check(_path: &std::path::Path) -> Option<i32> {
-    None
-}
 
 /// Exit code of `codesign --verify` with [`SIGNER_ANCHOR_FLAGS`] and the Apple
 /// anchor requirement (`None` if killed by a signal), plus its stderr. `None`
@@ -763,27 +415,6 @@ fn spawn_spctl_assess(_path: &std::path::Path) -> Result<String, RuleOutcome> {
     Err(RuleOutcome::NotApplicable)
 }
 
-/// Runs `codesign -dv` and classifies the result. The classification logic
-/// (`classify_dv`) is platform-independent and unit-tested directly; only the
-/// process spawn is behind the platform gate. The spawn itself is cached on
-/// `ctx` (§5.2) so the seven rules sharing a scan spawn `codesign` once, not
-/// once each.
-fn run_codesign_dv(ctx: &ScanContext) -> Result<DvStatus, RuleOutcome> {
-    if !path_is_line_safe(&ctx.path) {
-        return Err(RuleOutcome::NotApplicable);
-    }
-    let (success, stderr) = ctx
-        .codesign_dv(|| spawn_codesign_dv(&ctx.path).ok())
-        .ok_or(RuleOutcome::NotApplicable)?;
-    classify_dv(success, &stderr)
-}
-
-/// Whether `codesign -dv` (memoized, shared with the signing rules) reads a
-/// real signing identity. False for ad-hoc, unsigned, or an unreadable status.
-pub(super) fn has_signing_identity(ctx: &ScanContext) -> bool {
-    matches!(run_codesign_dv(ctx), Ok(DvStatus::Signed))
-}
-
 /// The sole `TeamIdentifier=` value of a `codesign -dv` report. `None` for
 /// "not set", a malformed ID, or more than one such line (a forged echo, #31).
 fn team_identifier(stderr: &str) -> Option<String> {
@@ -828,19 +459,6 @@ pub(crate) fn signing_summary(ctx: &ScanContext) -> Option<SigningSummary> {
         },
         hardened: flags.is_some_and(|f| f & CS_RUNTIME != 0),
     })
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_codesign_dv(path: &std::path::Path) -> Result<(bool, String), RuleOutcome> {
-    let arg = process::path_arg(path);
-    // `codesign -dv` writes its report to stderr regardless of exit status.
-    let args: [&OsStr; 3] = ["-dv".as_ref(), "--verbose=4".as_ref(), arg.as_os_str()];
-    dv_report(run_tool(CODESIGN, &args))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn spawn_codesign_dv(_path: &std::path::Path) -> Result<(bool, String), RuleOutcome> {
-    Err(RuleOutcome::NotApplicable)
 }
 
 #[cfg(test)]

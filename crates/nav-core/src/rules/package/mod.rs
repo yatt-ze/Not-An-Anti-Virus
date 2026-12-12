@@ -12,14 +12,16 @@
 //! a `Distribution` that launches an interpreter. Only the named metadata
 //! entries are read; `Payload` is left for §6.2's Phase 0b path.
 
-use super::container::unread_container_reasons;
-use super::zip_member::{inspection_with, ZipInspection};
 use super::{
-    embedded_content_ruleset, shown_text, LaunchdPersistenceRule, Rule, RuleOutcome,
-    UninspectedContainerRule, ZipMemberRule,
+    embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
+    ZipMemberRule,
 };
 use crate::context::{MemberLabel, ScanContext};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};
+use crate::rules::helpers::container_kind::unread_container_reasons;
+use crate::rules::helpers::shown::shown_text;
+use crate::rules::helpers::xar_parse::parse_within;
+use crate::rules::helpers::zip_inspection::{inspection_with, ZipInspection};
 use crate::scan::{scan_context, scan_embedded_bytes};
 use crate::source::ByteSource;
 use crate::zip::ZipLimits;
@@ -35,26 +37,6 @@ use distribution::*;
 pub use installer_script_suspicious::InstallerScriptRule;
 use scripts::*;
 pub use unsigned_installer_package::UnsignedPackageRule;
-
-/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
-/// work charged to `ctx`.
-pub(super) fn parse_within(
-    ctx: &ScanContext,
-    content: &[u8],
-    limits: &xar::XarLimits,
-) -> Option<xar::XarArchive> {
-    let (max_toc_bytes, lowered) = ctx.decode_cap(limits.max_toc_bytes);
-    let limits = xar::XarLimits {
-        max_toc_bytes,
-        ..*limits
-    };
-    let archive = xar::parse(content, &limits)?;
-    ctx.add_decoded(archive.toc_bytes);
-    if lowered && !archive.is_complete() {
-        ctx.note_allowance_hit();
-    }
-    Some(archive)
-}
 
 /// A `Scripts` or `Distribution` TOC entry; `nested` if it is read with
 /// `read_entry_nested`, and `cost` is the allowance needed to read its input

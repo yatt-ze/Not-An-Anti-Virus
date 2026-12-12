@@ -3,9 +3,9 @@
 //! and most quarantined files are benign. Exists so other rules can use
 //! "arrived via download" as context.
 
-use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::{Rule, RuleOutcome};
 
 pub struct QuarantineXattrRule;
 
@@ -61,23 +61,4 @@ fn has_quarantine_xattr(file: &std::fs::File) -> Result<Option<MatchedSignal>, R
 #[cfg(not(target_os = "macos"))]
 fn has_quarantine_xattr(_file: &std::fs::File) -> Result<Option<MatchedSignal>, RuleOutcome> {
     Err(RuleOutcome::NotApplicable)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    /// Reads an xattr, so a truncated content prefix has nothing to miss.
-    #[test]
-    fn covers_truncation_is_true() {
-        let c = ScanContext {
-            path: PathBuf::from("app"),
-            content: Some(b"anything".to_vec()),
-            truncated: true,
-            file_len: Some(8),
-            ..Default::default()
-        };
-        assert!(QuarantineXattrRule.covers_truncation(&c));
-    }
 }
