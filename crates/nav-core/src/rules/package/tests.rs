@@ -521,13 +521,13 @@ fn a_trailerless_gzip_scripts_entry_scores_and_marks_incomplete() {
 fn halted_walk_scans_scripts() {
     let pkgs: [&[u8]; 3] = [
         include_bytes!(
-            "../../../fixtures/suspicious/installer_curl_pipe_preinstall_depth_limit.pkg"
+            "../../../fixtures/suspicious/installer/installer_curl_pipe_preinstall_depth_limit.pkg"
         ),
         include_bytes!(
-            "../../../fixtures/suspicious/installer_curl_pipe_preinstall_entry_limit.pkg"
+            "../../../fixtures/suspicious/installer/installer_curl_pipe_preinstall_entry_limit.pkg"
         ),
         include_bytes!(
-            "../../../fixtures/suspicious/installer_curl_pipe_preinstall_open_at_halt.pkg"
+            "../../../fixtures/suspicious/installer/installer_curl_pipe_preinstall_open_at_halt.pkg"
         ),
     ];
     for pkg in pkgs {
@@ -2933,8 +2933,9 @@ fn metadata_children_do_not_void_the_reference_set() {
 /// The fixture's `Distribution` (stored uncompressed) wires only `updater.pkg`.
 #[test]
 fn the_unreachable_component_fixture_keeps_one_reference() {
-    let pkg =
-        include_bytes!("../../../fixtures/suspicious/installer_choices_unreachable_component.pkg");
+    let pkg = include_bytes!(
+        "../../../fixtures/suspicious/installer/installer_choices_unreachable_component.pkg"
+    );
     let start = xml::find(pkg, b"<?xml").expect("Distribution");
     let close = b"</installer-gui-script>";
     let len = xml::find(&pkg[start..], close).expect("end") + close.len();
@@ -3343,7 +3344,7 @@ fn a_share_stop_on_raw_input_alone_is_not_reported() {
 #[test]
 fn a_bzip2_scripts_cut_at_the_entry_cap_is_reported() {
     let pkg = include_bytes!(
-        "../../../fixtures/suspicious/installer_scripts_bzip2_preinstall_behind_large_member.pkg"
+        "../../../fixtures/suspicious/installer/installer_scripts_bzip2_preinstall_behind_large_member.pkg"
     );
     let (r, c) = evaluate_small(pkg, &xar::XarLimits::default());
     let d = r.expect("runs").expect("finding").description;
@@ -3492,7 +3493,7 @@ fn components_cut_by_the_file_allowance_are_not_reported_starved() {
 #[test]
 fn the_starved_components_fixture_is_cut_only_by_sharing() {
     let pkg = include_bytes!(
-        "../../../fixtures/suspicious/installer_reachable_components_exceed_budget.pkg"
+        "../../../fixtures/suspicious/installer/installer_reachable_components_exceed_budget.pkg"
     );
     let limits = xar::XarLimits::default();
     let (r, c) = evaluate_small(pkg, &limits);

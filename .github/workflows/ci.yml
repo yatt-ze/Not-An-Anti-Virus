@@ -230,9 +230,9 @@ jobs:
           cpio=$(mktemp -d)
           python3 -I fuzz/seeds/gen_cpio_structural.py "${cpio}"
           seed parse_cpio fixtures/formats/cpio/*.cpio "${cpio}"/*.cpio
-          seed parse_xar fixtures/formats/xar/*.xar fixtures/formats/xar/*.pkg fixtures/{benign,suspicious}/*.pkg
-          seed parse_zip fixtures/formats/zip/*.zip fixtures/{benign,suspicious}/*.zip
-          seed parse_png fixtures/formats/png/*.png fixtures/{benign,suspicious}/*.png
+          seed parse_xar fixtures/formats/xar/*.xar fixtures/formats/xar/*.pkg fixtures/{benign,suspicious}/*/*.pkg
+          seed parse_zip fixtures/formats/zip/*.zip fixtures/{benign,suspicious}/*/*.zip
+          seed parse_png fixtures/formats/png/*.png fixtures/{benign,suspicious}/*/*.png
           plists=()
           while IFS= read -r -d '' f; do plists+=("$f"); done \
             < <(find fixtures -path fixtures/formats -prune -o -name '*.plist' -print0)

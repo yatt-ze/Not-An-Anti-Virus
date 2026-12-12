@@ -314,9 +314,9 @@ fn a_diagnostic_glued_to_other_text_does_not_match() {
 fn invalid_signature_fires_on_broken_signatures_only() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     for name in [
-        "suspicious/macho_adhoc_modified_after_signing",
-        "suspicious/macho_self_signed_corrupt_cms",
-        "suspicious/macho_self_signed_corrupt_cms_header",
+        "suspicious/macho/macho_adhoc_modified_after_signing",
+        "suspicious/macho/macho_self_signed_corrupt_cms",
+        "suspicious/macho/macho_self_signed_corrupt_cms_header",
     ] {
         let signal = InvalidSignatureRule
             .evaluate(&ScanContext::load(&fixtures.join(name)))
@@ -326,9 +326,9 @@ fn invalid_signature_fires_on_broken_signatures_only() {
         assert_eq!(signal.weight, 5);
     }
     for name in [
-        "suspicious/macho_self_signed_identity",
-        "benign/tiny_hello_arm64",
-        "benign/macho_universal_unsigned_x86_slice",
+        "suspicious/macho/macho_self_signed_identity",
+        "benign/macho/tiny_hello_arm64",
+        "benign/macho/macho_universal_unsigned_x86_slice",
     ] {
         assert!(
             matches!(
@@ -341,7 +341,7 @@ fn invalid_signature_fires_on_broken_signatures_only() {
     // The corrupt self-signed blob is scored here, not as unanchored.
     assert!(matches!(
         UnanchoredIdentityRule.evaluate(&ScanContext::load(
-            &fixtures.join("suspicious/macho_self_signed_corrupt_cms")
+            &fixtures.join("suspicious/macho/macho_self_signed_corrupt_cms")
         )),
         Ok(None)
     ));
@@ -353,7 +353,7 @@ fn invalid_signature_fires_on_broken_signatures_only() {
 #[test]
 fn a_self_signed_non_native_slice_is_scored_as_unanchored() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/suspicious/macho_fat_adhoc_native_self_signed_slice");
+        .join("fixtures/suspicious/macho/macho_fat_adhoc_native_self_signed_slice");
     let ctx = ScanContext::load(&path);
     let signal = UnanchoredIdentityRule
         .evaluate(&ctx)
@@ -370,13 +370,13 @@ fn one_signed_slice_beside_unsigned_is_recognised() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let load = |name: &str| ScanContext::load(&fixtures.join(name));
     assert!(is_one_signed_slice_beside_unsigned(&load(
-        "benign/macho_universal_unsigned_x86_slice"
+        "benign/macho/macho_universal_unsigned_x86_slice"
     )));
     assert!(!is_one_signed_slice_beside_unsigned(&load(
-        "suspicious/macho_fat_adhoc_native_self_signed_slice"
+        "suspicious/macho/macho_fat_adhoc_native_self_signed_slice"
     )));
     assert!(!is_one_signed_slice_beside_unsigned(&load(
-        "benign/tiny_hello_arm64"
+        "benign/macho/tiny_hello_arm64"
     )));
 }
 
@@ -384,13 +384,14 @@ fn one_signed_slice_beside_unsigned_is_recognised() {
 #[test]
 fn a_skipped_fat_slice_is_unclassified() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/suspicious/macho_fat_malformed_slice");
+        .join("fixtures/suspicious/macho/macho_fat_malformed_slice");
     let fat = ScanContext::load(&path);
     assert!(fat.macho().skipped_slices > 0);
     assert!(has_unclassified_fat_slice(&fat, DvStatus::AdHocManual));
     assert!(!has_unclassified_fat_slice(&fat, DvStatus::Unsigned));
     let thin = ScanContext::load(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/benign/tiny_hello_arm64"),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/benign/macho/tiny_hello_arm64"),
     );
     assert!(!has_unclassified_fat_slice(
         &thin,
@@ -419,14 +420,14 @@ fn unanchored_identity_fires_only_on_a_self_signed_binary() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let signal = UnanchoredIdentityRule
         .evaluate(&ScanContext::load(
-            &fixtures.join("suspicious/macho_self_signed_identity"),
+            &fixtures.join("suspicious/macho/macho_self_signed_identity"),
         ))
         .expect("evaluates")
         .expect("self-signed fixture fires");
     assert_eq!(signal.id, "unanchored-signing-identity");
     assert_eq!(signal.weight, 5);
 
-    let linker_signed = ScanContext::load(&fixtures.join("benign/tiny_hello_arm64"));
+    let linker_signed = ScanContext::load(&fixtures.join("benign/macho/tiny_hello_arm64"));
     assert!(matches!(
         UnanchoredIdentityRule.evaluate(&linker_signed),
         Ok(None)

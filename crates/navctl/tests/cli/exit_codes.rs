@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 const DROPPER_SH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../nav-core/fixtures/suspicious/dropper.sh"
+    "/../nav-core/fixtures/suspicious/dropper/dropper.sh"
 );
 
 /// A throwaway directory under the system temp dir, removed on drop.

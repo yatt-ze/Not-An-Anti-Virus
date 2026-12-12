@@ -421,7 +421,7 @@ fn a_nested_member_is_labelled_with_its_path() {
 fn simd_macho() -> Vec<u8> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/fixtures/benign/macho_dense_simd_text"
+        "/fixtures/benign/macho/macho_dense_simd_text"
     );
     std::fs::read(path).unwrap()
 }
@@ -679,9 +679,9 @@ fn fixture_zips_scan_as_expected() {
         ScanCompleteness::Partial
     };
     for p in [
-        "fixtures/benign/document_ordinary.docx",
-        "fixtures/benign/nested_archive_ordinary.zip",
-        "fixtures/benign/ditto_streamed_ordinary.zip",
+        "fixtures/benign/archives/document_ordinary.docx",
+        "fixtures/benign/archives/nested_archive_ordinary.zip",
+        "fixtures/benign/archives/ditto_streamed_ordinary.zip",
     ] {
         let r = fixture(p);
         assert_eq!(
@@ -691,22 +691,22 @@ fn fixture_zips_scan_as_expected() {
         );
     }
     for p in [
-        "fixtures/suspicious/dropper_in_zip.zip",
-        "fixtures/suspicious/dropper_in_nested_zip.zip",
+        "fixtures/suspicious/dropper/dropper_in_zip.zip",
+        "fixtures/suspicious/dropper/dropper_in_nested_zip.zip",
     ] {
         let r = fixture(p);
         assert_eq!(r.completeness, complete, "{p}");
         assert_eq!(r.recommendation, Recommendation::Notify, "{p}");
         assert!(r.signals.iter().any(|s| s.id == "zip-member-suspicious"));
     }
-    let r = fixture("fixtures/benign/unsigned_tools_ordinary.zip");
+    let r = fixture("fixtures/benign/archives/unsigned_tools_ordinary.zip");
     assert_eq!(
         (r.completeness, r.recommendation),
         (complete, Recommendation::NoAction)
     );
     let ids: Vec<&str> = r.signals.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["zip-member-unsigned"]);
-    let r = fixture("fixtures/suspicious/dropper_in_encrypted_zip.zip");
+    let r = fixture("fixtures/suspicious/dropper/dropper_in_encrypted_zip.zip");
     assert_eq!(r.completeness, ScanCompleteness::Partial);
     assert_eq!(r.recommendation, Recommendation::NoAction);
     assert!(r.signals.iter().any(|s| s.id == "uninspected-container"));

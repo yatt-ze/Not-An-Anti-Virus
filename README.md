@@ -11,8 +11,8 @@ It never blocks, deletes or quarantines anything.
 
 
 ```console
-$ navctl rules test crates/nav-core/fixtures/suspicious/packed_payload.sh
-Suspicious  crates/nav-core/fixtures/suspicious/packed_payload.sh
+$ navctl rules test crates/nav-core/fixtures/suspicious/packed/packed_payload.sh
+Suspicious  crates/nav-core/fixtures/suspicious/packed/packed_payload.sh
   Score 34 - completeness Complete
 
    +19  suspicious-strings
@@ -286,8 +286,9 @@ git config core.hooksPath .githooks
 `crates/nav-core/tests/fp_harness.rs` scans every fixture under
 `crates/nav-core/fixtures/` on each test run. It fails if a change pushes a
 benign sample over the alert threshold or makes scoring nondeterministic. To
-add coverage, drop a file (or a `.app` directory) into `fixtures/benign/` or
-`fixtures/suspicious/`; no code changes needed.
+add coverage, drop a file (or a `.app` directory) into a kind group such as
+`fixtures/benign/scripts/` or `fixtures/suspicious/dropper/`; no code changes
+needed. Parser test vectors live apart, in `fixtures/formats/<module>/`.
 
 ### Checking against real software
 

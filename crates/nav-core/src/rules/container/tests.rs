@@ -226,20 +226,20 @@ fn disk_image_format_of_file_matches_the_rule() {
         disk_image_format_of_file(&std::fs::File::open(path).unwrap()).unwrap()
     };
     assert_eq!(
-        probe("fixtures/suspicious/dropper_in_disk_image.dmg"),
+        probe("fixtures/suspicious/dropper/dropper_in_disk_image.dmg"),
         Some("UDIF")
     );
     assert_eq!(
-        probe("fixtures/suspicious/dropper_in_encrypted_disk_image.dmg"),
+        probe("fixtures/suspicious/dropper/dropper_in_encrypted_disk_image.dmg"),
         Some("encrypted")
     );
-    assert_eq!(probe("fixtures/suspicious/dropper.sh"), None);
+    assert_eq!(probe("fixtures/suspicious/dropper/dropper.sh"), None);
 }
 
 #[test]
 fn fixture_disk_image_scans_partial_and_indeterminate() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/suspicious/dropper_in_disk_image.dmg");
+        .join("fixtures/suspicious/dropper/dropper_in_disk_image.dmg");
     let result = crate::engine::scan::scan_file(&path);
     assert!(result
         .signals

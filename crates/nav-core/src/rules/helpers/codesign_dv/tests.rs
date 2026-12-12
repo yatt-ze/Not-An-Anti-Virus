@@ -33,8 +33,8 @@ fn classify_dv_manual_adhoc() {
 
 #[test]
 fn slice_status_reads_codedirectory_facts() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/benign/tiny_hello_arm64");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/benign/macho/tiny_hello_arm64");
     let mut image = ScanContext::load(&path).macho().images[0].clone();
     image.has_code_signature = false;
     image.code_directory_flags = None;

@@ -5,9 +5,12 @@ use std::process::{Command, Output};
 
 const BUNDLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../nav-core/fixtures/benign/SampleHelper.app"
+    "/../nav-core/fixtures/benign/bundles/SampleHelper.app"
 );
-const BENIGN_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../nav-core/fixtures/benign");
+const BENIGN_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../nav-core/fixtures/benign/docs"
+);
 
 fn navctl(args: &[&str], target: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_navctl"))
