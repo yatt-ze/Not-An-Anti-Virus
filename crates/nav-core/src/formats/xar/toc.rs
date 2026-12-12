@@ -98,8 +98,9 @@ impl<'a> Walker<'a> {
     }
 
     /// A start tag: `qname` as written, its raw `attrs`. Records an entry,
-    /// its `<data>`/`<encoding>`, the root `<signature>` or the first
-    /// `<checksum>` style into `archive`.
+    /// its `<data>`/`<encoding>` or the root `<signature>` in the walker, and
+    /// the first `<checksum>` style in `archive`. `Err` (bad namespace, depth
+    /// or entry limit) ends the walk.
     fn open(
         &mut self,
         qname: &'a str,
@@ -195,7 +196,8 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    /// An end tag, `qname` as written.
+    /// An end tag, `qname` as written. `Err` if it doesn't match the open
+    /// element.
     fn close(&mut self, qname: &str) -> Result<(), XarHalt> {
         let name = self.ns.local(qname);
         if name == "signature" && self.elems.len() == 3 {
@@ -282,7 +284,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The end of the document.
+    /// The end of the document. `Err` if elements are still open.
     fn end(&self) -> Result<(), XarHalt> {
         // Elements still open at EOF => the TOC was cut short.
         if self.elems.is_empty() {
