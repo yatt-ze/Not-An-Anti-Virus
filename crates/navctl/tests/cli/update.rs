@@ -4,12 +4,12 @@
 
 #![cfg(all(unix, debug_assertions))]
 
+use crate::common;
+use common::{err, is_root, lock, out, script, CommandOutputExt};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-mod common;
-use common::{err, is_root, lock, out, script, CommandOutputExt};
 
 use sha2::{Digest, Sha256};
 

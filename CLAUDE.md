@@ -122,7 +122,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The `navctl` disk-image tests (`tests/scan_disk_image.rs`) skip locally
+The `navctl` disk-image tests (`tests/cli/scan_disk_image.rs`) skip locally
 unless `NAV_DISK_IMAGE_TESTS=1` is set; CI always runs them. Set it when
 you touch disk-image mounting or walking.
 
