@@ -51,35 +51,60 @@ impl Scope {
     }
 }
 
+/// The TOC walk's state between XML events.
+struct Walker<'a> {
+    /// Open elements as the XML nests them: well-formedness, namespace scope
+    /// and the root `<signature>`.
+    elems: Vec<&'a str>,
+    /// The same elements' names as written, prefix included.
+    qnames: Vec<&'a str>,
+    /// The elements libxar has open, with their scopes. A self-closing
+    /// `<file/>` stays open here (libxar sees no end tag for it), so this can
+    /// run deeper than `elems`.
+    ctx: Vec<(&'a str, Scope)>,
+    /// The document's scope outside any element in `ctx`.
+    root: Scope,
+    open_files: Vec<usize>,
+    nodes: Vec<Node>,
+    sig: Option<XarSignature>,
+    /// True while the recorded root-level `<signature>` is the open element.
+    in_sig: bool,
+    /// A TOC with no `<toc>` child of the first `<xar>` must halt, not come
+    /// back "complete, zero files" (which reads as "package contains nothing").
+    saw_toc: bool,
+    /// The open `<file>`'s `<name>` is `enctype="base64"`; a base64 name NAV
+    /// can't decode as libxar would leaves the TOC incomplete (#180).
+    name_b64: bool,
+    bad_name: bool,
+    ns: Prefixes,
+}
+
+impl Walker<'_> {
+    fn new() -> Self {
+        Walker {
+            elems: Vec::new(),
+            qnames: Vec::new(),
+            ctx: Vec::new(),
+            root: Scope::BeforeXar,
+            open_files: Vec::new(),
+            nodes: Vec::new(),
+            sig: None,
+            in_sig: false,
+            saw_toc: false,
+            name_b64: false,
+            bad_name: false,
+            ns: Prefixes::default(),
+        }
+    }
+}
+
 pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive) {
     if !reads_as_utf8(toc) {
         archive.halted = Some(XarHalt::TocMalformed);
         return;
     }
     let mut sc = Scanner::new(toc);
-    // Open elements as the XML nests them: well-formedness, namespace scope
-    // and the root `<signature>`.
-    let mut elems: Vec<&str> = Vec::new();
-    // The same elements' names as written, prefix included.
-    let mut qnames: Vec<&str> = Vec::new();
-    // The elements libxar has open, with their scopes, and the document's
-    // scope outside any of them. A self-closing `<file/>` stays open here
-    // (libxar sees no end tag for it), so this can run deeper than `elems`.
-    let mut ctx: Vec<(&str, Scope)> = Vec::new();
-    let mut root = Scope::BeforeXar;
-    let mut open_files: Vec<usize> = Vec::new();
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut sig: Option<XarSignature> = None;
-    // True while the recorded root-level `<signature>` is the open element.
-    let mut in_sig = false;
-    // A TOC with no `<toc>` child of the first `<xar>` must halt, not come
-    // back "complete, zero files" (which reads as "package contains nothing").
-    let mut saw_toc = false;
-    // The open `<file>`'s `<name>` is `enctype="base64"`; a base64 name NAV
-    // can't decode as libxar would leaves the TOC incomplete (#180).
-    let mut name_b64 = false;
-    let mut bad_name = false;
-    let mut ns = Prefixes::default();
+    let mut w = Walker::new();
 
     loop {
         let next = sc.next_event();
@@ -92,7 +117,7 @@ pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive)
         match next {
             Next::End => {
                 // Elements still open at EOF => the TOC was cut short.
-                if !elems.is_empty() {
+                if !w.elems.is_empty() {
                     archive.halted = Some(XarHalt::TocMalformed);
                 }
                 break;
@@ -106,54 +131,54 @@ pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive)
                 attrs,
                 self_closing,
             }) => {
-                if !ns.declare(attrs, elems.len() + 1) {
+                if !w.ns.declare(attrs, w.elems.len() + 1) {
                     archive.halted = Some(XarHalt::TocMalformed);
                     break;
                 }
                 let qname = name;
-                let name = ns.local(name);
-                let parent = ancestor(&ctx, 1);
+                let name = w.ns.local(name);
+                let parent = ancestor(&w.ctx, 1);
                 let parent_elem = parent.map(|(n, _)| n);
-                let here = parent.map_or(root, |(_, s)| s);
+                let here = parent.map_or(w.root, |(_, s)| s);
                 let scope = here.child(name);
                 if matches!(scope, Scope::Xar | Scope::Toc) {
                     // libxar's loops for `<xar>` and its `<toc>` run from here
                     // to the end of the document.
-                    root = scope;
-                    ctx.iter_mut().for_each(|c| c.1 = scope);
-                    saw_toc |= scope == Scope::Toc;
+                    w.root = scope;
+                    w.ctx.iter_mut().for_each(|c| c.1 = scope);
+                    w.saw_toc |= scope == Scope::Toc;
                 }
                 let in_entry = here == Scope::Entry;
 
                 match name {
                     "file" if scope == Scope::Entry => {
-                        if open_files.len() >= limits.max_depth {
+                        if w.open_files.len() >= limits.max_depth {
                             archive.halted = Some(XarHalt::DepthLimit);
                             break;
                         }
-                        if nodes.len() >= limits.max_entries {
+                        if w.nodes.len() >= limits.max_entries {
                             archive.halted = Some(XarHalt::EntryLimit);
                             break;
                         }
-                        let idx = nodes.len();
-                        nodes.push(Node {
-                            parent: open_files.last().copied(),
+                        let idx = w.nodes.len();
+                        w.nodes.push(Node {
+                            parent: w.open_files.last().copied(),
                             name: None,
                             kind: XarKind::Unspecified,
                             encoding: None,
                             offset: None,
                             length: None,
                             size: None,
-                            depth: open_files.len(),
+                            depth: w.open_files.len(),
                         });
-                        open_files.push(idx);
+                        w.open_files.push(idx);
                     }
                     "name" if in_entry => {
-                        name_b64 = ns.has_attr(attrs, "enctype", "base64");
+                        w.name_b64 = w.ns.has_attr(attrs, "enctype", "base64");
                     }
                     // libxar locates an entry by its last direct `<data>` alone.
                     "data" if in_entry => {
-                        if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
+                        if let Some(n) = w.open_files.last().and_then(|&i| w.nodes.get_mut(i)) {
                             n.offset = None;
                             n.length = None;
                             n.size = None;
@@ -162,56 +187,56 @@ pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive)
                     }
                     "encoding"
                         if parent_elem == Some("data")
-                            && ancestor(&ctx, 2).is_some_and(|(_, s)| s == Scope::Entry) =>
+                            && ancestor(&w.ctx, 2).is_some_and(|(_, s)| s == Scope::Entry) =>
                     {
-                        if let Some(n) = open_files.last().and_then(|&i| nodes.get_mut(i)) {
-                            n.encoding = ns.attr(attrs, "style");
+                        if let Some(n) = w.open_files.last().and_then(|&i| w.nodes.get_mut(i)) {
+                            n.encoding = w.ns.attr(attrs, "style");
                         }
                     }
-                    "signature" if sig.is_none() && elems.as_slice() == ["xar", "toc"] => {
-                        sig = Some(XarSignature {
-                            style: ns.attr(attrs, "style").unwrap_or_default(),
+                    "signature" if w.sig.is_none() && w.elems.as_slice() == ["xar", "toc"] => {
+                        w.sig = Some(XarSignature {
+                            style: w.ns.attr(attrs, "style").unwrap_or_default(),
                             offset: None,
                             size: None,
                         });
-                        in_sig = !self_closing;
+                        w.in_sig = !self_closing;
                     }
                     "checksum" if archive.checksum_style.is_none() => {
-                        archive.checksum_style = ns.attr(attrs, "style");
+                        archive.checksum_style = w.ns.attr(attrs, "style");
                     }
                     _ => {}
                 }
 
                 if self_closing {
-                    ns.close(elems.len());
+                    w.ns.close(w.elems.len());
                     // An empty `<file/>` takes what follows, up to the next
                     // end tag, as libxar reads it.
                     if scope == Scope::Entry {
-                        ctx.push((name, scope));
+                        w.ctx.push((name, scope));
                     }
                 } else {
-                    elems.push(name);
-                    qnames.push(qname);
-                    ctx.push((name, scope));
+                    w.elems.push(name);
+                    w.qnames.push(qname);
+                    w.ctx.push((name, scope));
                 }
             }
             Next::Event(Event::Close { name: qname }) => {
-                let name = ns.local(qname);
-                if name == "signature" && elems.len() == 3 {
-                    in_sig = false;
+                let name = w.ns.local(qname);
+                if name == "signature" && w.elems.len() == 3 {
+                    w.in_sig = false;
                 }
                 // libxml2 refuses an end tag whose qualified name differs
                 // from the open one, and xar and pkgutil then refuse the
                 // whole archive (#367).
-                if qnames.pop() != Some(qname) {
+                if w.qnames.pop() != Some(qname) {
                     archive.halted = Some(XarHalt::TocMalformed);
                     break;
                 }
-                elems.pop();
-                ns.close(elems.len());
+                w.elems.pop();
+                w.ns.close(w.elems.len());
                 // libxar ends its innermost open element at any end tag.
-                if ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
-                    open_files.pop();
+                if w.ctx.pop().is_some_and(|(_, s)| s == Scope::Entry) {
+                    w.open_files.pop();
                 }
             }
             // libxar sets a value from text nodes only: CDATA and
@@ -219,15 +244,15 @@ pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive)
             Next::Event(Event::CData(_)) => {}
             Next::Event(Event::Text(raw)) if is_blank(raw) => {}
             Next::Event(Event::Text(raw)) => {
-                let Some(elem) = ancestor(&elems, 1) else {
+                let Some(elem) = ancestor(&w.elems, 1) else {
                     continue;
                 };
-                let parent = ancestor(&elems, 2);
+                let parent = ancestor(&w.elems, 2);
 
                 // Offset/size of the recorded signature only; any other
                 // <signature> never fills it in.
                 if parent == Some("signature") {
-                    if let (Some(s), true) = (sig.as_mut(), in_sig && elems.len() == 4) {
+                    if let (Some(s), true) = (w.sig.as_mut(), w.in_sig && w.elems.len() == 4) {
                         match elem {
                             "offset" => s.offset = parse_u64(xml::decode_entities(raw).as_bytes()),
                             "size" => s.size = parse_u64(xml::decode_entities(raw).as_bytes()),
@@ -237,28 +262,28 @@ pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive)
                     continue;
                 }
 
-                let Some(i) = open_files.last().copied() else {
+                let Some(i) = w.open_files.last().copied() else {
                     continue;
                 };
-                let Some(node) = nodes.get_mut(i) else {
+                let Some(node) = w.nodes.get_mut(i) else {
                     continue;
                 };
 
                 // Only a listed entry's own properties, by libxar's nesting:
                 // text inside any other element there, an unlisted `<file>`
                 // included, is skipped.
-                let Some((elem, _)) = ancestor(&ctx, 1) else {
+                let Some((elem, _)) = ancestor(&w.ctx, 1) else {
                     continue;
                 };
-                let in_entry = ancestor(&ctx, 2).is_some_and(|(_, s)| s == Scope::Entry);
-                let in_data = ancestor(&ctx, 2).is_some_and(|(n, _)| n == "data")
-                    && ancestor(&ctx, 3).is_some_and(|(_, s)| s == Scope::Entry);
+                let in_entry = ancestor(&w.ctx, 2).is_some_and(|(_, s)| s == Scope::Entry);
+                let in_data = ancestor(&w.ctx, 2).is_some_and(|(n, _)| n == "data")
+                    && ancestor(&w.ctx, 3).is_some_and(|(_, s)| s == Scope::Entry);
                 match elem {
                     "name" if in_entry => {
                         let text = xml::decode_entities(raw);
-                        node.name = if name_b64 {
+                        node.name = if w.name_b64 {
                             let decoded = base64_name(&text);
-                            bad_name |= decoded.is_none();
+                            w.bad_name |= decoded.is_none();
                             decoded.filter(|n| !n.is_empty())
                         } else {
                             Some(text)
@@ -286,12 +311,12 @@ pub(super) fn walk_toc(toc: &[u8], limits: &XarLimits, archive: &mut XarArchive)
         }
     }
 
-    if (bad_name || !saw_toc) && archive.halted.is_none() {
+    if (w.bad_name || !w.saw_toc) && archive.halted.is_none() {
         archive.halted = Some(XarHalt::TocMalformed);
     }
 
-    archive.signature = sig;
-    let (files, cut) = resolve_paths(&nodes, limits);
+    archive.signature = w.sig;
+    let (files, cut) = resolve_paths(&w.nodes, limits);
     archive.files = files;
     if cut && archive.halted.is_none() {
         archive.halted = Some(XarHalt::PathLimit);
