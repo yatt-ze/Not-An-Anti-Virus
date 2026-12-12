@@ -1,12 +1,12 @@
 mod suspicious_strings {
     use crate::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES, STREAM_CHUNK};
+    use crate::rules::helpers::text_scan::{scan_window, Hits, CUT_LINE_BUDGET, STREAM_OVERLAP};
     use crate::rules::text::suspicious_strings::{
         find_needles, for_each_line, has_trigger, is_word, scan_cut_lines, scan_line,
         scan_patterns, shell_runs_as_text, SuspiciousStringsRule, COMMENT_PATTERN_CAP,
         DECODE_TO_SHELL, DOWNLOAD_TO_SHELL, LOCAL_UPLOAD, MACHO_PATTERN_CAP, MARKERS,
         NAME_FLOOR_CAP, NAME_WEIGHT, OSASCRIPT_DOWNLOAD, PATTERNS, PATTERN_SPAN, TCC_DATABASE,
     };
-    use crate::rules::text_scan::{scan_window, Hits, CUT_LINE_BUDGET, STREAM_OVERLAP};
     use crate::rules::Rule;
     use crate::test_support::{sparse_temp_file, write_at};
     use crate::{RuleOutcome, ScanContext};
@@ -1398,6 +1398,7 @@ mod credential_stores {
 }
 
 mod quarantine_strip_exec {
+    use crate::rules::helpers::text_scan::{scan_hits, STREAM_OVERLAP};
     use crate::rules::text::quarantine_strip_exec::{
         adds_exec, best_match, combos, download_targets, expand_variants, mktemp_path, norm,
         run_text, scan, strip_paths, subst_mktemp, whole_lines, Chain, QuarantineStripRule,
@@ -1405,7 +1406,6 @@ mod quarantine_strip_exec {
         MAX_ENTRY, MAX_EXPANDED, MAX_FAN_BYTES, MAX_MKTEMP, MAX_MKTEMP_SPAN, MAX_TRACKED,
         MAX_VARIANTS, MAX_VARS, MAX_VAR_NAME, MAX_VAR_VALUE,
     };
-    use crate::rules::text_scan::{scan_hits, STREAM_OVERLAP};
     use crate::rules::Rule;
     use crate::{MatchedSignal, RuleOutcome, ScanContext};
 

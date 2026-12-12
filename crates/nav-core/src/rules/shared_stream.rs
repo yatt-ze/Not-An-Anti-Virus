@@ -4,10 +4,10 @@
 
 use std::ops::Range;
 
-use super::text_scan::{self, Hits};
 use crate::context::ScanContext;
 use crate::rules::helpers::entropy::TextEntropy;
 use crate::rules::helpers::macho_ranges::streamed_ranges;
+use crate::rules::helpers::text_scan::{self, Hits};
 
 /// What the shared pass produced: the strings `Hits`, and one entropy
 /// accumulator per Mach-O range that extends past the prefix.

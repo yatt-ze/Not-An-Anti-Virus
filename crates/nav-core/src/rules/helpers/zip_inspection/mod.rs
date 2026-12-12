@@ -14,7 +14,7 @@ use crate::rules::helpers::container_kind::{is_zip, unread_container_reasons};
 use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
 use crate::rules::helpers::member_signature::member_signature;
 use crate::rules::helpers::shown::shown_text;
-use crate::rules::text_scan::{has_doc_extension, CUT_LINE_BUDGET};
+use crate::rules::helpers::text_scan::{has_doc_extension, CUT_LINE_BUDGET};
 use crate::rules::{embedded_content_ruleset, Rule};
 use crate::scan::scan_context;
 use crate::textclass::has_script_extension;

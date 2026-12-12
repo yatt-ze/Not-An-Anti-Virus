@@ -11,6 +11,7 @@ pub(crate) mod member_signature;
 pub(crate) mod shown;
 pub(crate) mod sip;
 pub(crate) mod system_tool;
+pub(crate) mod text_scan;
 pub(crate) mod transient_path;
 pub(crate) mod xar_parse;
 pub(crate) mod zip_inspection;

@@ -6,7 +6,7 @@ use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::apple_anchor::{apple_own_check, AnchorCheck};
 use crate::rules::helpers::sip::sip_protected;
-use crate::rules::text_scan::{can_stream, scan_hits};
+use crate::rules::helpers::text_scan::{can_stream, scan_hits};
 use crate::rules::{Rule, RuleOutcome};
 
 /// Distinct target groups a file must name, besides the phish trait.
@@ -107,7 +107,7 @@ const MAX_MATCH: usize = 4
     + 4
     + MAX_BLANKS
     + MAX_SUDO_TOKENS * 2 * (MAX_TOKEN + MAX_BLANKS);
-const _: () = assert!(MAX_MATCH < crate::rules::text_scan::STREAM_OVERLAP);
+const _: () = assert!(MAX_MATCH < crate::rules::helpers::text_scan::STREAM_OVERLAP);
 
 /// Which phish traits and target groups a file has shown so far.
 #[derive(Clone, Default)]

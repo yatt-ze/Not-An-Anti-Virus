@@ -6,7 +6,7 @@
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::shown::shown_text;
-use crate::rules::text_scan::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
+use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
 use crate::rules::{Rule, RuleOutcome};
 use crate::textclass::starts_with_binary_magic;
 

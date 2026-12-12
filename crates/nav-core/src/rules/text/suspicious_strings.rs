@@ -7,7 +7,9 @@ use std::ops::Range;
 
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::text_scan::{can_stream, is_documentation, scan_hits, Hits, STREAM_OVERLAP};
+use crate::rules::helpers::text_scan::{
+    can_stream, is_documentation, scan_hits, Hits, STREAM_OVERLAP,
+};
 use crate::rules::{Rule, RuleOutcome};
 use crate::textclass::{classify_text, TextClass};
 

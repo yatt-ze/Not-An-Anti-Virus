@@ -16,7 +16,6 @@ mod persistence;
 mod quarantine;
 mod shared_stream;
 mod text;
-mod text_scan;
 mod zip_member;
 
 pub(crate) use codesign::signing_summary;
@@ -29,6 +28,7 @@ pub use container::{
     UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
 };
 pub use entropy::HighEntropyRule;
+pub(crate) use helpers::text_scan::Hits as StringHits;
 pub(crate) use helpers::zip_inspection::ZipInspection;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
@@ -39,7 +39,6 @@ pub use text::{
     CredentialPhishRule, CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule,
     TerminalKillRule,
 };
-pub(crate) use text_scan::Hits as StringHits;
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

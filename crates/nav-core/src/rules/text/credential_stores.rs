@@ -5,7 +5,7 @@
 
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::text_scan::{can_stream, scan_hits};
+use crate::rules::helpers::text_scan::{can_stream, scan_hits};
 use crate::rules::{Rule, RuleOutcome};
 
 const WEIGHT: i32 = 10;
