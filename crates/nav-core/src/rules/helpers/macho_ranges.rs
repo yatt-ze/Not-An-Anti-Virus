@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::context::{ScanContext, MAX_STREAM_BYTES};
-use crate::macho;
+use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
+use crate::formats::macho;
 
 /// Smallest file range a payload region may have, and so the window size
 /// it is scored on (§5.2, #67).

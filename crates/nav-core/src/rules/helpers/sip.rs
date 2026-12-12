@@ -1,6 +1,6 @@
 //! System Integrity Protection state, for rules that skip SIP-protected files.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 #[cfg(target_os = "macos")]
 use crate::rules::helpers::system_tool::run_tool;
 
@@ -9,7 +9,7 @@ use crate::rules::helpers::system_tool::run_tool;
 /// such a file, so the text rules that misread detection data skip it
 /// (§5.2, #482). False on any doubt, including a custom SIP configuration.
 pub(crate) fn sip_protected(ctx: &ScanContext) -> bool {
-    ctx.source == crate::context::ContentSource::File && ctx.restricted && sip_enabled()
+    ctx.source == crate::engine::context::ContentSource::File && ctx.restricted && sip_enabled()
 }
 
 /// SIP state from `csrutil status`; only a complete answer is cached, so a

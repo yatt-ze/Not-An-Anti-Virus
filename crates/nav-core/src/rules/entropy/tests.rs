@@ -4,17 +4,18 @@ use super::high_entropy_content::{
     TEXT_PACKED_WEIGHT,
 };
 use super::*;
+use crate::formats::textclass::{classify_text, TextClass};
+use crate::formats::{macho, png};
 use crate::rules::helpers::entropy::{shannon_entropy, TextEntropy};
 use crate::rules::helpers::macho_ranges::{
     budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
 };
 use crate::rules::Rule;
 use crate::test_support::write_temp_file;
-use crate::textclass::{classify_text, TextClass};
-use crate::{macho, png, MatchedSignal, RuleOutcome, ScanContext};
+use crate::{MatchedSignal, RuleOutcome, ScanContext};
 use std::ops::Range;
 
-use crate::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES};
+use crate::engine::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES};
 use crate::rules::helpers::macho_ranges::{
     escaped_name, MAX_PAYLOAD_REGIONS, PAYLOAD_MIN_BYTES, PAYLOAD_STRUCTURAL_WEIGHT,
 };
@@ -40,7 +41,7 @@ fn uniform_over(symbols: usize, len: usize) -> Vec<u8> {
 }
 
 fn text_weight(text: &[u8]) -> Option<i32> {
-    let (image, _) = crate::macho::tests_support::synth_macho_64(text);
+    let (image, _) = crate::formats::macho::tests_support::synth_macho_64(text);
     let path = write_temp_file("entropy-tier", &image);
     let ctx = ScanContext::load(&path);
     let weight = HighEntropyRule.evaluate(&ctx).unwrap().map(|s| s.weight);
@@ -84,8 +85,9 @@ fn macho_text_entropy_tiers() {
 /// `LC_CODE_SIGNATURE`) is "couldn't check", not clean (§11.8).
 #[test]
 fn unwalkable_macho_is_not_applicable() {
-    let bad =
-        crate::macho::tests_support::synth_macho_64_duplicate_code_signature(b"code", None, None);
+    let bad = crate::formats::macho::tests_support::synth_macho_64_duplicate_code_signature(
+        b"code", None, None,
+    );
     let ctx = make_ctx("/x/thin", bad);
     assert!(ctx.macho().is_macho && ctx.macho().images.is_empty());
     assert!(matches!(
@@ -99,12 +101,13 @@ fn unwalkable_macho_is_not_applicable() {
 /// one vouches for it (§5.2, §11.8).
 #[test]
 fn fat_with_a_skipped_slice_needs_a_weight_15_match() {
-    let bad =
-        crate::macho::tests_support::synth_macho_64_duplicate_code_signature(b"code", None, None);
-    let (clean, _) = crate::macho::tests_support::synth_macho_64(b"plain code");
+    let bad = crate::formats::macho::tests_support::synth_macho_64_duplicate_code_signature(
+        b"code", None, None,
+    );
+    let (clean, _) = crate::formats::macho::tests_support::synth_macho_64(b"plain code");
     let ctx = make_ctx(
         "/x/fat",
-        crate::macho::tests_support::synth_fat(&[&clean, &bad]),
+        crate::formats::macho::tests_support::synth_fat(&[&clean, &bad]),
     );
     assert_eq!(ctx.macho().skipped_slices, 1);
     assert!(matches!(
@@ -113,20 +116,22 @@ fn fat_with_a_skipped_slice_needs_a_weight_15_match() {
     ));
 
     // A corroboration-only (weight 4) match doesn't vouch for it either.
-    let (elevated, _) = crate::macho::tests_support::synth_macho_64(&uniform_over(147, 147 * 40));
+    let (elevated, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&uniform_over(147, 147 * 40));
     let ctx = make_ctx(
         "/x/fat-elevated",
-        crate::macho::tests_support::synth_fat(&[&elevated, &bad]),
+        crate::formats::macho::tests_support::synth_fat(&[&elevated, &bad]),
     );
     assert!(matches!(
         HighEntropyRule.evaluate_with(&ctx, || false),
         Err(RuleOutcome::NotApplicable)
     ));
 
-    let (packed, _) = crate::macho::tests_support::synth_macho_64(&high_entropy_blob(65536));
+    let (packed, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(65536));
     let ctx = make_ctx(
         "/x/fat2",
-        crate::macho::tests_support::synth_fat(&[&packed, &bad]),
+        crate::formats::macho::tests_support::synth_fat(&[&packed, &bad]),
     );
     let signal = HighEntropyRule
         .evaluate_with(&ctx, || false)
@@ -137,13 +142,15 @@ fn fat_with_a_skipped_slice_needs_a_weight_15_match() {
 
 #[test]
 fn fat_binary_best_slice_decides_the_text_tier() {
-    let (elevated, _) = crate::macho::tests_support::synth_macho_64(&uniform_over(147, 147 * 40));
-    let (packed, _) = crate::macho::tests_support::synth_macho_64(&high_entropy_blob(65536));
+    let (elevated, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&uniform_over(147, 147 * 40));
+    let (packed, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(65536));
     for (tag, slices) in [
         ("elevated-first", [&elevated[..], &packed[..]]),
         ("packed-first", [&packed[..], &elevated[..]]),
     ] {
-        let fat = crate::macho::tests_support::synth_fat(&slices);
+        let fat = crate::formats::macho::tests_support::synth_fat(&slices);
         let path = write_temp_file(&format!("entropy-tier-fat-{tag}"), &fat);
         let ctx = ScanContext::load(&path);
         let signal = HighEntropyRule.evaluate(&ctx).unwrap().unwrap();
@@ -153,7 +160,7 @@ fn fat_binary_best_slice_decides_the_text_tier() {
 }
 
 fn text_signal(text: &[u8]) -> Option<MatchedSignal> {
-    let (image, _) = crate::macho::tests_support::synth_macho_64(text);
+    let (image, _) = crate::formats::macho::tests_support::synth_macho_64(text);
     let path = write_temp_file("entropy-signal", &image);
     let ctx = ScanContext::load(&path);
     let signal = HighEntropyRule.evaluate(&ctx).unwrap();
@@ -219,7 +226,7 @@ fn text_under_64kib_gets_no_window_score() {
 #[test]
 fn streamed_windowed_text_matches_the_resident_score() {
     let payload = code_then_random(MAX_CONTENT_BYTES + 512 * KIB, 96 * KIB);
-    let (image, range) = crate::macho::tests_support::synth_macho_64(&payload);
+    let (image, range) = crate::formats::macho::tests_support::synth_macho_64(&payload);
     let path = write_temp_file("entropy-window-streamed", &image);
     let ctx = ScanContext::load(&path);
     assert!(ctx.truncated);
@@ -259,14 +266,17 @@ fn text_entropy_is_independent_of_chunking() {
 
 #[test]
 fn fat_binary_windowed_slice_beats_a_weaker_whole_tier() {
-    let (elevated, _) = crate::macho::tests_support::synth_macho_64(&uniform_over(147, 147 * 40));
-    let (windowed, _) =
-        crate::macho::tests_support::synth_macho_64(&code_then_random(448 * KIB, 96 * KIB));
+    let (elevated, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&uniform_over(147, 147 * 40));
+    let (windowed, _) = crate::formats::macho::tests_support::synth_macho_64(&code_then_random(
+        448 * KIB,
+        96 * KIB,
+    ));
     for (tag, slices) in [
         ("elevated-first", [&elevated[..], &windowed[..]]),
         ("windowed-first", [&windowed[..], &elevated[..]]),
     ] {
-        let fat = crate::macho::tests_support::synth_fat(&slices);
+        let fat = crate::formats::macho::tests_support::synth_fat(&slices);
         let path = write_temp_file(&format!("entropy-fat-window-{tag}"), &fat);
         let ctx = ScanContext::load(&path);
         let signal = HighEntropyRule.evaluate(&ctx).unwrap().unwrap();
@@ -278,14 +288,17 @@ fn fat_binary_windowed_slice_beats_a_weaker_whole_tier() {
 
 #[test]
 fn fat_binary_whole_packed_slice_beats_a_windowed_slice() {
-    let (packed, _) = crate::macho::tests_support::synth_macho_64(&high_entropy_blob(65536));
-    let (windowed, _) =
-        crate::macho::tests_support::synth_macho_64(&code_then_random(448 * KIB, 96 * KIB));
+    let (packed, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(65536));
+    let (windowed, _) = crate::formats::macho::tests_support::synth_macho_64(&code_then_random(
+        448 * KIB,
+        96 * KIB,
+    ));
     for (tag, slices) in [
         ("packed-first", [&packed[..], &windowed[..]]),
         ("windowed-first", [&windowed[..], &packed[..]]),
     ] {
-        let fat = crate::macho::tests_support::synth_fat(&slices);
+        let fat = crate::formats::macho::tests_support::synth_fat(&slices);
         let path = write_temp_file(&format!("entropy-fat-packed-{tag}"), &fat);
         let ctx = ScanContext::load(&path);
         let signal = HighEntropyRule.evaluate(&ctx).unwrap().unwrap();
@@ -310,7 +323,7 @@ fn macho_text_past_8mib_is_scored_on_the_whole_section() {
     payload.extend((0..HIGH_LEN as u32).map(|i| (i % 256) as u8));
     let full_len = payload.len() as u64;
 
-    let (image_bytes, range) = crate::macho::tests_support::synth_macho_64(&payload);
+    let (image_bytes, range) = crate::formats::macho::tests_support::synth_macho_64(&payload);
     let path = write_temp_file("macho-past-8mib", &image_bytes);
     let ctx = ScanContext::load(&path);
     assert!(ctx.truncated, "fixture must exceed the 8 MiB capture");
@@ -343,7 +356,7 @@ fn macho_text_past_8mib_is_scored_on_the_whole_section() {
 fn stream_failure_falls_back_to_the_content_only_score() {
     const TOTAL_LEN: usize = MAX_CONTENT_BYTES + 1024 * 1024;
     let payload = high_entropy_blob(TOTAL_LEN);
-    let (image_bytes, range) = crate::macho::tests_support::synth_macho_64(&payload);
+    let (image_bytes, range) = crate::formats::macho::tests_support::synth_macho_64(&payload);
     assert!(
         (range.end - range.start) as usize > MAX_CONTENT_BYTES,
         "the __TEXT range must extend past the prefix to exercise streaming"
@@ -385,7 +398,7 @@ fn stream_failure_falls_back_to_the_content_only_score() {
 fn stream_failure_with_an_elevated_prefix_is_not_applicable() {
     const TOTAL_LEN: usize = MAX_CONTENT_BYTES + 1024 * 1024;
     let payload = uniform_over(147, TOTAL_LEN);
-    let (image_bytes, _) = crate::macho::tests_support::synth_macho_64(&payload);
+    let (image_bytes, _) = crate::formats::macho::tests_support::synth_macho_64(&payload);
     let path = write_temp_file("entropy-stream-failure-elevated", &image_bytes);
     let ctx = ScanContext::load(&path);
     assert!(ctx.truncated);
@@ -408,13 +421,14 @@ fn stream_failure_with_an_elevated_prefix_is_not_applicable() {
 /// slice entirely (§5.2, #45).
 #[test]
 fn a_fat_slices_high_entropy_text_past_8mib_is_scored() {
-    let (mut first, _) = crate::macho::tests_support::synth_macho_64(&[0u8; 64]);
+    let (mut first, _) = crate::formats::macho::tests_support::synth_macho_64(&[0u8; 64]);
     // Padding appended past the slice's own declared structure — pushes
     // where the second slice starts in the fat file without touching the
     // first slice's own (small, low-entropy) __TEXT range.
     first.resize(first.len() + MAX_CONTENT_BYTES + 4096, 0);
-    let (second, _) = crate::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
-    let fat = crate::macho::tests_support::synth_fat(&[&first, &second]);
+    let (second, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
+    let fat = crate::formats::macho::tests_support::synth_fat(&[&first, &second]);
 
     let path = write_temp_file("fat-second-text-past-8mib", &fat);
     let ctx = ScanContext::load(&path);
@@ -435,10 +449,11 @@ fn a_fat_slices_high_entropy_text_past_8mib_is_scored() {
 /// slice was examined that couldn't be (§10/§11.8).
 #[test]
 fn a_fat_slices_second_text_stream_failure_does_not_cover_truncation() {
-    let (mut first, _) = crate::macho::tests_support::synth_macho_64(&[0u8; 64]);
+    let (mut first, _) = crate::formats::macho::tests_support::synth_macho_64(&[0u8; 64]);
     first.resize(first.len() + MAX_CONTENT_BYTES + 4096, 0);
-    let (second, _) = crate::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
-    let fat = crate::macho::tests_support::synth_fat(&[&first, &second]);
+    let (second, _) =
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
+    let fat = crate::formats::macho::tests_support::synth_fat(&[&first, &second]);
 
     let path = write_temp_file("fat-second-text-stream-failure", &fat);
     let ctx = ScanContext::load(&path);
@@ -467,7 +482,7 @@ fn a_fat_slices_second_text_stream_failure_does_not_cover_truncation() {
 /// `__TEXT` ranges, each `len` bytes long, plus a context whose declared
 /// file length is `file_len`.
 fn many_images_ctx(count: u64, len: u64, file_len: u64) -> (ScanContext, Vec<macho::MachOImage>) {
-    let (bytes, _) = crate::macho::tests_support::synth_macho_64(&[0u8; 64]);
+    let (bytes, _) = crate::formats::macho::tests_support::synth_macho_64(&[0u8; 64]);
     let mut ctx = make_ctx("fat", bytes);
     let base = ctx.macho().images[0].clone();
     ctx.file_len = Some(file_len);
@@ -498,7 +513,7 @@ fn many_overlapping_slice_texts_are_bounded_by_the_total_budget() {
 /// Context holding `content` (high-entropy) with a declared file length
 /// of `file_len`, plus a base image to clone `__TEXT` ranges onto.
 fn packed_ctx(file_len: u64) -> (ScanContext, macho::MachOImage) {
-    let (bytes, _) = crate::macho::tests_support::synth_macho_64(&[0u8; 64]);
+    let (bytes, _) = crate::formats::macho::tests_support::synth_macho_64(&[0u8; 64]);
     let base = make_ctx("m", bytes).macho().images[0].clone();
     let mut ctx = make_ctx("fat", high_entropy_blob(4096));
     ctx.file_len = Some(file_len);
@@ -614,7 +629,8 @@ fn identical_clipped_ranges_are_deduped() {
 /// can't be claimed as covered, even though the clipped range is empty.
 #[test]
 fn truncated_embedded_text_past_the_capture_does_not_cover_truncation() {
-    let (bytes, range) = crate::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
+    let (bytes, range) =
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
     let cut = bytes[..range.start as usize].to_vec();
     let ctx = ScanContext::from_embedded_bytes("x.pkg!member", cut, true);
     assert!(!ctx.macho().images.is_empty());
@@ -871,7 +887,7 @@ fn truncated_text_headed_file_with_nul_does_not_cover_truncation() {
 
 fn scan_default(path: &str, content: Vec<u8>) -> crate::model::ScanResult {
     let ctx = make_ctx(path, content);
-    crate::scan::scan_context(&ctx, &crate::rules::default_ruleset())
+    crate::engine::scan::scan_context(&ctx, &crate::rules::default_ruleset())
 }
 
 fn polyglot(first: &[u8], second: &[u8]) -> Vec<u8> {
@@ -945,7 +961,7 @@ fn wellformed_png_dropper_notifies() {
 #[test]
 fn high_entropy_macho_text_is_scored() {
     let (image_bytes, _range) =
-        crate::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
+        crate::formats::macho::tests_support::synth_macho_64(&high_entropy_blob(4096));
     let file_len = Some(image_bytes.len() as u64);
     let ctx = ScanContext {
         path: PathBuf::from("packed"),
@@ -1009,7 +1025,7 @@ fn wrap(s: &str, width: usize) -> String {
 }
 
 // Decoder-level tests (RFC vectors, invalid/padding handling, output cap)
-// live in `crate::base64`'s own test module now that it owns the decoder.
+// live in `crate::formats::base64`'s own test module now that it owns the decoder.
 
 // --- rule ---
 
@@ -1447,7 +1463,7 @@ fn base64_payload_survives_many_data_uri_decoys() {
 
 // --- payload regions (§5.2, #67) ---
 
-use crate::macho::tests_support::{build_segments, seg, SegSpec};
+use crate::formats::macho::tests_support::{build_segments, seg, SegSpec};
 
 const TEXT_OFF: u64 = 0x1000;
 
@@ -1691,7 +1707,7 @@ fn text_header_spanning_the_payload_does_not_hide_a_small_stub() {
 fn payload_region_count_is_capped() {
     const SEGMENTS: u64 = 50_000;
     const LEN: u64 = PAYLOAD_MIN_BYTES;
-    let (bytes, _) = crate::macho::tests_support::synth_macho_64(&[0u8; 64]);
+    let (bytes, _) = crate::formats::macho::tests_support::synth_macho_64(&[0u8; 64]);
     let mut ctx = make_ctx("many-regions", bytes);
     let mut image = ctx.macho().images[0].clone();
     ctx.file_len = Some(SEGMENTS * LEN);
@@ -1749,7 +1765,7 @@ fn fat_binary_payload_slice_beats_a_clean_slice() {
         ("clean-first", [&clean[..], &packed[..]]),
         ("packed-first", [&packed[..], &clean[..]]),
     ] {
-        let fat = crate::macho::tests_support::synth_fat(&slices);
+        let fat = crate::formats::macho::tests_support::synth_fat(&slices);
         let signal = eval_bytes(&format!("payload-fat-{tag}"), &fat)
             .unwrap()
             .unwrap();
@@ -1914,7 +1930,7 @@ fn object_file_unnamed_rwx_segment_is_not_a_payload() {
     let mut unnamed = seg(b"", PAYLOAD_AT, 80 * KIB as u64, vec![]);
     unnamed.initprot = 7;
     let total = PAYLOAD_AT as usize + 80 * KIB;
-    let mut bytes = crate::macho::tests_support::build_segments_typed(
+    let mut bytes = crate::formats::macho::tests_support::build_segments_typed(
         true,
         macho::MH_OBJECT,
         &[text_seg, unnamed],
@@ -2042,7 +2058,7 @@ fn anchored_demotion_keeps_a_result_when_everything_was_scored() {
             high_entropy_blob(80 * KIB),
         )],
     );
-    let fat = crate::macho::tests_support::synth_fat(&[&a, &b]);
+    let fat = crate::formats::macho::tests_support::synth_fat(&[&a, &b]);
     let (result, calls) = eval_anchored("anchor-fat", &fat, true);
     assert_eq!(
         result.unwrap().unwrap().weight,

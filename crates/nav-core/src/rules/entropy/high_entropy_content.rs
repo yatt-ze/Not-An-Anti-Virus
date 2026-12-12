@@ -14,11 +14,13 @@
 
 use std::ops::Range;
 
-use crate::base64;
-use crate::context::ScanContext;
-use crate::macho;
+use crate::engine::context::ScanContext;
+use crate::engine::source::ByteSource;
+use crate::formats::base64;
+use crate::formats::macho;
+use crate::formats::png;
+use crate::formats::textclass::{classify_text, TextClass, BINARY_MAGICS, MIN_SAMPLE_BYTES};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::png;
 use crate::rules::helpers::entropy::{
     miller_madow_entropy, shannon_entropy, TextEntropy, WINDOW_BLOCK_BYTES,
 };
@@ -26,8 +28,6 @@ use crate::rules::helpers::macho_ranges::{
     budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
 };
 use crate::rules::{Rule, RuleOutcome};
-use crate::source::ByteSource;
-use crate::textclass::{classify_text, TextClass, BINARY_MAGICS, MIN_SAMPLE_BYTES};
 
 /// Entry gate (bits/byte, max 8.0) for the script/text and base64 paths and
 /// for the elevated `__TEXT` tier; packed `__TEXT` needs

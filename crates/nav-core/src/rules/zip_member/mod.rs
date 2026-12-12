@@ -3,7 +3,7 @@
 //! The read itself is [`crate::rules::helpers::zip_inspection`].
 
 use super::{Rule, RuleOutcome};
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::zip_inspection::{inspection, MAX_LISTED};
 

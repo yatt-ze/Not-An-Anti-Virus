@@ -1,5 +1,5 @@
 //! What is inside a ZIP-format file (§6.2, #86). The zip is read once per
-//! scan with [`crate::zip`]; the zip-member rules score the result and
+//! scan with [`crate::formats::zip`]; the zip-member rules score the result and
 //! `uninspected-container` reports what could not be read.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,10 @@ use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use crate::context::{MemberLabel, NestedZip, ScanContext};
+use crate::engine::context::{MemberLabel, NestedZip, ScanContext};
+use crate::engine::scan::scan_context;
+use crate::formats::textclass::has_script_extension;
+use crate::formats::zip::{self, Member, ZipLimits};
 use crate::model::ScanCompleteness;
 use crate::rules::helpers::container_kind::{is_zip, unread_container_reasons};
 use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
@@ -16,9 +19,6 @@ use crate::rules::helpers::member_signature::member_signature;
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::text_scan::{has_doc_extension, CUT_LINE_BUDGET};
 use crate::rules::{embedded_content_ruleset, Rule};
-use crate::scan::scan_context;
-use crate::textclass::has_script_extension;
-use crate::zip::{self, Member, ZipLimits};
 
 /// Descriptions kept per list; the rest are only counted (§11.12).
 pub(crate) const MAX_LISTED: usize = 10;

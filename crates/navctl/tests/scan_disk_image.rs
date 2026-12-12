@@ -190,7 +190,7 @@ fn mounts_under(dir: &Path) -> Vec<(String, String)> {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    let info = nav_core::plist::parse(&out.stdout).expect("hdiutil info plist");
+    let info = nav_core::formats::plist::parse(&out.stdout).expect("hdiutil info plist");
     let mut found = Vec::new();
     for img in info
         .get("images")

@@ -3,7 +3,7 @@
 //! Every rule reports one of three outcomes, never a bare bool — "didn't fire"
 //! and "couldn't be evaluated" must not collapse together (§10, §11.8).
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 
 mod codesign;

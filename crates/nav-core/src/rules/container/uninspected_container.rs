@@ -3,14 +3,14 @@
 
 use std::io;
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
+use crate::engine::source::ByteSource;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::container_kind::{
     disk_image_format, is_zip, probe_image_format, DISK_IMAGE_PREFIX, ENCRYPTED,
 };
 use crate::rules::helpers::zip_inspection::{self as zip_inspection, Listing};
 use crate::rules::{Rule, RuleOutcome};
-use crate::source::ByteSource;
 
 /// Id of the signal [`UninspectedContainerRule`] emits.
 pub const UNINSPECTED_CONTAINER_ID: &str = "uninspected-container";

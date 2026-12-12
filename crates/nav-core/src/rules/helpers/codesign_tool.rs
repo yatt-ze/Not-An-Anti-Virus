@@ -6,8 +6,8 @@ use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use super::system_tool::run_tool;
 #[cfg(target_os = "macos")]
-use crate::process;
-use crate::process::Captured;
+use crate::engine::process;
+use crate::engine::process::Captured;
 
 /// `codesign`, run by absolute path so a hostile `PATH` cannot substitute it
 /// (§11.10).

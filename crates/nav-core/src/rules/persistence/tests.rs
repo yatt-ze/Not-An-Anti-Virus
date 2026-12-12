@@ -2,7 +2,7 @@ use super::launchd_persistence_plist::{
     differing_repeat, hidden_component, launchd_key, DIFFERING_REPEAT_WEIGHT, MAX_WEIGHT,
 };
 use super::*;
-use crate::context::MemberLabel;
+use crate::engine::context::MemberLabel;
 use crate::rules::Rule;
 use crate::test_support::utf16;
 use crate::{MatchedSignal, PlistValue, RuleOutcome, ScanContext, SignalCategory};
@@ -368,7 +368,11 @@ fn job_text_escaped() {
     assert!(d.starts_with("launchd job 'x%3B RunAtLoad %28y': "), "{d}");
     assert!(d.contains("location: /tmp/a%3B b%29/x"), "{d}");
     assert!(d.contains("key 'K%3B z' repeated"), "{d}");
-    assert_eq!(crate::presentation::reason_clauses(&d).len(), 2, "{d}");
+    assert_eq!(
+        crate::engine::presentation::reason_clauses(&d).len(),
+        2,
+        "{d}"
+    );
 }
 
 /// `/Library/Caches` is world-writable (#372).

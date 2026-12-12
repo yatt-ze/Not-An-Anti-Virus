@@ -2,7 +2,7 @@
 //! least two credential-store groups in one file. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::apple_anchor::{apple_own_check, AnchorCheck};
 use crate::rules::helpers::sip::sip_protected;
@@ -336,7 +336,7 @@ impl Rule for CredentialPhishRule {
         };
         Ok(Some(MatchedSignal {
             id: self.id().to_string(),
-            weight: crate::scan::MEDIUM_SCORE_THRESHOLD,
+            weight: crate::engine::scan::MEDIUM_SCORE_THRESHOLD,
             description: format!(
                 "asks for the user's password ({}) and names credential stores ({})",
                 list(&TRAIT_NOTES, &hits.traits),

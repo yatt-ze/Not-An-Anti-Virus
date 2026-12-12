@@ -1,6 +1,6 @@
 //! Apple-anchor checks: whether a file's signature chains to Apple (§5.2).
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 #[cfg(target_os = "macos")]
 use crate::rules::helpers::codesign_tool::{anchor_exit_code, run_anchor_verify, APPLE_GENERIC};
 
@@ -19,7 +19,7 @@ pub(crate) enum AnchorCheck {
 /// content, off macOS, a swapped object, a spawn failure, or any
 /// verification failure (§5.2).
 pub(crate) fn apple_anchor_check(ctx: &ScanContext) -> AnchorCheck {
-    if ctx.source != crate::context::ContentSource::File {
+    if ctx.source != crate::engine::context::ContentSource::File {
         return AnchorCheck::NotVerified;
     }
     if !ctx.tool_allowed() {
@@ -54,7 +54,7 @@ const APPLE_OWN: &str = "anchor apple";
 /// macOS, a swapped object, a spawn failure or any verification failure;
 /// `Skipped` when the byte allowance can't cover the tool (§5.2, #305).
 pub(crate) fn apple_own_check(ctx: &ScanContext) -> AnchorCheck {
-    if ctx.source != crate::context::ContentSource::File {
+    if ctx.source != crate::engine::context::ContentSource::File {
         return AnchorCheck::NotVerified;
     }
     if !ctx.tool_allowed() {

@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::png::compressed_ranges` (§5.2/§11.9, #320).
+//! libFuzzer target for `nav_core::formats::png::compressed_ranges` (§5.2/§11.9, #320).
 //! Property: for any input, no panic, terminates, and at most `MAX_CHUNKS`
 //! ranges come back, each forward, in bounds and after the previous one.
 //! Each input is also tried with its chunk CRCs rewritten, so mutations
@@ -11,7 +11,7 @@
 //! Seed from `testdata/png/` and the PNG fixtures.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::png::{compressed_ranges, MAX_CHUNKS, MAX_CHUNK_LEN, SIGNATURE};
+use nav_core::formats::png::{compressed_ranges, MAX_CHUNKS, MAX_CHUNK_LEN, SIGNATURE};
 
 fuzz_target!(|data: &[u8]| {
     check(data);

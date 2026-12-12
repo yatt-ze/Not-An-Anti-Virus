@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::xar::parse` (§11.9/§12) — the deepest
+//! libFuzzer target for `nav_core::formats::xar::parse` (§11.9/§12) — the deepest
 //! attacker-controlled path in the crate (header → zlib → XML → compressed
 //! heap entries).
 //!
@@ -22,7 +22,7 @@
 //! deep nesting, a tiny heap entry declaring megabytes.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::xar::{self, NestedSink, XarLimits};
+use nav_core::formats::xar::{self, NestedSink, XarLimits};
 
 /// Counts what a nested read sends.
 #[derive(Default)]

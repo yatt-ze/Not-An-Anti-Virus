@@ -5,8 +5,8 @@ use std::ffi::OsStr;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-use crate::process;
-use crate::process::Captured;
+use crate::engine::process;
+use crate::engine::process::Captured;
 
 /// Wall-clock limit on each `codesign`/`spctl` spawn (§11.12). Slowest
 /// measured run was 10.3 s (Xcode, `--verify --deep`); the rest is headroom

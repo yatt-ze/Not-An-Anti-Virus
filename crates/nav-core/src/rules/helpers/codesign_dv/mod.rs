@@ -8,11 +8,11 @@ use super::codesign_tool::CODESIGN;
 #[cfg(target_os = "macos")]
 use super::system_tool::run_tool;
 use super::system_tool::{complete_stderr, path_is_line_safe};
-use crate::context::ScanContext;
-use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED};
+use crate::engine::context::ScanContext;
 #[cfg(target_os = "macos")]
-use crate::process;
-use crate::process::Captured;
+use crate::engine::process;
+use crate::engine::process::Captured;
+use crate::formats::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED};
 use crate::rules::RuleOutcome;
 
 /// What `codesign -dv` says about a code object's signature. Doesn't yet say

@@ -1,7 +1,7 @@
 //! How a Mach-O is signed: parser-only for container members, `codesign -dv`
 //! for files.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::rules::helpers::codesign_dv::{run_codesign_dv, slice_status, DvStatus};
 
 /// Weight for a binary with no code signature: small and generic (§5.1).
@@ -29,7 +29,7 @@ pub(crate) struct MemberSignature {
 
 /// [`MemberSignature`] of a parsed member. Unlike the file rules, every
 /// slice counts: there is no native slice to prefer.
-pub(crate) fn member_signature(scan: &crate::macho::MachOScan) -> MemberSignature {
+pub(crate) fn member_signature(scan: &crate::formats::macho::MachOScan) -> MemberSignature {
     let statuses: Vec<Option<DvStatus>> = scan.images.iter().map(slice_status).collect();
     let any = |status| statuses.contains(&Some(status));
     let finding = if any(DvStatus::Unsigned) {

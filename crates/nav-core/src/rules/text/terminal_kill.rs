@@ -3,7 +3,7 @@
 //! only: Terminal-preferences scripts end the same way. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use crate::context::ScanContext;
+use crate::engine::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::text_scan::{can_stream, scan_hits};
 use crate::rules::{Rule, RuleOutcome};

@@ -1,6 +1,6 @@
 use super::*;
-use crate::context::MAX_CONTENT_BYTES;
-use crate::macho::tests_support::{synth_fat, synth_macho_64};
+use crate::engine::context::MAX_CONTENT_BYTES;
+use crate::formats::macho::tests_support::{synth_fat, synth_macho_64};
 use crate::rules::{HighEntropyRule, Rule, SuspiciousStringsRule};
 use crate::test_support::{write_at, write_temp_file, xorshift_bytes};
 

@@ -1,8 +1,8 @@
 //! What kind of container a file is: disk-image probing, ZIP detection, and
 //! the reasons a container member is left unread (§6.2).
 
-use crate::context::ScanContext;
-use crate::{xar, zip};
+use crate::engine::context::ScanContext;
+use crate::formats::{xar, zip};
 
 /// Start of a disk-image `uninspected-container` description.
 pub(crate) const DISK_IMAGE_PREFIX: &str = "disk image (";
