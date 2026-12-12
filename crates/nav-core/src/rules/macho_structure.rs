@@ -134,7 +134,7 @@ impl Rule for MachOStructureRule {
 
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
         self.evaluate_with(ctx, || {
-            super::codesign::verifies_apple_anchor(ctx, self.id())
+            crate::rules::helpers::apple_anchor::verifies_apple_anchor(ctx, self.id())
         })
     }
 

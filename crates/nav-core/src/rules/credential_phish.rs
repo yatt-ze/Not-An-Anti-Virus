@@ -2,11 +2,11 @@
 //! least two credential-store groups in one file. Matched on the
 //! `suspicious-strings` scan, so the file is read once.
 
-use super::codesign::{apple_own_check, AnchorCheck};
 use super::text_scan::{can_stream, scan_hits};
 use super::{Rule, RuleOutcome};
 use crate::context::ScanContext;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::helpers::apple_anchor::{apple_own_check, AnchorCheck};
 use crate::rules::helpers::sip::sip_protected;
 
 /// Distinct target groups a file must name, besides the phish trait.

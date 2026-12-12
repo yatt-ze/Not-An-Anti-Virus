@@ -20,9 +20,7 @@ use crate::rules::helpers::codesign_dv::{
     single_code_directory_line, slice_status, DvStatus,
 };
 #[cfg(target_os = "macos")]
-use crate::rules::helpers::codesign_tool::{
-    anchor_exit_code, run_anchor_verify, APPLE_GENERIC, CODESIGN,
-};
+use crate::rules::helpers::codesign_tool::{run_anchor_verify, APPLE_GENERIC, CODESIGN};
 #[cfg(target_os = "macos")]
 use crate::rules::helpers::system_tool::run_tool;
 use crate::rules::helpers::system_tool::{complete_stderr, path_is_line_safe};
@@ -365,100 +363,10 @@ fn spawn_codesign_verify(_path: &std::path::Path) -> Result<String, RuleOutcome>
     Err(RuleOutcome::NotApplicable)
 }
 
-/// Outcome of the strict Apple-anchor check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AnchorCheck {
-    Verified,
-    NotVerified,
-    /// Not run: the file's byte allowance could not cover it (§11.12).
-    Skipped,
-}
-
-/// Whether `codesign --verify --strict -R="anchor apple generic"` accepts the
-/// scanned file: the signature is intact and chains to an Apple anchor
-/// (Developer ID, Apple's own, App Store). `NotVerified` for embedded
-/// content, off macOS, a swapped object, a spawn failure, or any
-/// verification failure (§5.2).
-pub(super) fn apple_anchor_check(ctx: &ScanContext) -> AnchorCheck {
-    if ctx.source != crate::context::ContentSource::File {
-        return AnchorCheck::NotVerified;
-    }
-    if !ctx.tool_allowed() {
-        return AnchorCheck::Skipped;
-    }
-    match ctx.strict_anchor_check(|| spawn_strict_anchor_check(&ctx.path)) {
-        Some(0) => AnchorCheck::Verified,
-        _ => AnchorCheck::NotVerified,
-    }
-}
-
-/// [`apple_anchor_check`] as a demotion test for `rule_id`: only `Verified`
-/// demotes, and `Skipped` also marks `rule_id` incomplete.
-pub(super) fn verifies_apple_anchor(ctx: &ScanContext, rule_id: &'static str) -> bool {
-    match apple_anchor_check(ctx) {
-        AnchorCheck::Verified => true,
-        AnchorCheck::NotVerified => false,
-        AnchorCheck::Skipped => {
-            ctx.mark_incomplete(rule_id);
-            false
-        }
-    }
-}
-
-/// Requirement text for Apple's own signature only (no Developer ID).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
-const APPLE_OWN: &str = "anchor apple";
-
-/// Whether `codesign --verify --strict --all-architectures -R="anchor apple"`
-/// accepts the scanned file: every slice is signed by Apple itself, not a
-/// Developer ID. Memoized per scan. `NotVerified` for embedded content, off
-/// macOS, a swapped object, a spawn failure or any verification failure;
-/// `Skipped` when the byte allowance can't cover the tool (§5.2, #305).
-pub(super) fn apple_own_check(ctx: &ScanContext) -> AnchorCheck {
-    if ctx.source != crate::context::ContentSource::File {
-        return AnchorCheck::NotVerified;
-    }
-    if !ctx.tool_allowed() {
-        return AnchorCheck::Skipped;
-    }
-    match ctx.apple_own_check(|| spawn_apple_own_check(&ctx.path)) {
-        Some(0) => AnchorCheck::Verified,
-        _ => AnchorCheck::NotVerified,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_apple_own_check(path: &std::path::Path) -> Option<i32> {
-    anchor_exit_code(run_anchor_verify(
-        &["--strict", "--all-architectures"],
-        APPLE_OWN,
-        path,
-    ))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn spawn_apple_own_check(_path: &std::path::Path) -> Option<i32> {
-    None
-}
-
-/// Whole signature, including the bundle seal, must verify. Used only to lower weights.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
-const STRICT_ANCHOR_FLAGS: &[&str] = &["--strict"];
-
 /// Who signed every slice. `--ignore-resources`: a broken bundle seal must not
 /// become "couldn't check". `--all-architectures`: fat binaries can mix signers.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const SIGNER_ANCHOR_FLAGS: &[&str] = &["--ignore-resources", "--all-architectures"];
-
-#[cfg(target_os = "macos")]
-fn spawn_strict_anchor_check(path: &std::path::Path) -> Option<i32> {
-    anchor_exit_code(run_anchor_verify(STRICT_ANCHOR_FLAGS, APPLE_GENERIC, path))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn spawn_strict_anchor_check(_path: &std::path::Path) -> Option<i32> {
-    None
-}
 
 /// Exit code of `codesign --verify` with [`SIGNER_ANCHOR_FLAGS`] and the Apple
 /// anchor requirement (`None` if killed by a signal), plus its stderr. `None`
