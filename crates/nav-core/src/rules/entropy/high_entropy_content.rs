@@ -299,7 +299,7 @@ impl HighEntropyRule {
             return (self.macho_signal_from_content(content, range, region), true);
         }
 
-        if let Some(acc) = crate::rules::shared_stream::shared_stream(ctx)
+        if let Some(acc) = crate::rules::helpers::stream::shared_stream(ctx)
             .and_then(|shared| shared.entropy(&range))
         {
             return (self.macho_signal(acc, region), true);

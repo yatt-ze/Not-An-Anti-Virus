@@ -14,7 +14,6 @@ mod macho;
 mod package;
 mod persistence;
 mod quarantine;
-mod shared_stream;
 mod text;
 mod zip_member;
 
@@ -28,13 +27,13 @@ pub use container::{
     UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
 };
 pub use entropy::HighEntropyRule;
+pub(crate) use helpers::stream::SharedStream;
 pub(crate) use helpers::text_scan::Hits as StringHits;
 pub(crate) use helpers::zip_inspection::ZipInspection;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;
 pub use quarantine::QuarantineXattrRule;
-pub(crate) use shared_stream::SharedStream;
 pub use text::{
     CredentialPhishRule, CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule,
     TerminalKillRule,

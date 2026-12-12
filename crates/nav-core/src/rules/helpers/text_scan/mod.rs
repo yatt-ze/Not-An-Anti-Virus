@@ -102,7 +102,7 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
     let mut hits = Hits::for_ctx(ctx);
     if streams_truncated(ctx) {
         let file_len = ctx.file_len?;
-        let ok = match crate::rules::shared_stream::shared_stream(ctx) {
+        let ok = match crate::rules::helpers::stream::shared_stream(ctx) {
             Some(shared) => {
                 let (shared_hits, ok) = shared.strings();
                 hits = shared_hits;
