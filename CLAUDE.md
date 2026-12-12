@@ -67,7 +67,7 @@ New code follows these; existing code is being moved to match (#496–#499).
   `tests.rs`.
 - **New `nav-core/src/` modules go in a group.** File-format parsers and
   decoders go in `formats/`, scan-pipeline code in `engine/`; only `model`,
-  `rules/`, and `test_support` stay at the crate root (§3).
+  `rules/`, and `test_support` stay at the crate root.
 - **`nav-core/src/rules/` holds only `mod.rs`, `helpers/`, and one
   directory per rule family.** A family is `<family>/mod.rs`, one
   `<rule_id>.rs` per rule (`foo-bar` → `foo_bar.rs`), and `tests.rs`.
