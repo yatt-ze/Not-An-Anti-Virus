@@ -814,21 +814,6 @@ fn pkg_unsigned_clean() {
     assert!(matches!(RevokedSignatureRule.evaluate(&ctx), Ok(None)));
 }
 
-#[test]
-fn path_is_line_safe_true_for_a_normal_path() {
-    assert!(path_is_line_safe(std::path::Path::new("/tmp/normal/tool")));
-}
-
-#[test]
-fn path_is_line_safe_false_for_paths_with_line_breaks() {
-    assert!(!path_is_line_safe(std::path::Path::new(
-        "/tmp/flags=0x20000\nCodeDirectory v=20400 flags=0x2(adhoc)"
-    )));
-    assert!(!path_is_line_safe(std::path::Path::new(
-        "/tmp/flags=0x20000\rmore"
-    )));
-}
-
 /// Regression for #31: a manually ad-hoc-signed binary named to embed a
 /// bogus `flags=0x...` token before the real `CodeDirectory` line must
 /// not be misread as linker-signed just because that text appears first
@@ -876,6 +861,7 @@ fn parse_spctl_source_ignores_a_forged_source_on_the_verdict_line() {
 
 mod tool_captures {
     use super::*;
+    use crate::rules::helpers::codesign_tool::anchor_exit_code;
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
 

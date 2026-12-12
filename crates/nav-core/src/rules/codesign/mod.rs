@@ -7,7 +7,6 @@
 
 #[cfg(target_os = "macos")]
 use std::ffi::OsStr;
-use std::time::Duration;
 
 use super::{Rule, RuleOutcome};
 use crate::bundle_signals::{SigningKind, SigningSummary};
@@ -16,6 +15,13 @@ use crate::macho::{MachOImage, CS_ADHOC, CS_LINKER_SIGNED, CS_RUNTIME};
 #[cfg(target_os = "macos")]
 use crate::process;
 use crate::process::Captured;
+#[cfg(target_os = "macos")]
+use crate::rules::helpers::codesign_tool::{
+    anchor_exit_code, run_anchor_verify, APPLE_GENERIC, CODESIGN,
+};
+#[cfg(target_os = "macos")]
+use crate::rules::helpers::system_tool::run_tool;
+use crate::rules::helpers::system_tool::{complete_stderr, path_is_line_safe};
 
 mod adhoc_signed_binary;
 mod invalid_code_signature;
@@ -54,34 +60,9 @@ enum DvStatus {
 /// System tools run by absolute path, so a hostile `PATH` cannot substitute
 /// them (§11.10).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use them
-const CODESIGN: &str = "/usr/bin/codesign";
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SPCTL: &str = "/usr/sbin/spctl";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PKGUTIL: &str = "/usr/sbin/pkgutil";
-
-/// Wall-clock limit on each `codesign`/`spctl` spawn (§11.12). Slowest
-/// measured run was 10.3 s (Xcode, `--verify --deep`); the rest is headroom
-/// for parallel jobs and a cold revocation cache.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Runs `program` with [`TOOL_TIMEOUT`] and the capture cap; `None` if it
-/// could not be spawned.
-#[cfg(target_os = "macos")]
-fn run_tool(program: &str, args: &[&OsStr]) -> Option<Captured> {
-    process::run_capped(program, args, TOOL_TIMEOUT, None).ok()
-}
-
-/// A tool's stderr, or `None` ("couldn't check", §11.8) if it timed out or
-/// its stderr was cut: a partial report must never be classified.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn complete_stderr(out: &Captured) -> Option<String> {
-    if out.timed_out || out.stderr_cut {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stderr).into_owned())
-}
 
 /// `codesign --verify` / `spctl` report: the whole stderr or `NotApplicable`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -106,27 +87,6 @@ fn signer_report(out: Option<Captured>) -> Option<(Option<i32>, String)> {
     let out = out?;
     let stderr = complete_stderr(&out)?;
     Some((out.status.and_then(|s| s.code()), stderr))
-}
-
-/// Exit code of the strict anchor check; `None` (not verified) on a timeout
-/// or a signal. Only the exit code is read, so a cut stderr doesn't matter.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn anchor_exit_code(out: Option<Captured>) -> Option<i32> {
-    let out = out?;
-    if out.timed_out {
-        return None;
-    }
-    out.status?.code()
-}
-
-/// False if `path`'s string form contains a newline or carriage return. Both
-/// `codesign` and `spctl` echo the scanned path back into the stderr we parse
-/// line-anchored; a path containing a line break could forge an extra line
-/// (e.g. a fake `source=` or `CodeDirectory` line) (§11.9/#31). Callers treat
-/// a `false` result as "couldn't check" (§11.8), never "clean".
-fn path_is_line_safe(path: &std::path::Path) -> bool {
-    let s = path.to_string_lossy();
-    !s.contains('\n') && !s.contains('\r')
 }
 
 /// Finds the sole line in `codesign -dv --verbose=4` output that starts with
@@ -573,10 +533,6 @@ pub(super) fn verifies_apple_anchor(ctx: &ScanContext, rule_id: &'static str) ->
     }
 }
 
-/// Requirement text for any Apple-anchored signature, Developer ID included.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
-const APPLE_GENERIC: &str = "anchor apple generic";
-
 /// Requirement text for Apple's own signature only (no Developer ID).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const APPLE_OWN: &str = "anchor apple";
@@ -651,24 +607,6 @@ const STRICT_ANCHOR_FLAGS: &[&str] = &["--strict"];
 /// become "couldn't check". `--all-architectures`: fat binaries can mix signers.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS spawns use it
 const SIGNER_ANCHOR_FLAGS: &[&str] = &["--ignore-resources", "--all-architectures"];
-
-/// Exit code of `codesign --verify --strict -R="anchor apple generic" <path>`;
-/// `None` if it was killed by a signal or failed to spawn.
-/// Runs `codesign --verify <flags> -R="anchor apple generic" <path>`.
-#[cfg(target_os = "macos")]
-fn run_anchor_verify(
-    flags: &[&str],
-    requirement: &str,
-    path: &std::path::Path,
-) -> Option<Captured> {
-    let arg = process::path_arg(path);
-    let mut args: Vec<&OsStr> = vec!["--verify".as_ref()];
-    args.extend(flags.iter().map(OsStr::new));
-    let requirement = format!("-R={requirement}");
-    args.push(requirement.as_ref());
-    args.push(arg.as_os_str());
-    run_tool(CODESIGN, &args)
-}
 
 #[cfg(target_os = "macos")]
 fn spawn_strict_anchor_check(path: &std::path::Path) -> Option<i32> {
