@@ -7,6 +7,7 @@ pub mod bzip2;
 pub mod cpio;
 pub mod decode;
 pub mod der_entitlements;
+pub mod disk_image;
 pub mod inflate;
 pub mod macho;
 pub mod plist;

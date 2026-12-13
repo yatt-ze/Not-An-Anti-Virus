@@ -82,6 +82,8 @@ pub(super) fn distribution_pieces(
 
 /// Transcodes UTF-16 (BOM, or BOM-less starting `<\0` / `\0<`) to UTF-8
 /// bytes; `None` if `b` doesn't look like UTF-16. A trailing odd byte is dropped.
+/// Not in `formats::xml`: the BOM-less sniff and lossy decode are this
+/// reader's choices; the shared part is already [`xml::utf16_units`].
 pub(super) fn utf16_to_utf8(b: &[u8]) -> Option<Vec<u8>> {
     let (big_endian, body) = match b {
         [0xFF, 0xFE, rest @ ..] => (false, rest),
@@ -581,7 +583,8 @@ pub(super) fn has_wiring_tag(raw: &[u8]) -> bool {
     })
 }
 
-/// `name` without a namespace prefix.
+/// The part of `name` after its last `:` (`a:b:c` → `c`, `x:` → `""`); unlike
+/// [`xml::local_name`], which returns `a:b:c`'s `b:c` and `x:` whole.
 pub(super) fn local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }

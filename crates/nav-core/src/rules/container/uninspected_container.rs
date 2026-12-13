@@ -1,15 +1,12 @@
 //! Containers the engine cannot look inside, or could not read in full
 //! (§6.2, §10, §11.8).
 
-use std::io;
-
 use crate::engine::context::ScanContext;
 use crate::engine::evaluate::{Rule, RuleOutcome};
+use crate::formats::disk_image::ENCRYPTED;
 use crate::formats::source::ByteSource;
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::helpers::container_kind::{
-    disk_image_format, is_zip, probe_image_format, DISK_IMAGE_PREFIX, ENCRYPTED,
-};
+use crate::rules::helpers::container_kind::{disk_image_format, is_zip, DISK_IMAGE_PREFIX};
 use crate::rules::helpers::zip_inspection::{self as zip_inspection, Listing};
 
 /// Id of the signal [`UninspectedContainerRule`] emits.
@@ -38,30 +35,6 @@ pub fn is_mountable_image_signal(signal: &MatchedSignal) -> bool {
 /// reads as clean (§10, §11.8).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UninspectedContainerRule;
-
-/// The disk-image format of the open `file`, as the `uninspected-container`
-/// rule detects it, or `None` if it is not one. Errors if a probe cannot be
-/// read.
-pub fn disk_image_format_of_file(file: &std::fs::File) -> io::Result<Option<&'static str>> {
-    use std::os::unix::fs::FileExt;
-    let len = file.metadata()?.len();
-    let mut err = None;
-    let found = probe_image_format(len, |offset, n| {
-        let mut buf = vec![0u8; n];
-        match file.read_exact_at(&mut buf, offset) {
-            Ok(()) => Some(buf),
-            Err(e) => {
-                err = Some(e);
-                None
-            }
-        }
-    });
-    match (found, err) {
-        (Some(format), _) => Ok(format),
-        (None, Some(e)) => Err(e),
-        (None, None) => Err(io::Error::other("disk-image probe failed")),
-    }
-}
 
 /// Gaps shown in the description before the rest are counted.
 const SHOWN_GAPS: usize = 3;

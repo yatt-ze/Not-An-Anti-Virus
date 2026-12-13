@@ -352,8 +352,12 @@ fn note_unmounted(scan: &mut TargetScan, reason: Option<&str>) {
     else {
         return;
     };
-    let is_image = std::fs::File::open(&scan.root)
-        .is_ok_and(|f| matches!(nav_core::disk_image_format_of_file(&f), Ok(Some(_))));
+    let is_image = std::fs::File::open(&scan.root).is_ok_and(|f| {
+        matches!(
+            nav_core::formats::disk_image::format_of_file(&f),
+            Ok(Some(_))
+        )
+    });
     if is_image {
         result.coverage_gaps.push(CoverageGap::NotMounted {
             reason: reason.to_string(),

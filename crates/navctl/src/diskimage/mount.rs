@@ -76,7 +76,10 @@ fn check_clone(image: &Path) -> Result<(), String> {
     let clone = File::open(image).map_err(|e| format!("cannot open the clone: {e}"))?;
     // `uchg`/`uappnd` come across with the clone and would stop its removal.
     clear_flags(&clone).map_err(|e| format!("cannot clear the clone's file flags: {e}"))?;
-    if !matches!(nav_core::disk_image_format_of_file(&clone), Ok(Some(_))) {
+    if !matches!(
+        nav_core::formats::disk_image::format_of_file(&clone),
+        Ok(Some(_))
+    ) {
         return Err("image changed before it was cloned and is no longer a disk image".into());
     }
     let len = clone

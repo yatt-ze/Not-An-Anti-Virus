@@ -116,7 +116,11 @@ fn open_image(path: &Path) -> Option<File> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    matches!(nav_core::disk_image_format_of_file(&file), Ok(Some(_))).then_some(file)
+    matches!(
+        nav_core::formats::disk_image::format_of_file(&file),
+        Ok(Some(_))
+    )
+    .then_some(file)
 }
 
 /// Runs [`mount_and_scan`] on a worker thread while this thread watches for
