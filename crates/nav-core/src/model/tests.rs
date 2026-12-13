@@ -27,3 +27,13 @@ fn a_result_serialized_before_coverage_gaps_still_parses() {
     let result: ScanResult = serde_json::from_str(json).unwrap();
     assert!(result.coverage_gaps.is_empty());
 }
+
+#[test]
+fn labels_match_json() {
+    for c in ScanCompleteness::ALL {
+        assert_eq!(serde_json::to_value(c).unwrap(), c.label());
+    }
+    for r in Recommendation::ALL {
+        assert_eq!(serde_json::to_value(r).unwrap(), r.label());
+    }
+}
