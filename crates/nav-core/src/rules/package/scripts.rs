@@ -330,8 +330,8 @@ impl ScriptsScanned {
         let read = zips.inspect(&ctx).is_some();
         if read {
             // Unsigned members stay unscored, as a bare Mach-O member is.
-            let signal = ZipMemberRule.evaluate(&ctx).ok().flatten();
-            self.findings.record(prefix, signal.as_slice());
+            let result = scan_context(&ctx, &zip_member_ruleset());
+            self.findings.record(prefix, &result.signals);
         }
         // Text before a prefixed zip (a self-extracting script) is scanned too.
         let starts_as_zip = ctx
@@ -346,7 +346,10 @@ impl ScriptsScanned {
             self.nested_gap |= !truncated && result.coverage_gaps.contains(&launchd_gap());
         }
         // Reads the zip cached by `zips.inspect`, never again.
-        self.nested_gap |= !matches!(UninspectedContainerRule.evaluate(&ctx), Ok(None));
+        let container = scan_context(&ctx, &uninspected_container_ruleset());
+        // Any outcome but a clean one; ByteBudget is ctx-wide, from earlier runs.
+        self.nested_gap |= !container.signals.is_empty()
+            || (container.coverage_gaps.iter()).any(|gap| *gap != CoverageGap::ByteBudget);
         zips.decoded = zips.decoded.saturating_add(ctx.decoded_bytes() as usize);
     }
 }
