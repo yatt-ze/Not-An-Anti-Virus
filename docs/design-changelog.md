@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.122 (2026-12-13):** §2.1: symlink-safe file access (`ScanRoot`, which opens and lists files beneath a held directory without following a symlink, §11.7) moves from the rest of the engine into the rule API, as `engine::context::beneath` (#570). `ScanContext` loads its file through a `ScanRoot` and keeps it to re-check the file's identity after a tool run, so the rule API needed it and the type sat on the wrong side of the line. It is visible to the engine only, not to rules or helpers, which still read files only through their context. `cargo xtask arch` now has no allowed exceptions.
+
+---
+
 **Changelog from v1.121 (2026-12-13):** §13: the commit a release builds no longer has to be the one CI ran the test matrix on, only one with the same tree (#527). CI ran the full matrix twice for the same files: on a PR's merge ref and again on the identical merge commit pushed after it, and on a release branch cut from `staging`'s tip. Now a run records each tree that passed, and a later push or PR run on that tree skips the matrix unless it is a full re-run. Only markers from successful runs of this repository's CI count, never a fork's, and only from a run whose head carries the same `ci.yml`, so a branch can't edit the workflow to record a tree it never tested. Markers last 7 days, which bounds drift in what the tree doesn't pin (the stable toolchain, runner images). `cargo audit` still runs every time, because the advisory database can change while the tree stays the same. A tree differs whenever anything in the repository does, so the merge-skew check `staging` push CI exists for (#506) still runs in full.
 
 ---

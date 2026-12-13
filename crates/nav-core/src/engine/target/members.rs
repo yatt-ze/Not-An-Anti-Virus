@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{BudgetLimit, ScanBudget};
-use crate::engine::beneath::ScanRoot;
+use crate::engine::context::beneath::ScanRoot;
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
 use crate::engine::evaluate::scan_context;
 use crate::engine::evaluate::Rule;

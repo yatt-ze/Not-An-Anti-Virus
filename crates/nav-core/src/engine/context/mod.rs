@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::engine::beneath::ScanRoot;
 use crate::formats::source::MAX_RANGE_READ;
 
+pub(in crate::engine) mod beneath;
 mod identity;
 mod origin;
+
+use beneath::ScanRoot;
 
 use identity::restricted_on_boot_volume;
 pub use identity::ObjectIdentity;

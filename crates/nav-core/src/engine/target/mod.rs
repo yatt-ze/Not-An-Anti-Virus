@@ -9,8 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::engine::beneath::ScanRoot;
 use crate::engine::bundle::{self, BundleLayout};
+use crate::engine::context::beneath::ScanRoot;
 use crate::engine::evaluate::Rule;
 use crate::engine::scan::scan_file_with_rules;
 use crate::model::{Recommendation, ScanCompleteness, ScanResult};

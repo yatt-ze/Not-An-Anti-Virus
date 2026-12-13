@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::FileType;
 
 use super::{BudgetLimit, BudgetLimits, ScanBudget};
-use crate::engine::beneath::ScanRoot;
+use crate::engine::context::beneath::ScanRoot;
 
 /// Counts of directory entries a target walk did not enter or follow (#159).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
