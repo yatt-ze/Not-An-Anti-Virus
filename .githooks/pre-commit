@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the CLAUDE.md "Before every commit" checks, the same ones CI runs.
+# Runs the AGENTS.md "Before every commit" checks, the same ones CI runs.
 # Enable once per clone: git config core.hooksPath .githooks
 # Checks exactly what is staged. Skip with --no-verify.
 set -e
