@@ -5,7 +5,7 @@ use crate::engine::evaluate::Rule;
 mod codesign;
 mod container;
 mod entropy;
-mod helpers;
+pub(crate) mod helpers;
 mod macho;
 mod package;
 mod persistence;
@@ -23,9 +23,6 @@ pub use container::{
     UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
 };
 pub use entropy::HighEntropyRule;
-pub(crate) use helpers::stream::SharedStream;
-pub(crate) use helpers::text_scan::Hits as StringHits;
-pub(crate) use helpers::zip_inspection::ZipInspection;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;

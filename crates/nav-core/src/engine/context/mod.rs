@@ -85,19 +85,19 @@ pub struct ScanContext {
     pub(crate) apple_own_cache: OnceLock<Option<i32>>,
     /// Memoized `suspicious-strings` scan, shared with `credential-phish`;
     /// `None` inside: not applicable (§5.2, #305).
-    pub(crate) strings_cache: OnceLock<Option<(crate::rules::StringHits, bool)>>,
+    pub(crate) strings_cache: OnceLock<Option<(crate::rules::helpers::text_scan::Hits, bool)>>,
     /// Memoized offset-based Mach-O scan (§5.2, #45) — several rules ask
     /// about the same file. `pub(crate)` for the same reason as the caches
     /// above; use [`ScanContext::macho`] to read it.
     pub(crate) macho_cache: OnceLock<crate::formats::macho::MachOScan>,
     /// Memoized ZIP read (§6.2, #86): the member rule and the container rule
     /// both use it. `None` inside: not read.
-    pub(crate) zip_cache: OnceLock<Option<crate::rules::ZipInspection>>,
+    pub(crate) zip_cache: OnceLock<Option<crate::rules::helpers::zip_inspection::ZipInspection>>,
     /// Memoized ZIP-format detection, shared by the same two rules.
     pub(crate) zip_format_cache: OnceLock<Option<bool>>,
     /// Memoized streaming pass shared by `suspicious-strings` and
     /// `high-entropy-content` (§11.12, #53). `None` inside: it doesn't apply.
-    pub(crate) shared_stream_cache: OnceLock<Option<crate::rules::SharedStream>>,
+    pub(crate) shared_stream_cache: OnceLock<Option<crate::rules::helpers::stream::SharedStream>>,
     /// Ids of rules that evaluated but could not cover everything they should
     /// have this scan (§10/§11.8). Keyed per rule so one rule's gap can't
     /// clobber another's.
