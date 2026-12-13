@@ -143,7 +143,6 @@ dependencies = [
 name = "nav-core"
 version = "0.26.0"
 dependencies = [
- "libc",
  "rustix",
  "serde",
  "serde_json",
