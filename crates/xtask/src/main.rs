@@ -1,7 +1,8 @@
-//! Dev task runner: `verify` (install/uninstall harness, §11.10), `corpus`
+//! Dev task runner: `arch` (nav-core layering, §2.1), `verify` (install/uninstall harness, §11.10), `corpus`
 //! (benign FP diff of two navctl builds), `malware` (§11.1a) and `benign`
 //! (§11.1b) benchmarks.
 
+mod arch;
 mod benign;
 mod build;
 mod compare_tail;
@@ -31,6 +32,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check nav-core's module layering against §2.1.
+    Arch,
     /// Run install/uninstall/residue end-to-end and assert every step.
     Verify {
         /// Temp prefix + fake privileged ops (default; CI-safe).
@@ -54,6 +57,7 @@ enum Command {
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Arch => arch::run(),
         Command::Verify { real, .. } => {
             if real {
                 verify::real()?
