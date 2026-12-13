@@ -1,6 +1,6 @@
 # NAV ("Not an Anti-Virus") — System Design Document
 
-**Status:** Living document, v1.118
+**Status:** Living document, v1.119
 **Purpose:** Reference for all future design/planning conversations on this project. Update this doc as decisions change rather than re-deriving them from scratch.
 **Naming:** Project is called **NAV** — "Not an Anti-Virus." Deliberately undersells itself: positioned as a heuristic behavioral monitor, not a signature-based antivirus product, consistent with the honest-coverage-gaps stance in §10. Binaries: `navctl` (CLI), `navtop` (TUI, phase 2). Daemon: `navd`. Per-user notification agent: `navnotify` (background-only, no window — see §9.2). Socket: `/var/run/navd.sock`. Config: `~/.config/navctl/config.toml` (user), `/etc/navd/config.toml` (daemon).
 **"No GUI app" clarified:** the constraint is no *openable* application (nothing with a Dock icon/window the user launches, like a Safari-style app). A background-only per-user LaunchAgent with no UI beyond posting to Notification Center is acceptable — this is how `navnotify` is designed (§9.2).
@@ -63,6 +63,27 @@ messages.
 ```
 
 **The scoring/heuristics engine is a shared library (`nav-core`), not logic exclusive to `navd`.** Both `navd` and `navctl` link against it. This matters architecturally, not just for code reuse: it's what lets `navctl scan`/`navctl rules test` run a full static analysis of a file the invoking user already has read access to **without `navd` installed or running at all** — no root, no socket, no daemon dependency. `navd` does not run the engine itself. For automatic write-time scanning, anything under FDA-gated paths reached by an event, and anything else that needs privilege, `navd` is a broker: it parses no file content, opens each object with the credentials of the user who owns the watched location, and passes a read-only descriptor to an unprivileged, sandboxed scan worker (its uid is open, §14; §11.13, threat model §7). The worker links `nav-core` and returns a fixed-schema verdict, which the broker validates. The worker's interface is the same whoever feeds it, so a per-user agent can feed it instead of a root broker (§14). If `navd` happens to be running when an on-demand `navctl` scan completes, the verdict may be pushed to the daemon's log for unified history in `navctl events tail`; the push is non-blocking, never required for the scan to succeed, and recorded as client-submitted, never used for a cache hit, notification or action (§9.1). Three tiers: the broker hosts the monitoring pipeline (event sources, correlation, notification, quarantine); the worker scans one descriptor at a time; the CLI/TUI client can invoke the engine standalone for anything on-demand, and otherwise talks to the broker over a local socket for state only it owns (live event stream, quarantine state, config). **Invariant: `navd` never scans, mounts, reads or reports on a path a client names.** On-demand scans of a named path are `navctl`'s job, as the invoking user. No GUI app, no host App Extension bundle — pure CLI/daemon distribution.
+
+
+### 2.1 `nav-core` module layering
+
+Dependencies inside `nav-core` point one way. Each layer may use the layers listed above it, and nothing below:
+
+| Layer | Holds | May also use |
+|---|---|---|
+| `model` | result and signal types, score thresholds | — |
+| `formats/` | parsers, decoders, format probes, `ByteSource`, the per-parse `ShareBudget` | — |
+| Rule API (`engine::context`, `engine::evaluate`) | `ScanContext`, the `Rule` trait and `RuleOutcome`, running a given ruleset over one context, `classify()` | `rules::helpers` types, only as `ScanContext` caches |
+| `rules::helpers` | code shared by more than one family | — |
+| Rule families | one directory per family | another family only through a named ruleset in `rules/mod.rs` |
+| `rules/mod.rs` | the named rulesets, rule ids, bundle-level rule entry points | its families |
+| Rest of `engine/` | file access, target traversal, the target-wide `ScanBudget`, orchestration, presentation | `rules/mod.rs`'s surface only |
+
+- **One composition root.** Only `engine::scan`'s entry points pick a ruleset (`default_ruleset`). The rest of the engine takes `&[Box<dyn Rule>]`, so it doesn't know which rules NAV ships. Presentation may key on rule ids through `rules/mod.rs`.
+- **Rules compose through named rulesets**, not by calling another family's rule. A rule that scans embedded content (a package member, a ZIP member) runs a named ruleset (`embedded_content_ruleset`, a package-member ruleset) through the rule API's runner, never through `engine::scan` or a concrete rule's `evaluate()`.
+- **`ScanContext` caches** may hold derived evidence that more than one rule reads (string hits, ZIP inspection, the shared stream), as types from `rules::helpers`. That is the one upward edge, and it holds types only: the context never calls rule code. Single-rule state stays in the rule.
+- **Bundle-level rules** (signals judged across a bundle's members, §5.8) are a rule family like any other; `engine::target` drives them and applies their findings.
+- Limits a parser needs come in as arguments, or live with that parser. Formats don't read engine constants.
 
 ---
 

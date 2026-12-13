@@ -80,7 +80,13 @@ New code follows these; existing code is being moved to match (#496–#499).
   a child file named by job.
 - **Code used by more than one family is a helper** in `rules/helpers/`,
   one file per responsibility. Rules import helpers, never another
-  family's `mod.rs` or rule files.
+  family's `mod.rs` or rule files. To run another family's rules, add or
+  use a named ruleset in `rules/mod.rs`.
+- **Dependencies follow §2.1.** `formats/` uses only `model`; rules use
+  the rule API (`engine::context`, `engine::evaluate`), never
+  `engine::scan` or the rest of `engine/`; the engine reaches rules only
+  through `rules/mod.rs`, and only `engine::scan`'s entry points pick a
+  ruleset.
 
 ## Commit discipline
 
