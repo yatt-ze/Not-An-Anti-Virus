@@ -101,8 +101,10 @@ pub fn resolve_dirs(
     default_sub: &str,
 ) -> Result<(PathBuf, PathBuf)> {
     let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(t) => std::path::absolute(Path::new(&t)).context("reading current directory")?,
-        None => repo.join("target"),
+        Some(t) if !t.is_empty() => {
+            std::path::absolute(Path::new(&t)).context("reading current directory")?
+        }
+        _ => repo.join("target"),
     };
     let out_dir = match out_dir {
         Some(d) => std::path::absolute(d).context("reading current directory")?,
