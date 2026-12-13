@@ -89,6 +89,8 @@ New code follows these; existing code is being moved to match (#496–#499).
   `engine::process`), never `engine::scan` or the rest of `engine/`; the
   engine reaches rules only through `rules/mod.rs` (bundle rules via
   `rules::bundle`), and only `engine::scan`'s entry points pick a ruleset.
+  `cargo xtask arch` enforces this (known exceptions, with reasons, are in
+  its allowlist).
 - **Helpers find evidence, families judge it.** A matcher several families
   read, or one run by a pass several families read (the shared text pass),
   goes in `rules/helpers/` with its result type; weights, rule ids
@@ -136,6 +138,7 @@ there:
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo xtask arch
 ```
 
 The `navctl` disk-image tests (`tests/cli/scan_disk_image.rs`) skip locally
