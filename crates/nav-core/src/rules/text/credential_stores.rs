@@ -33,7 +33,7 @@ impl Rule for CredentialStoresRule {
             ctx.mark_incomplete(self.id());
         }
         let hits = &hits.phish;
-        if hits.group_count() < MIN_GROUPS || hits.matched() {
+        if hits.group_count() < MIN_GROUPS || super::phish_matched(hits) {
             return if *ok {
                 Ok(None)
             } else {

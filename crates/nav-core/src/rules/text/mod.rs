@@ -4,6 +4,16 @@ pub(crate) mod quarantine_strip_exec;
 pub(crate) mod suspicious_strings;
 pub(crate) mod terminal_kill;
 
+use crate::rules::helpers::text_scan::credential_phish::PhishHits;
+
+/// Distinct target groups a file must name, besides a phish trait.
+const PHISH_MIN_GROUPS: usize = 2;
+
+/// Whether `hits` hold a phish trait and enough target groups.
+fn phish_matched(hits: &PhishHits) -> bool {
+    hits.traits.iter().any(|&t| t) && hits.group_count() >= PHISH_MIN_GROUPS
+}
+
 pub use credential_phish::CredentialPhishRule;
 pub use credential_stores::CredentialStoresRule;
 pub use quarantine_strip_exec::QuarantineStripRule;

@@ -11,6 +11,7 @@ use crate::rules::text::suspicious_strings::{
     PATTERNS, PATTERN_SPAN,
 };
 
+pub(crate) mod credential_phish;
 mod terminal_kill;
 
 /// Streaming overlap: any marker or pattern lands whole, with its left
@@ -33,7 +34,7 @@ pub(crate) struct Hits {
     pub(crate) comment_patterns: [bool; PATTERNS.len()],
     /// Whether the line the next window starts in is a comment.
     pub(crate) comment_carry: bool,
-    pub(crate) phish: crate::rules::text::credential_phish::PhishHits,
+    pub(crate) phish: credential_phish::PhishHits,
     pub(crate) strip: crate::rules::text::quarantine_strip_exec::StripHits,
     pub(crate) kill: terminal_kill::KillHits,
 }
@@ -68,7 +69,7 @@ impl Hits {
 pub(crate) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut Hits) {
     find_needles(bytes, is_last, hits);
     scan_patterns(bytes, is_first, is_last, hits);
-    crate::rules::text::credential_phish::scan(bytes, &mut hits.phish);
+    credential_phish::scan(bytes, &mut hits.phish);
     crate::rules::text::quarantine_strip_exec::scan(bytes, is_first, is_last, &mut hits.strip);
     terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
