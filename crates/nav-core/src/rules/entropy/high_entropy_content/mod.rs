@@ -22,12 +22,14 @@ use crate::formats::png;
 use crate::formats::source::ByteSource;
 use crate::formats::textclass::{classify_text, TextClass, MIN_SAMPLE_BYTES};
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::embedded_content_ruleset;
 use crate::rules::helpers::entropy::{
     miller_madow_entropy, shannon_entropy, TextEntropy, WINDOW_BLOCK_BYTES,
 };
 use crate::rules::helpers::macho_ranges::{
     budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
 };
+use crate::rules::helpers::zip_inspection::scored_through_members;
 
 pub(super) mod base64_run;
 pub(super) mod carrier;
@@ -181,8 +183,7 @@ impl HighEntropyRule {
         anchored: impl FnOnce() -> bool,
     ) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let content = ctx.content.as_ref().ok_or(RuleOutcome::NotApplicable)?;
-        if content.is_empty() || crate::rules::helpers::zip_inspection::scored_through_members(ctx)
-        {
+        if content.is_empty() || scored_through_members(ctx, embedded_content_ruleset) {
             return Ok(None);
         }
 

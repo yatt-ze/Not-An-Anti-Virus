@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
+use crate::rules::helpers::zip_inspection::MemberRules;
 use suspicious_strings::{
     find_needles, scan_cut_lines, scan_patterns, CONTEXT_LOOKBACK, MARKERS, MAX_MARKER_LEN,
     PATTERNS, PATTERN_SPAN,
@@ -98,12 +99,15 @@ pub(crate) fn has_doc_extension(path: &Path) -> bool {
 /// needles, with whether all of the file was covered; `None` when the content
 /// or length is unavailable. Shared by `suspicious-strings` and
 /// `credential-phish` so the file is read once. A zip scored through its
-/// members is scanned with their data masked (§6.2).
-pub(crate) fn scan_hits(ctx: &ScanContext) -> Option<&(Hits, bool)> {
-    ctx.strings_cache.get_or_init(|| run_scan(ctx)).as_ref()
+/// members is scanned with their data masked (§6.2); `rules` score those
+/// members if this call reads the zip.
+pub(crate) fn scan_hits(ctx: &ScanContext, rules: MemberRules) -> Option<&(Hits, bool)> {
+    ctx.strings_cache
+        .get_or_init(|| run_scan(ctx, rules))
+        .as_ref()
 }
 
-fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
+fn run_scan(ctx: &ScanContext, rules: MemberRules) -> Option<(Hits, bool)> {
     let mut hits = Hits::for_ctx(ctx);
     if streams_truncated(ctx) {
         let file_len = ctx.file_len?;
@@ -123,7 +127,7 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
         };
         Some((hits, ok))
     } else {
-        let masked = crate::rules::helpers::zip_inspection::masked_content(ctx);
+        let masked = crate::rules::helpers::zip_inspection::masked_content(ctx, rules);
         let content = masked.as_deref().or(ctx.content.as_deref())?;
         // `ctx.truncated` means `content` stops short of the real end of
         // input — a bounded marker ending exactly at that cut is
@@ -137,7 +141,7 @@ fn run_scan(ctx: &ScanContext) -> Option<(Hits, bool)> {
             nested.cut_budget.store(budget, Ordering::Relaxed);
         } else if let (Some(raw), Some(read)) = (
             &ctx.content,
-            crate::rules::helpers::zip_inspection::inspection(ctx),
+            crate::rules::helpers::zip_inspection::inspection(ctx, rules),
         ) {
             let mut budget = CUT_LINE_BUDGET;
             covered =
@@ -159,12 +163,11 @@ pub(crate) fn can_stream(ctx: &ScanContext) -> bool {
     ctx.supports_ranged_reads() && ctx.file_len.is_some_and(|len| len <= MAX_STREAM_BYTES)
 }
 
-/// Whether `evaluate` streams the whole file: it is truncated, streamable,
-/// and not scored through its zip members.
+/// Whether `evaluate` streams the whole file: it is truncated and
+/// streamable. A truncated capture is never read as a zip, so it is never
+/// scored through members.
 pub(crate) fn streams_truncated(ctx: &ScanContext) -> bool {
-    !crate::rules::helpers::zip_inspection::scored_through_members(ctx)
-        && ctx.truncated
-        && can_stream(ctx)
+    ctx.truncated && can_stream(ctx)
 }
 
 #[cfg(test)]

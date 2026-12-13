@@ -288,12 +288,11 @@ pub(crate) fn budgeted_ranges(
 }
 
 /// The ranges `evaluate` would score for a Mach-O, or `None` when it
-/// wouldn't take the Mach-O path (empty/unread content, zip members, no
-/// walkable image). Used by the shared stream (§11.12).
+/// wouldn't take the Mach-O path (empty/unread content, no walkable image).
+/// Used by the shared stream (§11.12), only for truncated captures, which
+/// are never read as zips.
 pub(crate) fn streamed_ranges(ctx: &ScanContext) -> Option<Vec<Range<u64>>> {
-    if ctx.content.as_ref().is_none_or(Vec::is_empty)
-        || crate::rules::helpers::zip_inspection::scored_through_members(ctx)
-    {
+    if ctx.content.as_ref().is_none_or(Vec::is_empty) {
         return None;
     }
     let images = &ctx.macho().images;

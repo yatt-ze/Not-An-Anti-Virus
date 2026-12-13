@@ -305,7 +305,7 @@ fn each_name_of_a_member_is_scored_by_its_extension() {
 fn plist_name_gap() {
     let broken = b"<plist><dict><key>Label</key></plist>";
     let ctx = aliased(Spec::stored("a", broken), &["notes.txt", "com.x.plist"]);
-    let read = inspect(&ctx, &ZipLimits::default()).unwrap();
+    let read = inspect(&ctx, &ZipLimits::default(), embedded_content_ruleset).unwrap();
     let gaps = read.gaps.join(MAX_LISTED);
     assert!(
         gaps.contains("com.x.plist: member not fully scanned"),
@@ -641,6 +641,8 @@ fn a_zip_past_the_read_limit_is_not_read() {
     let ctx = ScanContext::load(&path);
     let _ = std::fs::remove_file(&path);
     assert!(ctx.truncated);
+    // The truncated-stream path skips zip masking on this (`streams_truncated`).
+    assert!(inspection(&ctx).is_none());
     assert!(member_signal(&ctx).is_none());
     assert!(ZipMemberRule.covers_truncation(&ctx));
     let sig = container_signal(&ctx).unwrap();

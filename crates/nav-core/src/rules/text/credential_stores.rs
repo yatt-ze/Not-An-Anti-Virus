@@ -6,7 +6,7 @@
 use crate::engine::context::ScanContext;
 use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::helpers::text_scan::{can_stream, scan_hits};
+use crate::rules::helpers::text_scan::can_stream;
 
 const WEIGHT: i32 = 10;
 const MIN_GROUPS: usize = 3;
@@ -28,7 +28,7 @@ impl Rule for CredentialStoresRule {
     /// fire. No Apple-signature exclusion: at weight 10 it is not worth the
     /// codesign spawn. Skips SIP-protected files (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
+        let (hits, ok) = super::text_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());
         }

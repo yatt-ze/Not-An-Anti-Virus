@@ -5,7 +5,14 @@
 use crate::engine::context::ScanContext;
 use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::helpers::zip_inspection::{inspection, MAX_LISTED};
+use crate::rules::embedded_content_ruleset;
+use crate::rules::helpers::zip_inspection::{self as zip_inspection, ZipInspection, MAX_LISTED};
+
+/// The zip read of `ctx`, its members scored with the embedded-content
+/// ruleset.
+fn inspection(ctx: &ScanContext) -> Option<&ZipInspection> {
+    zip_inspection::inspection(ctx, embedded_content_ruleset)
+}
 
 mod zip_member_suspicious;
 mod zip_member_unsigned;

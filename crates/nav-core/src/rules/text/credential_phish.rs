@@ -8,8 +8,8 @@ use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::apple_anchor::{apple_own_check, AnchorCheck};
 use crate::rules::helpers::sip::sip_protected;
+use crate::rules::helpers::text_scan::can_stream;
 use crate::rules::helpers::text_scan::credential_phish::{GROUP_NAMES, TRAIT_NOTES};
-use crate::rules::helpers::text_scan::{can_stream, scan_hits};
 
 pub struct CredentialPhishRule;
 
@@ -26,7 +26,7 @@ impl Rule for CredentialPhishRule {
     /// unless Apple itself signed it or it is SIP-protected. Not capped for
     /// Mach-O (§5.2).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
+        let (hits, ok) = super::text_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());
         }

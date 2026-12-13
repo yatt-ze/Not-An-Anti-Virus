@@ -6,6 +6,7 @@ use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::disk_image::ENCRYPTED;
 use crate::formats::source::ByteSource;
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::embedded_content_ruleset;
 use crate::rules::helpers::container_kind::{disk_image_format, is_zip, DISK_IMAGE_PREFIX};
 use crate::rules::helpers::zip_inspection::{self as zip_inspection, Listing};
 
@@ -79,7 +80,7 @@ impl Rule for UninspectedContainerRule {
             Some(None) => match is_zip(ctx) {
                 None => Err(RuleOutcome::NotApplicable),
                 Some(false) => Ok(None),
-                Some(true) => match zip_inspection::inspection(ctx) {
+                Some(true) => match zip_inspection::inspection(ctx, embedded_content_ruleset) {
                     None => Ok(Some(self.signal(
                         ctx,
                         "ZIP-format file (archive or document) over the read limit, not inspected — extract it and scan the files"
