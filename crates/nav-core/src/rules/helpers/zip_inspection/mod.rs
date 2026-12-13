@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 use crate::engine::context::{MemberLabel, NestedZip, ScanContext};
-use crate::engine::scan::scan_context;
+use crate::engine::evaluate::scan_context;
 use crate::formats::textclass::has_script_extension;
 use crate::formats::zip::{self, Member, ZipLimits};
 use crate::model::ScanCompleteness;

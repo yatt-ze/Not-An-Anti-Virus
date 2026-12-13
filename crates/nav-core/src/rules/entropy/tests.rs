@@ -5,13 +5,13 @@ use super::high_entropy_content::{
     MIN_BASE64_RUN, TEXT_ELEVATED_WEIGHT, TEXT_PACKED_WEIGHT,
 };
 use super::*;
+use crate::engine::evaluate::Rule;
 use crate::formats::textclass::{classify_text, TextClass};
 use crate::formats::{macho, png};
 use crate::rules::helpers::entropy::{shannon_entropy, TextEntropy};
 use crate::rules::helpers::macho_ranges::{
     budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
 };
-use crate::rules::Rule;
 use crate::test_support::write_temp_file;
 use crate::{MatchedSignal, RuleOutcome, ScanContext};
 use std::ops::Range;
@@ -888,7 +888,7 @@ fn truncated_text_headed_file_with_nul_does_not_cover_truncation() {
 
 fn scan_default(path: &str, content: Vec<u8>) -> crate::model::ScanResult {
     let ctx = make_ctx(path, content);
-    crate::engine::scan::scan_context(&ctx, &crate::rules::default_ruleset())
+    crate::engine::evaluate::scan_context(&ctx, &crate::rules::default_ruleset())
 }
 
 fn polyglot(first: &[u8], second: &[u8]) -> Vec<u8> {

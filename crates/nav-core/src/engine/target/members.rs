@@ -7,7 +7,7 @@ use super::{BudgetLimit, ScanBudget};
 use crate::engine::beneath::ScanRoot;
 use crate::engine::bundle_signals::MemberFacts;
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
-use crate::engine::scan::scan_context;
+use crate::engine::evaluate::scan_context;
 use crate::model::ScanResult;
 use crate::rules::{default_ruleset, signing_summary};
 

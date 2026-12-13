@@ -2,8 +2,8 @@
 //! the members' content and `zip-member-unsigned` their Mach-O signatures.
 //! The read itself is [`crate::rules::helpers::zip_inspection`].
 
-use super::{Rule, RuleOutcome};
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::zip_inspection::{inspection, MAX_LISTED};
 

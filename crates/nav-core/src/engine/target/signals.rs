@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::engine::bundle_signals::{self, Finding, Member, MemberFacts};
-use crate::engine::scan::score_signals;
+use crate::engine::evaluate::score_signals;
 use crate::model::{CoverageGap, EvidenceConfidence, ScanCompleteness, ScanResult};
 
 /// Append the §5.8 bundle-level findings to the members they attach to and

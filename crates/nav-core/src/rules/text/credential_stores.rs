@@ -4,14 +4,14 @@
 //! Reuses the `credential-phish` groups from the shared string scan.
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::text_scan::{can_stream, scan_hits};
-use crate::rules::{Rule, RuleOutcome};
 
 const WEIGHT: i32 = 10;
 const MIN_GROUPS: usize = 3;
 // Corroboration only (§5.2): never Notify alone.
-const _: () = assert!(WEIGHT < crate::engine::scan::MEDIUM_SCORE_THRESHOLD);
+const _: () = assert!(WEIGHT < crate::model::MEDIUM_SCORE_THRESHOLD);
 
 pub struct CredentialStoresRule;
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::rules::default_ruleset;
+use std::path::Path;
 
 /// Container-extracted content is scored on what it is, and the result
 /// keeps the label for the report (§5.5).

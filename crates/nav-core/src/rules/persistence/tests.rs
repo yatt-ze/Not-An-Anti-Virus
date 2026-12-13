@@ -3,7 +3,7 @@ use super::launchd_persistence_plist::{
 };
 use super::*;
 use crate::engine::context::MemberLabel;
-use crate::rules::Rule;
+use crate::engine::evaluate::Rule;
 use crate::test_support::utf16;
 use crate::{MatchedSignal, PlistValue, RuleOutcome, ScanContext, SignalCategory};
 use std::path::{Path, PathBuf};

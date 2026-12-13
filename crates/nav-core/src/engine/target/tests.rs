@@ -1,7 +1,7 @@
 use super::walk::walk_files;
 use super::*;
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
-use crate::engine::scan::scan_context;
+use crate::engine::evaluate::scan_context;
 use crate::model::CoverageGap;
 use crate::rules::default_ruleset;
 use crate::test_support::TempDir;

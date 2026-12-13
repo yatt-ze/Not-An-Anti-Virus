@@ -17,12 +17,12 @@
 //! `Notify`.
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::der_entitlements;
 use crate::formats::macho::{MachOImage, CS_ADHOC, CS_RUNTIME, MH_EXECUTE};
 use crate::formats::plist::{self, PlistValue};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::shown::{shown_list, shown_text};
-use crate::rules::{Rule, RuleOutcome};
 use std::collections::{HashMap, HashSet};
 
 /// Weight for at least one dylib/rpath load path in a writable/transient

@@ -1,7 +1,7 @@
 use super::zip_member_suspicious::MAX_ZIP_MEMBER_WEIGHT;
 
 use super::*;
-use crate::engine::scan::scan_context;
+use crate::engine::evaluate::scan_context;
 use crate::formats::zip::{self, ZipLimits};
 use crate::model::ScanCompleteness;
 use crate::rules::helpers::zip_inspection::{finding_text, inspect, inspect_with_rules};

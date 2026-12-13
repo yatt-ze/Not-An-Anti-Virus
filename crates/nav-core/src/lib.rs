@@ -26,15 +26,13 @@ pub(crate) mod test_support;
 
 pub use engine::bundle::BundleLayout;
 pub use engine::context::{ContentSource, MemberLabel, ScanContext};
+pub use engine::evaluate::{scan_context, scan_embedded_bytes, Rule, RuleOutcome, ENGINE_VERSION};
 pub use engine::presentation::{
     exit_code, for_result, for_target, gap_notes, not_walked_notes, reason_clauses,
     scan_result_json, short_reason, terminal_safe, with_schema_version, Reason, CLEAN, HIGH_RISK,
     INDETERMINATE, OPERATIONAL_ERROR, SCAN_JSON_SCHEMA_VERSION, SUSPICIOUS,
 };
-pub use engine::scan::{
-    scan_context, scan_embedded_bytes, scan_file, scan_file_with_rules, ENGINE_VERSION,
-    HIGH_SCORE_THRESHOLD, MEDIUM_SCORE_THRESHOLD,
-};
+pub use engine::scan::{scan_file, scan_file_with_rules};
 pub use engine::target::{
     scan_target, scan_target_with_budget, scan_volumes, BudgetLimit, BudgetLimits, BudgetOutcome,
     NotWalked, ScanBudget, TargetKind, TargetScan,
@@ -48,9 +46,9 @@ pub use formats::plist::PlistValue;
 pub use formats::xar::{XarArchive, XarFile, XarHalt, XarLimits};
 pub use model::{
     CoverageGap, EvidenceConfidence, MatchedSignal, Recommendation, ScanCompleteness, ScanResult,
-    SignalCategory,
+    SignalCategory, HIGH_SCORE_THRESHOLD, MEDIUM_SCORE_THRESHOLD,
 };
 pub use rules::{
     default_ruleset, disk_image_format_of_file, embedded_content_ruleset,
-    is_mountable_image_signal, Rule, RuleOutcome, UNINSPECTED_CONTAINER_ID,
+    is_mountable_image_signal, UNINSPECTED_CONTAINER_ID,
 };

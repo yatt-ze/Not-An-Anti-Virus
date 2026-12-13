@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+/// Score at/above which a verdict is tentatively "high" — the §5.1 invariant
+/// can still cap it to "medium".
+pub const HIGH_SCORE_THRESHOLD: i32 = 45;
+/// Score at/above which a verdict is "medium."
+pub const MEDIUM_SCORE_THRESHOLD: i32 = 15;
+
 /// How much to trust the score, independent of the score's magnitude.
 /// A high score built on ambiguous/low-confidence evidence is not the same
 /// finding as the same score built on high-confidence evidence.

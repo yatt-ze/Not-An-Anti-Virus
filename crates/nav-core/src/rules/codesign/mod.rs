@@ -8,9 +8,9 @@
 #[cfg(target_os = "macos")]
 use std::ffi::OsStr;
 
-use super::{Rule, RuleOutcome};
 use crate::engine::bundle_signals::{SigningKind, SigningSummary};
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 #[cfg(target_os = "macos")]
 use crate::engine::process;
 use crate::engine::process::Captured;
