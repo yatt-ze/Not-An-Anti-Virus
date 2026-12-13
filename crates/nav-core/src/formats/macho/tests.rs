@@ -846,7 +846,7 @@ fn scan_ranged_counts_an_oversized_sizeofcmds_slice_as_skipped_past_the_held_byt
 fn scan_ranged_walks_past_an_oversized_filler_command_when_all_held() {
     let filler_len = MAX_SIZEOFCMDS + 4096;
     let bytes = tests_support::build_thin_with_filler_then_dylib(filler_len, "/tmp/evil.dylib");
-    assert!(bytes.len() < 8 * 1024 * 1024);
+    assert!(bytes.len() < crate::engine::context::MAX_CONTENT_BYTES);
 
     let scan = scan_ranged(&bytes[..]);
     assert!(scan.is_macho);
@@ -923,7 +923,7 @@ fn scan_ranged_decoy_slices_within_the_held_prefix_do_not_exhaust_the_budget() {
     let min_len = decoys_start + DECOY_HEADER_LEN + MAX_SIZEOFCMDS + 4096;
     fat.resize(fat.len().max(min_len), 0);
     assert!(
-        fat.len() < 8 * 1024 * 1024,
+        fat.len() < crate::engine::context::MAX_CONTENT_BYTES,
         "fixture must stay an <=8 MiB file"
     );
 

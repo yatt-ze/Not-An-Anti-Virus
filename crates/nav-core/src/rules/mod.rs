@@ -34,7 +34,8 @@ pub use text::{
 };
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 
-/// What the bundle rules need to know about the member `ctx` scanned.
+/// What the bundle rules need to know about the member `ctx` scanned. Call
+/// after the ruleset has run on `ctx`: it reads the Mach-O cache, not parses.
 pub(crate) fn member_facts(ctx: &ScanContext) -> bundle::MemberFacts {
     bundle::MemberFacts::from_context(ctx, codesign::signing_summary(ctx))
 }

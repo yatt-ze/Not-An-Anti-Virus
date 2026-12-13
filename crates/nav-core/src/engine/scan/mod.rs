@@ -1,6 +1,5 @@
-//! Scan orchestration: runs the ruleset against a file and folds the results
-//! into a `ScanResult`. This is the function `navctl scan` / `navctl rules
-//! test` call directly and in-process — no daemon, no socket (§2).
+//! Scan entry points, the one place a ruleset is chosen (§2.1). `navctl scan`
+//! and `navctl rules test` call these in-process — no daemon, no socket (§2).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,7 +32,7 @@ pub fn scan_target(path: &Path, recursive: bool) -> io::Result<TargetScan> {
 
 /// Like [`scan_target`], but with an explicit [`ScanBudget`]. A ceiling hit
 /// during traversal or scanning stops the scan and records
-/// [`BudgetOutcome::Exhausted`] rather than silently dropping coverage.
+/// [`BudgetOutcome::Exhausted`](crate::engine::target::BudgetOutcome::Exhausted) rather than silently dropping coverage.
 pub fn scan_target_with_budget(
     path: &Path,
     recursive: bool,
