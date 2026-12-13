@@ -57,7 +57,7 @@ factual — people have to get through this stuff.
 
 ## File layout
 
-New code follows these; existing code is being moved to match (#496–#499).
+All code follows these; `cargo xtask arch` checks the dependency rules.
 
 - **Tests live in their own file.** A module's unit tests go in
   `<mod>/tests.rs`, declared with `#[cfg(test)] mod tests;`, not in an
