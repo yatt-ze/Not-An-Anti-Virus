@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
-use crate::engine::beneath::ScanRoot;
+use super::beneath::ScanRoot;
 
 /// Where a [`ScanContext`](super::ScanContext)'s bytes came from. Rules must consult this before
 /// reading meaning into `path`: container-extracted content has no file behind
@@ -44,8 +44,8 @@ impl MemberLabel {
 /// Where a loaded file sits: `rel`, symlink-free, beneath a held root.
 #[derive(Debug, Clone)]
 pub(crate) struct Origin {
-    pub(crate) root: Arc<ScanRoot>,
-    pub(crate) rel: PathBuf,
+    pub(super) root: Arc<ScanRoot>,
+    pub(super) rel: PathBuf,
 }
 
 /// Resolve `path` once (a named symlink is the caller's intent) and split it
