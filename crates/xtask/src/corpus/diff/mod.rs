@@ -113,20 +113,20 @@ impl DiffReport {
     }
 }
 
+/// Severity rank of `r`: its index in [`Recommendation::ALL`].
 pub(crate) fn rec_rank(r: Recommendation) -> usize {
-    match r {
-        Recommendation::NoAction => 0,
-        Recommendation::Notify => 1,
-        Recommendation::NotifyAndSuggestQuarantine => 2,
-    }
+    rank_in(&Recommendation::ALL, r)
 }
 
+/// Severity rank of `c`: its index in [`ScanCompleteness::ALL`].
 pub(crate) fn comp_rank(c: ScanCompleteness) -> usize {
-    match c {
-        ScanCompleteness::Complete => 0,
-        ScanCompleteness::Partial => 1,
-        ScanCompleteness::Indeterminate => 2,
-    }
+    rank_in(&ScanCompleteness::ALL, c)
+}
+
+fn rank_in<T: PartialEq>(all: &[T], v: T) -> usize {
+    all.iter()
+        .position(|x| *x == v)
+        .expect("ALL lists every value")
 }
 
 /// The recommendation whose [`Recommendation::label`] is `s`.
