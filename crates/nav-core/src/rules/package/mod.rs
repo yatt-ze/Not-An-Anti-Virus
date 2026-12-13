@@ -13,7 +13,8 @@
 //! entries are read; `Payload` is left for §6.2's Phase 0b path.
 
 use super::{
-    embedded_content_ruleset, LaunchdPersistenceRule, UninspectedContainerRule, ZipMemberRule,
+    embedded_content_ruleset, uninspected_container_ruleset, zip_member_ruleset,
+    LAUNCHD_PERSISTENCE_ID, UNINSPECTED_CONTAINER_ID,
 };
 use crate::engine::context::{MemberLabel, ScanContext};
 use crate::engine::evaluate::{scan_context, scan_embedded_bytes};
@@ -93,7 +94,7 @@ impl ScriptFindings {
 /// The gap the launchd rule leaves on a plist-named member it could not parse.
 fn launchd_gap() -> CoverageGap {
     CoverageGap::RuleNotApplicable {
-        rule: LaunchdPersistenceRule.id().to_string(),
+        rule: LAUNCHD_PERSISTENCE_ID.to_string(),
     }
 }
 

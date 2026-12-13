@@ -20,6 +20,8 @@ use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
 use crate::rules::helpers::shown::shown_text;
 
+/// Id of the signal [`LaunchdPersistenceRule`] emits.
+pub const LAUNCHD_PERSISTENCE_ID: &str = "launchd-persistence-plist";
 /// Weight ceiling for this rule's single signal — comfortably in `Notify`
 /// range, never near the high-severity threshold.
 pub(super) const MAX_WEIGHT: i32 = 30;
@@ -42,7 +44,7 @@ impl Default for LaunchdPersistenceRule {
 
 impl Rule for LaunchdPersistenceRule {
     fn id(&self) -> &'static str {
-        "launchd-persistence-plist"
+        LAUNCHD_PERSISTENCE_ID
     }
 
     fn category(&self) -> SignalCategory {

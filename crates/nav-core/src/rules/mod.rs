@@ -26,7 +26,7 @@ pub use container::{
 pub use entropy::HighEntropyRule;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
-pub use persistence::LaunchdPersistenceRule;
+pub use persistence::{LaunchdPersistenceRule, LAUNCHD_PERSISTENCE_ID};
 pub use quarantine::QuarantineXattrRule;
 pub use text::{
     CredentialPhishRule, CredentialStoresRule, QuarantineStripRule, SuspiciousStringsRule,
@@ -82,4 +82,16 @@ pub fn embedded_content_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(TerminalKillRule),
         Box::new(LaunchdPersistenceRule),
     ]
+}
+
+/// The ZIP-member rule alone, for a zip read inside a package: scored through
+/// its members, as a standalone zip's are (§6.1).
+pub(crate) fn zip_member_ruleset() -> Vec<Box<dyn Rule>> {
+    vec![Box::new(ZipMemberRule)]
+}
+
+/// The uninspected-container rule alone, for a package member: any result
+/// but a clean one means a container left unread (§6.2).
+pub(crate) fn uninspected_container_ruleset() -> Vec<Box<dyn Rule>> {
+    vec![Box::new(UninspectedContainerRule)]
 }
