@@ -22,10 +22,7 @@ fn candidates<'a>(vars: &'a [(String, Vec<String>)], name: &str) -> Vec<&'a str>
 /// copied as is. Always holds at least one text. Variants are only copied when
 /// the fan-out grows (at most `log2(MAX_VARIANTS)` times); every other
 /// reference appends in place.
-pub(in crate::rules::text) fn expand_variants(
-    t: &str,
-    vars: &[(String, Vec<String>)],
-) -> Vec<String> {
+pub(super) fn expand_variants(t: &str, vars: &[(String, Vec<String>)]) -> Vec<String> {
     if !t.contains('$') {
         return vec![t.to_string()];
     }

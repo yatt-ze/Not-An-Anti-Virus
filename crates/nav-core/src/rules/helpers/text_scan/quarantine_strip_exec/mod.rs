@@ -1,14 +1,9 @@
-//! `quarantine-strip-exec` (§5.2, #461): one script downloads a file into a
-//! temp dir, strips its quarantine, makes it executable and runs it. Matched
-//! on the `suspicious-strings` scan, so the file is read once; script text
-//! only, never a binary's scattered strings.
+//! `quarantine-strip-exec` matcher (§5.2, #461): the download, strip, chmod
+//! and run chain in script text, carried across stream windows.
 
+use super::{is_documentation, STREAM_OVERLAP};
 use crate::engine::context::ScanContext;
-use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::textclass::starts_with_binary_magic;
-use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::helpers::shown::shown_text;
-use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
 
 pub(super) mod mktemp;
 pub(super) mod paths;
@@ -23,11 +18,6 @@ use shell::{
 };
 use targets::{chmod_paths, download_targets, strip_paths};
 
-/// Weight for a temp-dir target run with no arguments (Notify alone).
-const WEIGHT_NO_ARGS: i32 = 15;
-/// Weight for a temp-dir target run with arguments.
-const WEIGHT_ARGS: i32 = 10;
-
 /// Commands analysed per window, across `sh -c` recursion.
 pub(super) const MAX_COMMANDS: usize = 50_000;
 /// Bytes of one command considered; the rest is ignored.
@@ -36,14 +26,14 @@ pub(super) const MAX_COMMAND_BYTES: usize = 16 * 1024;
 pub(super) const MAX_DEPTH: usize = 3;
 /// Each of downloads, strips, chmods and runs tracked across the whole scan;
 /// past it the oldest is dropped.
-pub(super) const MAX_TRACKED: usize = 256;
+pub(crate) const MAX_TRACKED: usize = 256;
 /// Bytes of one tracked path; a longer one is not tracked. With `MAX_TRACKED`
 /// this bounds the carried state to 1 MiB of paths plus the variables.
 pub(super) const MAX_ENTRY: usize = 1024;
 /// Wrapper commands (`sudo`, `env`, …) peeled off one command.
 const MAX_PREFIXES: usize = 8;
 /// Shell variables remembered; further new names are ignored.
-pub(super) const MAX_VARS: usize = 256;
+pub(crate) const MAX_VARS: usize = 256;
 /// Values kept per variable, since an assignment may sit in a branch never run.
 pub(super) const MAX_CANDIDATES: usize = 4;
 /// Texts one token fans out to through variable candidates.
@@ -63,12 +53,19 @@ pub(super) const MAX_EXPANDED: usize = 4096;
 /// Directory prefixes a legitimate installer's own binary is never run from.
 const TEMP_PREFIXES: [&str; 3] = ["/tmp/", "/private/tmp/", "/var/tmp/"];
 
-/// The strongest match so far (weight 0 means none), and the chain state
-/// carried from one streamed window to the next (§5.2, #473).
+/// How a chain's payload is run, weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RunArgs {
+    With,
+    Without,
+}
+
+/// The strongest chain so far, and the state carried from one streamed
+/// window to the next (§5.2, #473).
 #[derive(Clone, Default)]
 pub(crate) struct StripHits {
-    pub(super) weight: i32,
-    pub(super) target: String,
+    pub(crate) run: Option<RunArgs>,
+    pub(crate) target: String,
     pub(super) state: Chain,
     /// The file is not script text, so `evaluate` ignores the result and
     /// `scan` does nothing.
@@ -86,7 +83,7 @@ impl StripHits {
 
     /// Whether tracked state was dropped for a cap, so a missing match is
     /// "could not check", not "clean".
-    pub(super) fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         let s = &self.state;
         s.overflow_dl || ((s.overflow_other || s.overflow_vars) && s.saw_download)
     }
@@ -135,9 +132,9 @@ pub(crate) fn scan(bytes: &[u8], is_first: bool, is_last: bool, hits: &mut Strip
     state.commands = 0;
     state.fan_bytes = 0;
     run_text(&String::from_utf8_lossy(bytes), 0, state);
-    if let Some((weight, target)) = best_match(state) {
-        if weight > hits.weight {
-            hits.weight = weight;
+    if let Some((run, target)) = best_match(state) {
+        if Some(run) > hits.run {
+            hits.run = Some(run);
             hits.target = target;
         }
     }
@@ -166,9 +163,9 @@ pub(super) fn whole_lines(bytes: &[u8], is_first: bool, is_last: bool) -> &[u8] 
     out
 }
 
-/// Weight and target of the strongest chain recorded in `chain`.
-pub(super) fn best_match(chain: &Chain) -> Option<(i32, String)> {
-    let mut best: Option<(i32, String)> = None;
+/// Run kind and target of the strongest chain recorded in `chain`.
+pub(super) fn best_match(chain: &Chain) -> Option<(RunArgs, String)> {
+    let mut best: Option<(RunArgs, String)> = None;
     for target in &chain.downloads {
         if !chain.strips.iter().any(|s| same(s, target))
             || !chain.chmods.iter().any(|c| same(c, target))
@@ -176,7 +173,11 @@ pub(super) fn best_match(chain: &Chain) -> Option<(i32, String)> {
             continue;
         }
         for (_, args) in chain.runs.iter().filter(|(r, _)| same(r, target)) {
-            let w = if *args { WEIGHT_ARGS } else { WEIGHT_NO_ARGS };
+            let w = if *args {
+                RunArgs::With
+            } else {
+                RunArgs::Without
+            };
             if best.as_ref().is_none_or(|(b, _)| w > *b) {
                 best = Some((w, target.clone()));
             }
@@ -456,7 +457,7 @@ fn run_shell(args: &[String], depth: usize, chain: &mut Chain) {
 }
 
 /// The scanned prefix reads as script text, not a binary.
-fn is_script_text(ctx: &ScanContext) -> bool {
+pub(crate) fn is_script_text(ctx: &ScanContext) -> bool {
     let Some(content) = ctx.content.as_deref() else {
         return false;
     };
@@ -475,63 +476,5 @@ fn is_script_text(ctx: &ScanContext) -> bool {
     printable * 100 >= prefix.len() * 85
 }
 
-pub struct QuarantineStripRule;
-
-impl Rule for QuarantineStripRule {
-    fn id(&self) -> &'static str {
-        "quarantine-strip-exec"
-    }
-
-    fn category(&self) -> SignalCategory {
-        SignalCategory::StaticSuspicion
-    }
-
-    /// Fires when one script downloads a file into a temp dir, strips its
-    /// quarantine, makes it executable and runs that path: 15 with no
-    /// arguments, 10 with. Nothing outside a temp dir, nor in a binary or
-    /// documentation. Skips SIP-protected files (§5.2, #482).
-    fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
-        if !ok {
-            ctx.mark_incomplete(self.id());
-        }
-        let hits = &hits.strip;
-        let script = !is_documentation(ctx) && is_script_text(ctx);
-        // A dropped step could have made a stronger chain than the one found.
-        if script && hits.lost() && hits.weight < WEIGHT_NO_ARGS {
-            ctx.mark_incomplete(self.id());
-            if hits.weight == 0 {
-                return Err(RuleOutcome::NotApplicable);
-            }
-        }
-        if hits.weight == 0 || !script {
-            return if *ok {
-                Ok(None)
-            } else {
-                Err(RuleOutcome::NotApplicable)
-            };
-        }
-        if crate::rules::helpers::sip::sip_protected(ctx) {
-            return Ok(None);
-        }
-        let run = if hits.weight == WEIGHT_NO_ARGS {
-            "with no arguments"
-        } else {
-            "with arguments"
-        };
-        Ok(Some(MatchedSignal {
-            id: self.id().to_string(),
-            weight: hits.weight,
-            description: format!(
-                "downloads {}, strips its quarantine, makes it executable and runs it from a temp dir {run}",
-                shown_text(&hits.target)
-            ),
-            category: self.category(),
-        }))
-    }
-
-    /// As `suspicious-strings`: the shared scan streams the whole file.
-    fn covers_truncation(&self, ctx: &ScanContext) -> bool {
-        can_stream(ctx) && !ctx.marked_incomplete(self.id())
-    }
-}
+#[cfg(test)]
+mod tests;

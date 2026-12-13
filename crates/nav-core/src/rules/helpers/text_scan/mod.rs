@@ -12,6 +12,7 @@ use crate::rules::text::suspicious_strings::{
 };
 
 pub(crate) mod credential_phish;
+pub(crate) mod quarantine_strip_exec;
 mod terminal_kill;
 
 /// Streaming overlap: any marker or pattern lands whole, with its left
@@ -35,7 +36,7 @@ pub(crate) struct Hits {
     /// Whether the line the next window starts in is a comment.
     pub(crate) comment_carry: bool,
     pub(crate) phish: credential_phish::PhishHits,
-    pub(crate) strip: crate::rules::text::quarantine_strip_exec::StripHits,
+    pub(crate) strip: quarantine_strip_exec::StripHits,
     pub(crate) kill: terminal_kill::KillHits,
 }
 
@@ -43,7 +44,7 @@ impl Hits {
     /// Fresh hits for scanning `ctx`.
     pub(crate) fn for_ctx(ctx: &ScanContext) -> Self {
         Hits {
-            strip: crate::rules::text::quarantine_strip_exec::StripHits::for_ctx(ctx),
+            strip: quarantine_strip_exec::StripHits::for_ctx(ctx),
             ..Self::new()
         }
     }
@@ -70,7 +71,7 @@ pub(crate) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mu
     find_needles(bytes, is_last, hits);
     scan_patterns(bytes, is_first, is_last, hits);
     credential_phish::scan(bytes, &mut hits.phish);
-    crate::rules::text::quarantine_strip_exec::scan(bytes, is_first, is_last, &mut hits.strip);
+    quarantine_strip_exec::scan(bytes, is_first, is_last, &mut hits.strip);
     terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
 

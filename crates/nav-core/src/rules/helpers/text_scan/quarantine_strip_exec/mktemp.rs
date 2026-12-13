@@ -6,10 +6,7 @@ use super::{MAX_MKTEMP, MAX_MKTEMP_SPAN};
 /// opener looks at most `MAX_MKTEMP_SPAN` bytes ahead. Openers inside single
 /// quotes, and calls holding another `$(` or backtick, a line break or an
 /// unbalanced quote, are left as is.
-pub(in crate::rules::text) fn subst_mktemp<'a>(
-    line: &'a str,
-    counter: &mut usize,
-) -> std::borrow::Cow<'a, str> {
+pub(super) fn subst_mktemp<'a>(line: &'a str, counter: &mut usize) -> std::borrow::Cow<'a, str> {
     if !line.contains("mktemp") {
         return std::borrow::Cow::Borrowed(line);
     }
@@ -68,7 +65,7 @@ pub(in crate::rules::text) fn subst_mktemp<'a>(
 /// Path a `mktemp` call yields, from its words after the command: an
 /// explicit template path, else `-p DIR` / `--tmpdir=DIR` or the temp dir
 /// plus a fresh `.mktempN` name.
-pub(in crate::rules::text) fn mktemp_path(args: &str, counter: &mut usize) -> String {
+pub(super) fn mktemp_path(args: &str, counter: &mut usize) -> String {
     // Only the mktemp command itself: stop at `||`, `&&`, `|` or `;`.
     let mut words = args
         .split_whitespace()
