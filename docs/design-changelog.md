@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.119 (2026-12-13):** §2.1, three gaps found while implementing #556 (#561). The rule API now includes `engine::process`, the bounded system-tool runner that the codesign rules and helpers already use; it is not a general shell. Matchers shared by several families (the shared text pass read by the text and entropy rules) live in `rules::helpers` with their result types, and families keep weights, ids and signals. Moving the pass into `rules/text/` instead would have made `entropy` depend on `text`. Bundle-level rules are named as `rules::bundle`, reached through `rules/mod.rs`; the engine only drives them.
+
+---
+
 **Changelog from v1.118 (2026-12-13):** New §2.1: the dependency direction inside `nav-core`, settled before more of the #556 and #557 moves so they remove cycles rather than relocate them. `formats/` depends only on `model`. A rule API (`ScanContext`, the `Rule` trait, the runner, `classify()`) sits below the rules. Families reach each other only through named rulesets in `rules/mod.rs`, which also settles #549 (package rules called ZIP, container and launchd rules directly). `engine::scan`'s entry points are the only place a ruleset is chosen. `ScanContext` may cache `rules::helpers` types for evidence shared across rules; that is the only upward edge. Bundle-level heuristics become a rule family.
 
 ---

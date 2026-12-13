@@ -1,6 +1,6 @@
 # NAV ("Not an Anti-Virus") — System Design Document
 
-**Status:** Living document, v1.119
+**Status:** Living document, v1.120
 **Purpose:** Reference for all future design/planning conversations on this project. Update this doc as decisions change rather than re-deriving them from scratch.
 **Naming:** Project is called **NAV** — "Not an Anti-Virus." Deliberately undersells itself: positioned as a heuristic behavioral monitor, not a signature-based antivirus product, consistent with the honest-coverage-gaps stance in §10. Binaries: `navctl` (CLI), `navtop` (TUI, phase 2). Daemon: `navd`. Per-user notification agent: `navnotify` (background-only, no window — see §9.2). Socket: `/var/run/navd.sock`. Config: `~/.config/navctl/config.toml` (user), `/etc/navd/config.toml` (daemon).
 **"No GUI app" clarified:** the constraint is no *openable* application (nothing with a Dock icon/window the user launches, like a Safari-style app). A background-only per-user LaunchAgent with no UI beyond posting to Notification Center is acceptable — this is how `navnotify` is designed (§9.2).
@@ -73,16 +73,18 @@ Dependencies inside `nav-core` point one way. Each layer may use the layers list
 |---|---|---|
 | `model` | result and signal types, score thresholds | — |
 | `formats/` | parsers, decoders, format probes, `ByteSource`, the per-parse `ShareBudget` | — |
-| Rule API (`engine::context`, `engine::evaluate`) | `ScanContext`, the `Rule` trait and `RuleOutcome`, running a given ruleset over one context, `classify()` | `rules::helpers` types, only as `ScanContext` caches |
-| `rules::helpers` | code shared by more than one family | — |
-| Rule families | one directory per family | another family only through a named ruleset in `rules/mod.rs` |
-| `rules/mod.rs` | the named rulesets, rule ids, bundle-level rule entry points | its families |
+| Rule API (`engine::context`, `engine::evaluate`, `engine::process`) | `ScanContext`, the `Rule` trait and `RuleOutcome`, running a given ruleset over one context, `classify()`, bounded system-tool runs | `rules::helpers` types, only as `ScanContext` caches |
+| `rules::helpers` | code shared by more than one family, including shared matchers and the evidence types they produce | — |
+| Rule families | rule-specific detection: what evidence means, weights, ids, signals | another family only through a named ruleset in `rules/mod.rs` |
+| `rules/mod.rs` | the named rulesets, rule ids, and the `rules::bundle` entry points | its families |
 | Rest of `engine/` | file access, target traversal, the target-wide `ScanBudget`, orchestration, presentation | `rules/mod.rs`'s surface only |
 
 - **One composition root.** Only `engine::scan`'s entry points pick a ruleset (`default_ruleset`). The rest of the engine takes `&[Box<dyn Rule>]`, so it doesn't know which rules NAV ships. Presentation may key on rule ids through `rules/mod.rs`.
 - **Rules compose through named rulesets**, not by calling another family's rule. A rule that scans embedded content (a package member, a ZIP member) runs a named ruleset (`embedded_content_ruleset`, a package-member ruleset) through the rule API's runner, never through `engine::scan` or a concrete rule's `evaluate()`.
 - **`ScanContext` caches** may hold derived evidence that more than one rule reads (string hits, ZIP inspection, the shared stream), as types from `rules::helpers`. That is the one upward edge, and it holds types only: the context never calls rule code. Single-rule state stays in the rule.
-- **Bundle-level rules** (signals judged across a bundle's members, §5.8) are a rule family like any other; `engine::target` drives them and applies their findings.
+- **Helpers find evidence; families decide what it means.** A matcher used by more than one family (the shared text pass, string hits) lives in `rules::helpers` with its result type. Weights, rule ids, signal construction and verdict decisions stay in the families: helpers are not a second rule framework.
+- **`engine::process`** is the rule API's way to run a platform tool (`codesign`, `spctl`): fixed argument lists, timeouts, bounded output, errors reported as gaps (§11.8). Rules and helpers may use it; it is not a general shell.
+- **Bundle-level rules** (`rules::bundle`, signals judged across a bundle's members, §5.8) are a rule family like any other, reached through `rules/mod.rs`. `engine::target` drives them and applies their findings; it owns none of their definitions, weights or detection logic.
 - Limits a parser needs come in as arguments, or live with that parser. Formats don't read engine constants.
 
 ---
