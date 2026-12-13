@@ -4,7 +4,7 @@
 //! `engine::target` collecting the facts and applying the findings.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::engine::context::ScanContext;
 use crate::model::MatchedSignal;
@@ -13,7 +13,7 @@ use crate::rules::helpers::signing_summary::SigningSummary;
 mod bundle_load_from_resources;
 mod bundle_signer_mismatch;
 
-use bundle_load_from_resources::{fold, in_nested_app, load_signal, load_target};
+use bundle_load_from_resources::{load_signal, load_target};
 use bundle_signer_mismatch::{signer_mismatch, Mismatch};
 
 /// Weight when the main executable's signer differs from the bundle's.
@@ -136,6 +136,25 @@ fn cap_per_member(out: &mut Vec<(usize, Finding)>) {
         *sum += signal.weight.max(0);
         signal.weight > 0
     });
+}
+
+/// Whether any component of `rel` ends in `suffix` (ASCII case-insensitive).
+fn has_suffix_component(rel: &Path, suffix: &str) -> bool {
+    rel.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.to_ascii_lowercase().ends_with(suffix))
+    })
+}
+
+/// Under a nested `*.app` inside the bundle.
+fn in_nested_app(rel: &Path) -> bool {
+    has_suffix_component(rel, ".app")
+}
+
+/// `rel` ASCII-lowercased, for comparing paths as a case-insensitive volume does.
+fn fold(rel: &Path) -> String {
+    rel.to_string_lossy().to_ascii_lowercase()
 }
 
 #[cfg(test)]

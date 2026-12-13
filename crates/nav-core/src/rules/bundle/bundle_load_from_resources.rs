@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    Member, MemberFacts, LOAD_FROM_RESOURCES_ID, LOAD_FROM_RESOURCES_WEIGHT, MAX_RPATH_LOOKUPS,
+    fold, has_suffix_component, Member, MemberFacts, LOAD_FROM_RESOURCES_ID,
+    LOAD_FROM_RESOURCES_WEIGHT, MAX_RPATH_LOOKUPS,
 };
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::signing_summary::SigningKind;
@@ -111,24 +112,7 @@ fn resolve_load(load: &str, member_rel: &Path, main_rel: Option<&Path>) -> Optio
     Some(resolved)
 }
 
-fn has_suffix_component(rel: &Path, suffix: &str) -> bool {
-    rel.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(|s| s.to_ascii_lowercase().ends_with(suffix))
-    })
-}
-
-pub(super) fn in_nested_app(rel: &Path) -> bool {
-    has_suffix_component(rel, ".app")
-}
-
 /// Under `Contents/Resources/` and not inside a `*.framework/`.
 pub(super) fn in_plain_resources(rel: &Path) -> bool {
     fold(rel).starts_with("contents/resources/") && !has_suffix_component(rel, ".framework")
-}
-
-/// `rel` ASCII-lowercased, for comparing paths as a case-insensitive volume does.
-pub(super) fn fold(rel: &Path) -> String {
-    rel.to_string_lossy().to_ascii_lowercase()
 }
