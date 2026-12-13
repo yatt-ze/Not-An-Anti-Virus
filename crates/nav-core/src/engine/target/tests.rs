@@ -2,6 +2,7 @@ use super::walk::walk_files;
 use super::*;
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
 use crate::engine::evaluate::scan_context;
+use crate::engine::scan::{scan_target, scan_target_with_budget, scan_volumes};
 use crate::model::CoverageGap;
 use crate::rules::default_ruleset;
 use crate::test_support::TempDir;
@@ -305,7 +306,7 @@ fn scan_dir_within(
     };
     let anchor = Arc::new(ScanRoot::open(dir).unwrap());
     let walk = collect_files(&anchor, dir, true, &budget).unwrap();
-    scan_within_bytes(&anchor, dir, &walk.files, &budget, &[])
+    scan_within_bytes(&default_ruleset(), &anchor, dir, &walk.files, &budget, &[])
 }
 
 /// A file whose reads would pass the budget is cut at it: the reads
@@ -632,7 +633,7 @@ fn scan_after(root: &Path, swap: impl FnOnce()) -> Vec<ScanResult> {
     let anchor = Arc::new(ScanRoot::open(root).unwrap());
     let walk = collect_files(&anchor, root, true, &budget).unwrap();
     swap();
-    scan_within_bytes(&anchor, root, &walk.files, &budget, &[]).0
+    scan_within_bytes(&default_ruleset(), &anchor, root, &walk.files, &budget, &[]).0
 }
 
 /// The listed path's result: unreadable, and nothing from outside.

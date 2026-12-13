@@ -32,10 +32,11 @@ pub use engine::presentation::{
     scan_result_json, short_reason, terminal_safe, with_schema_version, Reason, CLEAN, HIGH_RISK,
     INDETERMINATE, OPERATIONAL_ERROR, SCAN_JSON_SCHEMA_VERSION, SUSPICIOUS,
 };
-pub use engine::scan::{scan_file, scan_file_with_rules};
+pub use engine::scan::{
+    scan_file, scan_file_with_rules, scan_target, scan_target_with_budget, scan_volumes,
+};
 pub use engine::target::{
-    scan_target, scan_target_with_budget, scan_volumes, BudgetLimit, BudgetLimits, BudgetOutcome,
-    NotWalked, ScanBudget, TargetKind, TargetScan,
+    BudgetLimit, BudgetLimits, BudgetOutcome, NotWalked, ScanBudget, TargetKind, TargetScan,
 };
 pub use formats::cpio::{CpioArchive, CpioEntry, CpioHalt, CpioLimits};
 pub use formats::inflate::{

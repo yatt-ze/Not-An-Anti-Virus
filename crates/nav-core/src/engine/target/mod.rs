@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use crate::engine::beneath::ScanRoot;
 use crate::engine::bundle::{self, BundleLayout};
-use crate::engine::scan::scan_file;
+use crate::engine::evaluate::Rule;
+use crate::engine::scan::scan_file_with_rules;
 use crate::model::{Recommendation, ScanCompleteness, ScanResult};
 
 mod budget;
@@ -113,41 +114,10 @@ fn severity_rank(r: &ScanResult) -> u8 {
     }
 }
 
-/// Scan a target path.
-///
-/// - A file scans as itself.
-/// - An `.app` bundle (§5.8) is scanned as one unit: every member is
-///   traversed regardless of `recursive`, signature manifests are skipped
-///   from scoring, and the main executable is resolved for context.
-/// - Any other directory scans every file under it (recursively when
-///   `recursive`), in sorted order.
-pub fn scan_target(path: &Path, recursive: bool) -> io::Result<TargetScan> {
-    scan_target_with_budget(path, recursive, &ScanBudget::default())
-}
-
-/// Like [`scan_target`], but with an explicit [`ScanBudget`]. A ceiling hit
-/// during traversal or scanning stops the scan and records
-/// [`BudgetOutcome::Exhausted`] rather than silently dropping coverage.
-pub fn scan_target_with_budget(
-    path: &Path,
-    recursive: bool,
-    budget: &ScanBudget,
-) -> io::Result<TargetScan> {
-    scan_target_in(path, recursive, budget, &[])
-}
-
-/// Scans `mounts`, a directory holding mounted disk-image volumes, in full.
-/// `volumes` are those volumes' mount points: a file directly inside one is
-/// marked as at an image root (§6.2).
-pub fn scan_volumes(
-    mounts: &Path,
-    volumes: &[PathBuf],
-    budget: &ScanBudget,
-) -> io::Result<TargetScan> {
-    scan_target_in(mounts, true, budget, volumes)
-}
-
-fn scan_target_in(
+/// [`crate::engine::scan::scan_target_with_budget`] with `rules` and `volumes`
+/// supplied by the caller.
+pub(crate) fn scan_target_in(
+    rules: &[Box<dyn Rule>],
     path: &Path,
     recursive: bool,
     budget: &ScanBudget,
@@ -165,7 +135,7 @@ fn scan_target_in(
         return Ok(TargetScan {
             root: path.to_path_buf(),
             kind: TargetKind::File,
-            results: vec![scan_file(path)],
+            results: vec![scan_file_with_rules(path, rules)],
             primary: None,
             skipped: Vec::new(),
             unreadable: Vec::new(),
@@ -185,7 +155,7 @@ fn scan_target_in(
                 !bundle::is_signature_manifest(&anchor, rel)
             });
         let (mut results, byte_limit, bytes_used, facts) =
-            scan_members(&anchor, path, &to_scan, budget, &[]);
+            scan_members(rules, &anchor, path, &to_scan, budget, &[]);
         apply_bundle_signals(&mut results, facts, path, layout.main_executable.as_deref());
         if layout.info_plist_unread {
             flag_guessed_main(&mut results, path, layout.main_executable.as_deref());
@@ -213,7 +183,7 @@ fn scan_target_in(
     let anchor = Arc::new(ScanRoot::open(path)?);
     let walk = collect_files(&anchor, path, recursive, budget)?;
     let (results, byte_limit, bytes_used) =
-        scan_within_bytes(&anchor, path, &walk.files, budget, volumes);
+        scan_within_bytes(rules, &anchor, path, &walk.files, budget, volumes);
     Ok(TargetScan {
         root: path.to_path_buf(),
         kind: TargetKind::Directory,
