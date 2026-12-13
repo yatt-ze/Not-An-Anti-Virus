@@ -53,7 +53,7 @@ pub(super) const ENTITLEMENT_WEIGHT_ADHOC: i32 = 18;
 pub(super) const SIGNED_ENTITLEMENTS_CAP: i32 = ENTITLEMENT_WEIGHT_SIGNED;
 /// Ceiling on this rule's single signal — comfortably in `Notify` range,
 /// never near the §5.1 high-severity threshold on its own.
-pub(super) const MAX_WEIGHT: i32 = 30;
+pub(super) const LOADER_ANOMALY_MAX_WEIGHT: i32 = 30;
 
 /// Which weight a requested entitlement carries. `AdHoc` outranks `Signed`
 /// when slices of a fat binary disagree.
@@ -311,7 +311,7 @@ impl MachOStructureRule {
             .iter()
             .map(|(w, _)| *w)
             .sum::<i32>()
-            .min(MAX_WEIGHT);
+            .min(LOADER_ANOMALY_MAX_WEIGHT);
         let description = findings
             .iter()
             .map(|(_, d)| d.as_str())

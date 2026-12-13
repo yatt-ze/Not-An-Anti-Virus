@@ -41,8 +41,8 @@ impl Verdict {
         format!(
             "{:>3} {} {} [{}]",
             self.score,
-            rec_label(self.recommendation),
-            comp_label(self.completeness),
+            self.recommendation.label(),
+            self.completeness.label(),
             sigs.join(" ")
         )
     }
@@ -113,53 +113,30 @@ impl DiffReport {
     }
 }
 
+/// Severity rank of `r`: its index in [`Recommendation::ALL`].
 pub(crate) fn rec_rank(r: Recommendation) -> usize {
-    match r {
-        Recommendation::NoAction => 0,
-        Recommendation::Notify => 1,
-        Recommendation::NotifyAndSuggestQuarantine => 2,
-    }
+    rank_in(&Recommendation::ALL, r)
 }
 
+/// Severity rank of `c`: its index in [`ScanCompleteness::ALL`].
 pub(crate) fn comp_rank(c: ScanCompleteness) -> usize {
-    match c {
-        ScanCompleteness::Complete => 0,
-        ScanCompleteness::Partial => 1,
-        ScanCompleteness::Indeterminate => 2,
-    }
+    rank_in(&ScanCompleteness::ALL, c)
 }
 
-pub(crate) const REC_LABELS: [&str; 3] = ["no-action", "notify", "notify-and-suggest-quarantine"];
-pub(crate) const COMP_LABELS: [&str; 3] = ["complete", "partial", "indeterminate"];
-
-pub(crate) fn rec_label(r: Recommendation) -> &'static str {
-    REC_LABELS[rec_rank(r)]
+fn rank_in<T: PartialEq>(all: &[T], v: T) -> usize {
+    all.iter()
+        .position(|x| *x == v)
+        .expect("ALL lists every value")
 }
 
-pub(crate) fn comp_label(c: ScanCompleteness) -> &'static str {
-    COMP_LABELS[comp_rank(c)]
-}
-
-/// The recommendation whose [`rec_label`] is `s`.
+/// The recommendation whose [`Recommendation::label`] is `s`.
 pub(crate) fn parse_rec(s: &str) -> Option<Recommendation> {
-    [
-        Recommendation::NoAction,
-        Recommendation::Notify,
-        Recommendation::NotifyAndSuggestQuarantine,
-    ]
-    .into_iter()
-    .find(|r| rec_label(*r) == s)
+    Recommendation::ALL.into_iter().find(|r| r.label() == s)
 }
 
-/// The completeness whose [`comp_label`] is `s`.
+/// The completeness whose [`ScanCompleteness::label`] is `s`.
 pub(crate) fn parse_comp(s: &str) -> Option<ScanCompleteness> {
-    [
-        ScanCompleteness::Complete,
-        ScanCompleteness::Partial,
-        ScanCompleteness::Indeterminate,
-    ]
-    .into_iter()
-    .find(|c| comp_label(*c) == s)
+    ScanCompleteness::ALL.into_iter().find(|c| c.label() == s)
 }
 
 /// Keys results by path, keeping the last of any duplicates; returns the map
@@ -279,12 +256,14 @@ pub fn render(r: &DiffReport, all: bool) -> String {
         }
     }
     let _ = writeln!(s, "\nrecommendation (base -> new):");
-    for (i, (b, n)) in r.rec_counts.iter().enumerate() {
-        let _ = writeln!(s, "  {:<32} {b} -> {n}", REC_LABELS[i]);
+    for rec in Recommendation::ALL {
+        let (b, n) = r.rec_counts[rec_rank(rec)];
+        let _ = writeln!(s, "  {:<32} {b} -> {n}", rec.label());
     }
     let _ = writeln!(s, "\ncompleteness (base -> new):");
-    for (i, (b, n)) in r.comp_counts.iter().enumerate() {
-        let _ = writeln!(s, "  {:<32} {b} -> {n}", COMP_LABELS[i]);
+    for comp in ScanCompleteness::ALL {
+        let (b, n) = r.comp_counts[comp_rank(comp)];
+        let _ = writeln!(s, "  {:<32} {b} -> {n}", comp.label());
     }
     if !r.rule_rows.is_empty() {
         let _ = writeln!(s, "\nfiles per rule, changed only (base -> new):");

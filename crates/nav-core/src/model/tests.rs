@@ -27,3 +27,34 @@ fn a_result_serialized_before_coverage_gaps_still_parses() {
     let result: ScanResult = serde_json::from_str(json).unwrap();
     assert!(result.coverage_gaps.is_empty());
 }
+
+#[test]
+fn labels_match_json() {
+    for c in ScanCompleteness::ALL {
+        assert_eq!(serde_json::to_value(c).unwrap(), c.label());
+    }
+    for r in Recommendation::ALL {
+        assert_eq!(serde_json::to_value(r).unwrap(), r.label());
+    }
+}
+
+#[test]
+fn all_lists_every_value() {
+    // A new variant fails this match: add it to ALL as well.
+    let index = |r: Recommendation| match r {
+        Recommendation::NoAction => 0,
+        Recommendation::Notify => 1,
+        Recommendation::NotifyAndSuggestQuarantine => 2,
+    };
+    for (i, r) in Recommendation::ALL.into_iter().enumerate() {
+        assert_eq!(index(r), i);
+    }
+    let index = |c: ScanCompleteness| match c {
+        ScanCompleteness::Complete => 0,
+        ScanCompleteness::Partial => 1,
+        ScanCompleteness::Indeterminate => 2,
+    };
+    for (i, c) in ScanCompleteness::ALL.into_iter().enumerate() {
+        assert_eq!(index(c), i);
+    }
+}

@@ -1,7 +1,7 @@
 use super::macho_loader_anomaly::{
     load_path_weight, ALLOW_DYLD_ENV, DYLD_INSERT_WEIGHT, ENTITLEMENT_WEIGHT_ADHOC,
-    ENTITLEMENT_WEIGHT_SIGNED, MAX_DYLD_ENV_PATHS, MAX_WEIGHT, SIGNED_ENTITLEMENTS_CAP,
-    TRANSIENT_LOCATION_WEIGHT, USER_HOME_PATH_WEIGHT,
+    ENTITLEMENT_WEIGHT_SIGNED, LOADER_ANOMALY_MAX_WEIGHT, MAX_DYLD_ENV_PATHS,
+    SIGNED_ENTITLEMENTS_CAP, TRANSIENT_LOCATION_WEIGHT, USER_HOME_PATH_WEIGHT,
 };
 use super::*;
 use crate::engine::context::{ScanContext, MAX_CONTENT_BYTES};
@@ -110,7 +110,7 @@ fn rpath_into_tmp_is_flagged() {
         .unwrap()
         .expect("should fire");
     assert!(sig.description.contains("writable/transient"));
-    assert!(sig.weight > 0 && sig.weight <= MAX_WEIGHT);
+    assert!(sig.weight > 0 && sig.weight <= LOADER_ANOMALY_MAX_WEIGHT);
     assert_eq!(sig.category, SignalCategory::StaticSuspicion);
 }
 
@@ -531,8 +531,8 @@ fn adhoc_entitlements_are_not_subject_to_the_signed_cap() {
         .evaluate(&ctx_for(image))
         .unwrap()
         .expect("should fire");
-    // 2 x 18 = 36, clamped by the rule-wide MAX_WEIGHT.
-    assert_eq!(sig.weight, MAX_WEIGHT);
+    // 2 x 18 = 36, clamped by the rule-wide LOADER_ANOMALY_MAX_WEIGHT.
+    assert_eq!(sig.weight, LOADER_ANOMALY_MAX_WEIGHT);
 }
 
 #[test]

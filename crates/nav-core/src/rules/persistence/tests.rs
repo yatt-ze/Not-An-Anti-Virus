@@ -1,5 +1,6 @@
 use super::launchd_persistence_plist::{
-    differing_repeat, hidden_component, launchd_key, DIFFERING_REPEAT_WEIGHT, MAX_WEIGHT,
+    differing_repeat, hidden_component, launchd_key, DIFFERING_REPEAT_WEIGHT,
+    LAUNCHD_PLIST_MAX_WEIGHT,
 };
 use super::*;
 use crate::engine::context::MemberLabel;
@@ -239,7 +240,7 @@ fn run_at_load_plus_keep_alive_with_hidden_program_is_flagged() {
     .unwrap()
     .expect("should fire");
     assert_eq!(sig.category, SignalCategory::StaticSuspicion);
-    assert!(sig.weight >= 15 && sig.weight <= MAX_WEIGHT);
+    assert!(sig.weight >= 15 && sig.weight <= LAUNCHD_PLIST_MAX_WEIGHT);
     // Strongest finding first (12 before 8).
     assert!(
         sig.description.starts_with(

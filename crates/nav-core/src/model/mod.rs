@@ -37,6 +37,20 @@ pub enum ScanCompleteness {
     Indeterminate,
 }
 
+impl ScanCompleteness {
+    /// Every value, least to most severe.
+    pub const ALL: [Self; 3] = [Self::Complete, Self::Partial, Self::Indeterminate];
+
+    /// The JSON form (`partial`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::Indeterminate => "indeterminate",
+        }
+    }
+}
+
 /// One reason a result is not `Complete` (§5.5). Serialized as an object
 /// tagged by `kind`; a `rule` is a rule `id()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +123,24 @@ pub enum Recommendation {
     NoAction,
     Notify,
     NotifyAndSuggestQuarantine,
+}
+
+impl Recommendation {
+    /// Every value, least to most severe.
+    pub const ALL: [Self; 3] = [
+        Self::NoAction,
+        Self::Notify,
+        Self::NotifyAndSuggestQuarantine,
+    ];
+
+    /// The JSON form (`notify-and-suggest-quarantine`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NoAction => "no-action",
+            Self::Notify => "notify",
+            Self::NotifyAndSuggestQuarantine => "notify-and-suggest-quarantine",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

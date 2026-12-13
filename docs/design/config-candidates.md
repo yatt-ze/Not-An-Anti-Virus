@@ -129,7 +129,7 @@ All Detection: raising a threshold or lowering a weight hides content.
 | UNNOTARIZED / NOTARIZED weights | 2 / −3 | nav-core/src/rules/codesign.rs:818, 823 | Notarization (only negative weight) |
 | TRANSIENT_LOCATION / USER_HOME_PATH weights | 15 / 5 | nav-core/src/rules/macho_structure.rs:27, 31 | Load paths |
 | ENTITLEMENT weights (signed / ad-hoc / signed cap) | 10 / 18 / 10 | nav-core/src/rules/macho_structure.rs:34-43 | Suspicious entitlements |
-| macho_structure / persistence MAX_WEIGHT | 30 / 30 | macho_structure.rs:46, persistence.rs:22 | Rule ceilings |
+| `LOADER_ANOMALY_MAX_WEIGHT` / `LAUNCHD_PLIST_MAX_WEIGHT` | 30 / 30 | rules/macho/macho_loader_anomaly.rs:56, rules/persistence/launchd_persistence_plist.rs:27 | Rule ceilings |
 | SHORT_INTERVAL_SECS | 300 s | nav-core/src/rules/persistence.rs:25 | Beaconing interval |
 | Persistence weights (RunAtLoad+KeepAlive, unusual location, inline interpreter, short interval, staged location) | 8 / 12 / 12 / 6 / 10 | nav-core/src/rules/persistence.rs:85-113 | launchd findings |
 | MAX_SCRIPT / DISTRIBUTION_INTERPRETER / INSTALLER_SCRIPTS_STARVED / UNSIGNED_PACKAGE weights | 20 / 8 / 10 / 6 | nav-core/src/rules/package.rs:28-44 | Packages |
