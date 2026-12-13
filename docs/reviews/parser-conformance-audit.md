@@ -61,7 +61,7 @@ addressed) and in plist key resolution.
    persistence markers to the `launchd-persistence-plist` rule.
 
 Findings F-1…F-4 share one root cause: NAV's hand-written XML scanner
-(`xml.rs`) matches **raw qualified element names and treats every text-ish
+(`formats/xml/mod.rs`) matches **raw qualified element names and treats every text-ish
 event as element text**, whereas libxar drives libxml2's reader, which
 exposes **local names, decoded `enctype="base64"` values, and distinct
 CDATA node types**. They are reported separately because each needs its own
@@ -71,8 +71,8 @@ fix and its own regression fixture.
 
 ## 2. F-1 — XAR heap `<offset>` is parsed strict-decimal; libxar parses it base-0 (octal/hex)
 
-**Parser / code path.** `crates/nav-core/src/xar.rs` — `parse_u64()` (used
-for `<offset>`, `<length>`, `<size>` element text in `walk_toc`), feeding
+**Parser / code path.** `crates/nav-core/src/formats/xar/toc.rs` — `parse_u64()` (used
+for `<offset>`, `<length>`, `<size>` element text in `walk_toc`'s `Walker::text`), feeding
 `XarFile.offset` and the heap read in `read_entry`/`entry_span`.
 
 **Expected behaviour (libxar).** `lib/io.c:xar_io_get_file_offset` reads the
@@ -112,8 +112,8 @@ execute the bytes.
 
 ## 3. F-2 — XAR `<name enctype="base64">` is not decoded
 
-**Parser / code path.** `xar.rs` — `walk_toc`, the `(Some("file"), "name")`
-text arm sets `node.name = xml::decode_entities(raw)`; the `enctype`
+**Parser / code path.** `formats/xar/toc.rs` — `walk_toc` (its `Walker::text`), the
+`(Some("file"), "name")` text arm sets `node.name = xml::decode_entities(raw)`; the `enctype`
 attribute on `<name>` is never consulted.
 
 **Expected behaviour (libxar).** `lib/filetree.c:xar_prop_unserialize`
@@ -139,9 +139,9 @@ with no gap. (Also affects `PackageInfo`/`Distribution` the same way.)
 
 ## 4. F-3 — XAR namespace-prefixed TOC elements are ignored (qualified vs local name)
 
-**Parser / code path.** `xar.rs` — `walk_toc` matches `name` from
+**Parser / code path.** `formats/xar/toc.rs` — `walk_toc` (its `Walker::open`) matches `name` from
 `xml::Event::Open` against the bare strings `"file"`, `"name"`, `"type"`,
-`"data"`, `"offset"`, etc. `xml.rs`'s `Scanner` returns the **raw qualified
+`"data"`, `"offset"`, etc. `formats/xml/mod.rs`'s `Scanner` returns the **raw qualified
 name** including any `prefix:`.
 
 **Expected behaviour (libxar).** Every element test in `archive.c` /
@@ -173,8 +173,8 @@ Installer reads fine.
 
 ## 5. F-4 — CDATA (and child-element) text overwrites a `<file>` child's value; libxar ignores non-TEXT nodes
 
-**Parser / code path.** `xml.rs` — `Scanner::next_event` emits a
-`<![CDATA[…]]>` section as an `Event::Text`. `xar.rs` `walk_toc` assigns
+**Parser / code path.** `formats/xml/mod.rs` — `Scanner::next_event` emits a
+`<![CDATA[…]]>` section as an `Event::Text`. `formats/xar/toc.rs` `walk_toc` (`Walker::text`) assigns
 `node.name`/`node.kind`/offset/length on **every** text event under the
 relevant parent, so the last text wins.
 
@@ -201,11 +201,11 @@ claimed.)
 
 ## 6. F-5 — plist duplicate keys resolve first-wins; CoreFoundation/launchd resolve last-wins
 
-**Parser / code path.** `crates/nav-core/src/plist.rs` —
+**Parser / code path.** `crates/nav-core/src/formats/plist/mod.rs` —
 `PlistValue::get()` does `.iter().find(|(k, _)| k == key)`, returning the
 **first** matching key. Both the XML and binary readers preserve duplicate
 keys in document order, so `get` is first-wins. Consumed by
-`crates/nav-core/src/rules/persistence.rs` (`LaunchdJob::from_plist`).
+`crates/nav-core/src/rules/persistence/launchd_persistence_plist.rs` (`LaunchdJob::from_plist`).
 
 **Expected behaviour (CoreFoundation).** A `<dict>` with repeated keys
 resolves to the **last** occurrence (confirmed with `plistlib`, which
@@ -303,7 +303,7 @@ exposes the attribute region via `xml::attr`).
 
 **F-3 (namespace prefix).** *Test:* the `x3`/`x3b` TOCs; assert the
 `Scripts` entry is found. *Remediation:* strip an optional `prefix:` from
-element names in `xml.rs` (expose a local-name helper) and match on the
+element names in `formats/xml/mod.rs` (expose a local-name helper) and match on the
 local name throughout `walk_toc`, as libxar does. This also benefits the
 plist and Distribution XML paths.
 
