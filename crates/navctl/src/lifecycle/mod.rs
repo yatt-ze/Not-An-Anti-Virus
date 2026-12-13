@@ -68,7 +68,9 @@ pub(crate) fn denied(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::PermissionDenied
 }
 
-pub(crate) fn is_root() -> bool {
+/// Root for update/uninstall decisions; debug builds honour `NAV_TEST_ROOT`.
+/// Syscalls that need a real euid 0 use `service::is_root` instead.
+pub(crate) fn acts_as_root() -> bool {
     #[cfg(debug_assertions)]
     if std::env::var_os("NAV_TEST_ROOT").is_some() {
         return true;
