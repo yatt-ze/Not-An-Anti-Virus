@@ -1,17 +1,20 @@
-//! Bundle-level signals (§5.8): judgements about an `.app` as a whole, made
-//! from what each member's own scan already learned. Pure over
-//! [`MemberFacts`]; `target/` collects the facts and applies the findings.
+//! Bundle-level rules (§5.8): judgements about an `.app` as a whole, made from
+//! what each member's own scan already learned. They are not per-file
+//! [`Rule`](crate::engine::evaluate::Rule)s: pure over [`MemberFacts`], with
+//! `engine::target` collecting the facts and applying the findings.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::engine::context::ScanContext;
 use crate::model::MatchedSignal;
+use crate::rules::helpers::signing_summary::SigningSummary;
 
-mod load;
-mod signer;
+mod load_from_resources;
+mod signer_mismatch;
 
-use load::{fold, in_nested_app, load_signal, load_target};
-use signer::{signer_mismatch, Mismatch};
+use load_from_resources::{fold, in_nested_app, load_signal, load_target};
+use signer_mismatch::{signer_mismatch, Mismatch};
 
 /// Weight when the main executable's signer differs from the bundle's.
 const MISMATCH_WEIGHT: i32 = 4;
@@ -32,42 +35,6 @@ const MIN_SIBLINGS: usize = 3;
 pub(crate) const MISMATCH_ID: &str = "bundle-signer-mismatch";
 pub(crate) const LOAD_FROM_RESOURCES_ID: &str = "bundle-load-from-resources";
 
-/// How a file is signed, as `codesign -dv` and the signer check classify it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SigningKind {
-    Unsigned,
-    /// Hand-applied ad-hoc.
-    AdHoc,
-    /// Ad-hoc applied by the linker.
-    LinkerSigned,
-    /// A real identity that does not chain to an Apple anchor.
-    SelfSigned,
-    /// A real identity whose signature does not verify.
-    Invalid,
-    /// Any other real identity, Apple's included. Its Team ID is kept only
-    /// when the anchor check passed; otherwise it is not comparable.
-    Signed,
-}
-
-impl SigningKind {
-    fn lacks_identity(self) -> bool {
-        self != SigningKind::Signed
-    }
-
-    fn is_adhoc(self) -> bool {
-        matches!(self, SigningKind::AdHoc | SigningKind::LinkerSigned)
-    }
-}
-
-/// The parts of a file's `codesign -dv` report the bundle signals use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SigningSummary {
-    pub(crate) kind: SigningKind,
-    pub(crate) team_id: Option<String>,
-    /// CodeDirectory flags carry the hardened-runtime bit.
-    pub(crate) hardened: bool,
-}
-
 /// What one scanned member contributes to the bundle signals.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MemberFacts {
@@ -82,6 +49,36 @@ pub(crate) struct MemberFacts {
     pub(crate) dylibs_dropped: bool,
     /// Some slice's rpath list was cut short by the parser.
     pub(crate) rpaths_dropped: bool,
+}
+
+impl MemberFacts {
+    /// Facts for `ctx`, read from state the rules already computed; nothing
+    /// is spawned or parsed here. `signing` is its signing summary.
+    pub(crate) fn from_context(ctx: &ScanContext, signing: Option<SigningSummary>) -> Self {
+        let Some(macho) = ctx.macho_cache.get().filter(|m| m.is_macho) else {
+            return MemberFacts::default();
+        };
+        let mut dylibs: Vec<String> = Vec::new();
+        for load in macho.images.iter().flat_map(|i| &i.dylibs) {
+            if !dylibs.contains(load) {
+                dylibs.push(load.clone());
+            }
+        }
+        let mut rpaths: Vec<String> = Vec::new();
+        for rpath in macho.images.iter().flat_map(|i| &i.rpaths) {
+            if !rpaths.contains(rpath) {
+                rpaths.push(rpath.clone());
+            }
+        }
+        MemberFacts {
+            is_macho: true,
+            signing,
+            dylibs,
+            rpaths,
+            dylibs_dropped: macho.images.iter().any(|i| !i.dylibs_complete),
+            rpaths_dropped: macho.images.iter().any(|i| !i.rpaths_complete),
+        }
+    }
 }
 
 /// A scanned member: its path under the bundle root and its facts.

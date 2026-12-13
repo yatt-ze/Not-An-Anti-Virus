@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use super::{BudgetLimit, ScanBudget};
 use crate::engine::beneath::ScanRoot;
-use crate::engine::bundle_signals::MemberFacts;
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
 use crate::engine::evaluate::scan_context;
 use crate::engine::evaluate::Rule;
 use crate::model::ScanResult;
-use crate::rules::signing_summary;
+use crate::rules::bundle::MemberFacts;
+use crate::rules::member_facts;
 
 /// Scan `files` (paths under `base`, each opened beneath `anchor` without
 /// following a symlink, §11.7) in order, each with a hard allowance of what
@@ -67,32 +67,4 @@ pub(super) fn scan_members(
         }
     }
     (results, hit, used, facts)
-}
-
-/// What a scanned member tells the bundle signals, read from state the
-/// rules already computed; nothing is spawned or parsed here.
-pub(super) fn member_facts(ctx: &ScanContext) -> MemberFacts {
-    let Some(macho) = ctx.macho_cache.get().filter(|m| m.is_macho) else {
-        return MemberFacts::default();
-    };
-    let mut dylibs: Vec<String> = Vec::new();
-    for load in macho.images.iter().flat_map(|i| &i.dylibs) {
-        if !dylibs.contains(load) {
-            dylibs.push(load.clone());
-        }
-    }
-    let mut rpaths: Vec<String> = Vec::new();
-    for rpath in macho.images.iter().flat_map(|i| &i.rpaths) {
-        if !rpaths.contains(rpath) {
-            rpaths.push(rpath.clone());
-        }
-    }
-    MemberFacts {
-        is_macho: true,
-        signing: signing_summary(ctx),
-        dylibs,
-        rpaths,
-        dylibs_dropped: macho.images.iter().any(|i| !i.dylibs_complete),
-        rpaths_dropped: macho.images.iter().any(|i| !i.rpaths_complete),
-    }
 }

@@ -1,7 +1,9 @@
 //! The built-in rulesets and the rule families (§2.1).
 
+use crate::engine::context::ScanContext;
 use crate::engine::evaluate::Rule;
 
+pub(crate) mod bundle;
 mod codesign;
 mod container;
 mod entropy;
@@ -13,7 +15,6 @@ mod quarantine;
 mod text;
 mod zip_member;
 
-pub(crate) use codesign::signing_summary;
 pub use codesign::{
     AdHocSignedRule, InvalidSignatureRule, NotarizedRule, RevokedSignatureRule,
     UnanchoredIdentityRule, UnnotarizedSignedRule, UnsignedBinaryRule,
@@ -32,6 +33,11 @@ pub use text::{
     TerminalKillRule,
 };
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
+
+/// What the bundle rules need to know about the member `ctx` scanned.
+pub(crate) fn member_facts(ctx: &ScanContext) -> bundle::MemberFacts {
+    bundle::MemberFacts::from_context(ctx, codesign::signing_summary(ctx))
+}
 
 /// The default built-in ruleset. Small for Phase 0a (§12) — the goal is
 /// proving the scanner produces useful, low-noise verdicts, not coverage.

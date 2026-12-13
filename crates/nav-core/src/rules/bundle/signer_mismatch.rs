@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-use super::load::in_nested_app;
+use super::load_from_resources::in_nested_app;
 use super::{
     Member, MIN_SIBLINGS, MISMATCH_ID, MISMATCH_WEAK_WEIGHT, MISMATCH_WEIGHT, NO_RUNTIME_BONUS,
 };
-use super::{SigningKind, SigningSummary};
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::helpers::signing_summary::{SigningKind, SigningSummary};
 
 pub(super) enum Mismatch {
     Clean,

@@ -8,7 +8,6 @@
 #[cfg(target_os = "macos")]
 use std::ffi::OsStr;
 
-use crate::engine::bundle_signals::{SigningKind, SigningSummary};
 use crate::engine::context::ScanContext;
 use crate::engine::evaluate::{Rule, RuleOutcome};
 #[cfg(target_os = "macos")]
@@ -21,6 +20,7 @@ use crate::rules::helpers::codesign_dv::{
 };
 #[cfg(target_os = "macos")]
 use crate::rules::helpers::codesign_tool::{run_anchor_verify, APPLE_GENERIC, CODESIGN};
+use crate::rules::helpers::signing_summary::{SigningKind, SigningSummary};
 #[cfg(target_os = "macos")]
 use crate::rules::helpers::system_tool::run_tool;
 use crate::rules::helpers::system_tool::{complete_stderr, path_is_line_safe};
@@ -430,7 +430,7 @@ fn team_identifier(stderr: &str) -> Option<String> {
 /// `ctx`; never spawns a tool. `None` if `codesign -dv` did not run or did
 /// not give a usable report. Without a cached signer check, a real
 /// identity's Team ID is unknown.
-pub(crate) fn signing_summary(ctx: &ScanContext) -> Option<SigningSummary> {
+pub(super) fn signing_summary(ctx: &ScanContext) -> Option<SigningSummary> {
     let (success, stderr) = ctx.codesign_dv_cache.get()?.as_ref()?;
     let status = classify_dv(*success, stderr).ok()?;
     let check = match ctx.signer_check_cache.get() {

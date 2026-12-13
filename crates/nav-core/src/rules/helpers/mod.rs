@@ -9,6 +9,7 @@ pub(crate) mod launchd_path;
 pub(crate) mod macho_ranges;
 pub(crate) mod member_signature;
 pub(crate) mod shown;
+pub(crate) mod signing_summary;
 pub(crate) mod sip;
 pub(crate) mod stream;
 pub(crate) mod system_tool;

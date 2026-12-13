@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::SignalCategory;
+use crate::rules::helpers::signing_summary::SigningKind;
 
 const TEAM: &str = "AAAAAAAAAA";
 const OTHER: &str = "BBBBBBBBBB";

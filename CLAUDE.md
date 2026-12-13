@@ -77,7 +77,9 @@ New code follows these; existing code is being moved to match (#496–#499).
   `mod.rs` gets large (e.g. `package/distribution.rs`). A rule whose file
   also holds a separate non-rule job (a tokeniser, decoder or detector)
   may become `<rule_id>/mod.rs`, with the rule in `mod.rs` and each job in
-  a child file named by job.
+  a child file named by job. A family of bundle-level rules
+  (`rules/bundle/`, §5.8) has no per-file `Rule`: one file per rule id,
+  with `findings()` in `mod.rs`, driven by `engine::target`.
 - **Code used by more than one family is a helper** in `rules/helpers/`,
   one file per responsibility. Rules import helpers, never another
   family's `mod.rs` or rule files. To run another family's rules, add or
