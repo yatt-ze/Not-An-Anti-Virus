@@ -5,7 +5,7 @@ mod paths;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -150,10 +150,26 @@ fn module_of(rel: &Path) -> Vec<String> {
 
 fn is_test_file(rel: &Path) -> bool {
     let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "tests.rs"
-        || name == "tests_support.rs"
-        || name.ends_with("_tests.rs")
-        || rel.components().any(|c| c.as_os_str() == "tests")
+    name == "tests.rs" || name == "tests_support.rs" || name.ends_with("_tests.rs")
+}
+
+/// Types `rules/mod.rs` re-exports from a family (`pub use entropy::HighEntropyRule`),
+/// mapped to that family. Ids and rulesets are not types, so they stay rules/mod.rs's.
+fn reexported_types(src: &Path, families: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
+    let path = src.join("rules/mod.rs");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let is_type = |n: &str| {
+        n.starts_with(|c: char| c.is_ascii_uppercase()) && n.chars().any(|c| c.is_lowercase())
+    };
+    Ok(paths::all_paths(&text)
+        .into_iter()
+        .filter_map(|p| {
+            let (first, last) = (p.segments.first()?, p.segments.last()?);
+            (p.segments.len() > 1 && families.contains(first) && is_type(last))
+                .then(|| (last.clone(), first.clone()))
+        })
+        .collect())
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -188,6 +204,7 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n != "helpers")
         .collect();
+    let reexports = reexported_types(src, &families)?;
     let mut files = Vec::new();
     rust_files(src, &mut files)?;
     let mut out = Vec::new();
@@ -206,9 +223,14 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
             let Some(target) = paths::resolve(&module, &p.segments) else {
                 continue;
             };
-            let Some(to) = classify(&target, &families) else {
+            let Some(mut to) = classify(&target, &families) else {
                 continue;
             };
+            if let (Layer::Family(_), Layer::RulesRoot) = (&from, &to) {
+                if let Some(f) = target.get(1).and_then(|n| reexports.get(n)) {
+                    to = Layer::Family(f.clone());
+                }
+            }
             if from.may_use(&to) || allowed(&rel, &module, &target, list) {
                 continue;
             }

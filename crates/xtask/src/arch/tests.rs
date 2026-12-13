@@ -68,7 +68,7 @@ fn skips_noise() {
     let src = "/// See [`crate::rules::entropy`].\n//! crate::a\n// crate::b\n\
                /* crate::c /* nested crate::d */ */\n\
                let s = \"crate::e \\\" crate::f\";\n\
-               let r = r#\"crate::g\"#;\n\
+               let r = r#\"crate::g\"#; let b = br#\" \" crate::h \"#;\n\
                let q = '\"'; let l: &'static str = \"\"; crate::real::path();\n";
     assert_eq!(found(src), ["crate::real::path"]);
     assert_eq!(blank_literals("a\n// x\nb").lines().count(), 3);
@@ -102,6 +102,36 @@ fn skips_test_mod() {
     let src =
         "use crate::a;\n#[cfg(test)]\nmod tests {\n use super::*; use crate::b; }\nuse crate::c;\n";
     assert_eq!(found(src), ["crate::a", "crate::c"]);
+}
+
+/// Any `#[cfg(test)]` item is skipped: a `use`, an `fn`, `mod x;`.
+#[test]
+fn skips_test_items() {
+    let src = "#[cfg(test)]\nuse crate::a;\n#[cfg(test)] fn t() { crate::b::f(); }\n\
+               #[cfg(test)] mod tests;\nuse crate::c;\n";
+    assert_eq!(found(src), ["crate::c"]);
+}
+
+/// A token `use_tree` can't read (a macro's `$a`) doesn't stall the scan.
+#[test]
+fn macro_use_group() {
+    let src = "macro_rules! m { () => { use crate::x::{$a, y}; } }\nuse crate::z;\n";
+    assert_eq!(found(src), ["crate::x::a", "crate::x::y", "crate::z"]);
+}
+
+/// A family reaching another family's rule type through a rules/mod.rs
+/// re-export is a cross-family edge; a re-exported id is not.
+#[test]
+fn reexported_rule_type() {
+    let root = ("rules/mod.rs", "pub use beta::{BetaRule, BETA_ID};\n");
+    let v = run_on(&[root, ("rules/alpha/x.rs", "use crate::rules::BetaRule;\n")]);
+    assert_eq!(v.len(), 1);
+    assert!(run_on(&[root, ("rules/alpha/x.rs", "use crate::rules::BETA_ID;\n")]).is_empty());
+    assert!(run_on(&[
+        root,
+        ("engine/scan/mod.rs", "use crate::rules::BetaRule;\n")
+    ])
+    .is_empty());
 }
 
 /// `foo/mod.rs` is module `foo`, so `super` leaves it; `foo/bar.rs` is
@@ -262,6 +292,7 @@ fn exempt_sources() {
         ("formats/x/oracle_tests.rs", bad)
     ])
     .is_empty());
+    assert_eq!(run_on(&[("formats/tests/x.rs", bad)]).len(), 1);
 }
 
 /// An allowlist entry silences exactly its edge.

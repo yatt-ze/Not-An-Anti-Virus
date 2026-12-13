@@ -1,5 +1,7 @@
 //! Finds the `crate::`/`super::`/`self::` paths a Rust source file names,
-//! by text matching (no parser crate).
+//! by text matching (no parser crate). Not seen: paths that start with a bare
+//! module name (`use alpha::X` after `mod alpha;`), and inline `mod x { }`
+//! scopes, which count as the enclosing file's module.
 
 /// A path as written, e.g. `["super", "helpers", "sip"]`, and its line.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,7 +56,7 @@ pub fn blank_literals(src: &str) -> String {
                 blank(&mut out, i, j + 1);
                 i = j + 1;
             }
-            'r' if i == 0 || !is_ident(c[i - 1]) => {
+            'r' if raw_start(&c, i) => {
                 let hashes = c[i + 1..].iter().take_while(|&&h| h == '#').count();
                 if c.get(i + 1 + hashes) == Some(&'"') {
                     let open = i + 2 + hashes;
@@ -83,6 +85,12 @@ pub fn blank_literals(src: &str) -> String {
         }
     }
     out.into_iter().collect()
+}
+
+/// Whether the `r` at `i` can open a raw string: `r"`, `br"` or `cr"`.
+fn raw_start(c: &[char], i: usize) -> bool {
+    let free = |k: usize| k == 0 || !is_ident(c[k - 1]);
+    free(i) || (i > 0 && matches!(c[i - 1], 'b' | 'c') && free(i - 1))
 }
 
 fn is_ident(ch: char) -> bool {
@@ -127,9 +135,9 @@ fn text(t: &[Tok], i: usize) -> &str {
     t.get(i).map_or("", |t| t.text.as_str())
 }
 
-/// Index just past an inline `#[cfg(test)] mod name { .. }` starting at `i`,
-/// or `None` if there is none there.
-fn skip_test_mod(t: &[Tok], i: usize) -> Option<usize> {
+/// Index just past a `#[cfg(test)]` item starting at `i` (up to its `;` or
+/// its first `{ .. }` group), or `None` if there is none there.
+fn skip_test_item(t: &[Tok], i: usize) -> Option<usize> {
     const CFG_TEST: [&str; 7] = ["#", "[", "cfg", "(", "test", ")", "]"];
     if !CFG_TEST
         .iter()
@@ -145,15 +153,10 @@ fn skip_test_mod(t: &[Tok], i: usize) -> Option<usize> {
         }
         j += 1;
     }
-    if text(t, j) == "pub" {
-        j += 1;
-    }
-    if text(t, j) != "mod" || text(t, j + 2) != "{" {
-        return None;
-    }
-    let (mut depth, mut k) = (0usize, j + 2);
-    while k < t.len() {
+    let mut depth = 0usize;
+    for k in j..t.len() {
         match text(t, k) {
+            ";" if depth == 0 => return Some(k + 1),
             "{" => depth += 1,
             "}" => {
                 depth -= 1;
@@ -163,7 +166,6 @@ fn skip_test_mod(t: &[Tok], i: usize) -> Option<usize> {
             }
             _ => {}
         }
-        k += 1;
     }
     Some(t.len())
 }
@@ -185,10 +187,12 @@ fn use_tree(t: &[Tok], i: &mut usize, prefix: &[String], out: &mut Vec<PathRef>)
             "{" => {
                 *i += 1;
                 while *i < t.len() && text(t, *i) != "}" && text(t, *i) != ";" {
-                    if text(t, *i) == "," {
-                        *i += 1;
-                    } else {
+                    let at = *i;
+                    if text(t, *i) != "," {
                         use_tree(t, i, &path, out);
+                    }
+                    if *i == at {
+                        *i += 1; // `,`, or a token use_tree can't read (`$a`)
                     }
                 }
                 if text(t, *i) == "}" {
@@ -222,14 +226,21 @@ fn use_tree(t: &[Tok], i: &mut usize, prefix: &[String], out: &mut Vec<PathRef>)
 }
 
 /// Every path in `src` that starts `crate`, `super` or `self`: `use` leaves
-/// (brace trees expanded) and inline paths. Comments, literals and inline
-/// `#[cfg(test)]` modules are ignored.
+/// (brace trees expanded) and inline paths. Comments, literals and
+/// `#[cfg(test)]` items are ignored.
 pub fn extract(src: &str) -> Vec<PathRef> {
+    let mut out = all_paths(src);
+    out.retain(|p| matches!(p.segments[0].as_str(), "crate" | "super" | "self"));
+    out
+}
+
+/// Like [`extract`], but keeps `use` leaves that start with a bare name.
+pub fn all_paths(src: &str) -> Vec<PathRef> {
     let t = tokenize(&blank_literals(src));
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() {
-        if let Some(end) = skip_test_mod(&t, i) {
+        if let Some(end) = skip_test_item(&t, i) {
             i = end;
             continue;
         }
@@ -260,7 +271,7 @@ pub fn extract(src: &str) -> Vec<PathRef> {
             i += 1;
         }
     }
-    out.retain(|p| matches!(p.segments[0].as_str(), "crate" | "super" | "self"));
+    out.retain(|p| !p.segments.is_empty());
     out
 }
 
