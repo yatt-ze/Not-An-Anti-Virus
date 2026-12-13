@@ -12,7 +12,7 @@ pub(super) fn basename(p: &str) -> &str {
 
 /// `t` without quotes, `./` and a trailing `/`, `${X}` as `$X` when no name
 /// character follows.
-pub(in crate::rules::text) fn norm(t: &str) -> String {
+pub(super) fn norm(t: &str) -> String {
     let t = t.trim_matches(|c| c == '"' || c == '\'');
     let mut s = unbrace(&default_tmpdir(t));
     while let Some(rest) = s.strip_prefix("./") {

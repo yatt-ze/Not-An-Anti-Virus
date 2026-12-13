@@ -90,7 +90,8 @@ New code follows these; existing code is being moved to match (#496–#499).
   engine reaches rules only through `rules/mod.rs` (bundle rules via
   `rules::bundle`), and only `engine::scan`'s entry points pick a ruleset.
 - **Helpers find evidence, families judge it.** A matcher several families
-  read goes in `rules/helpers/` with its result type; weights, rule ids
+  read, or one run by a pass several families read (the shared text pass),
+  goes in `rules/helpers/` with its result type; weights, rule ids
   and signals stay in the family.
 
 ## Commit discipline

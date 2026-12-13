@@ -1,6 +1,6 @@
 use super::PATTERN_SPAN;
 
-pub(in crate::rules::text) fn is_word(b: u8) -> bool {
+pub(super) fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
 }
 

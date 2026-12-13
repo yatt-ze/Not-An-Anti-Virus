@@ -23,7 +23,7 @@ fn usable(t: &str) -> bool {
 /// basename for `curl -O`, `--remote-name-all` and a bare `wget`. A relative
 /// name is placed under `--output-dir` (curl) or `-P` / `--directory-prefix`
 /// (wget, URL-named files only); a URL with no basename yields nothing.
-pub(in crate::rules::text) fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
+pub(super) fn download_targets(cmd: &str, args: &[String]) -> Vec<String> {
     let wget = cmd == "wget";
     let out_flag = if wget { 'O' } else { 'o' };
     // Flags that take no value, so a letter after them is another flag
@@ -118,7 +118,7 @@ pub(in crate::rules::text) fn download_targets(cmd: &str, args: &[String]) -> Ve
 
 /// Paths an `xattr` call strips the quarantine from: `-c`, or `-d` with
 /// `com.apple.quarantine`.
-pub(in crate::rules::text) fn strip_paths(args: &[String]) -> Vec<String> {
+pub(super) fn strip_paths(args: &[String]) -> Vec<String> {
     let mut clear = false;
     let mut delete = false;
     let mut words = Vec::new();
@@ -142,7 +142,7 @@ pub(in crate::rules::text) fn strip_paths(args: &[String]) -> Vec<String> {
 /// Whether a `chmod` mode adds an execute bit: `+x`, `u+x`, `a+rx`, or an
 /// octal with an odd permission digit (the last three; leading zeros are
 /// allowed, as `chmod 00755` is).
-pub(in crate::rules::text) fn adds_exec(mode: &str) -> bool {
+pub(super) fn adds_exec(mode: &str) -> bool {
     if !mode.is_empty() && mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
         let digits = mode.trim_start_matches('0').as_bytes();
         let perms = &digits[digits.len().saturating_sub(3)..];

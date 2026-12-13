@@ -1,51 +1,28 @@
-//! Suspicious string/import scanning (§5.2): `dlopen`, `NSAppleScript`/
-//! `osascript`, TCC database paths, Keychain APIs, curl-pipe-to-shell. A cheap
-//! cross-platform substring scan, streamed past the 8 MiB prefix through the
-//! scan's own file handle when truncation and file size allow it.
+//! `suspicious-strings` matcher (§5.2): name markers (`dlopen`, `osascript`,
+//! Keychain APIs) and multi-token intent patterns (curl-pipe-to-shell, TCC
+//! database paths), found by a cheap cross-platform scan.
 
 use std::ops::Range;
 
-use crate::engine::context::ScanContext;
-use crate::engine::evaluate::{Rule, RuleOutcome};
-use crate::formats::textclass::{classify_text, TextClass};
-use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits, Hits};
+use super::Hits;
 
-pub(super) mod line;
+pub(crate) mod line;
 mod markers;
-pub(super) mod shell;
+mod shell;
 
 #[cfg(doc)]
 use line::LINE_TRIGGERS;
-use line::{for_each_line, has_trigger, scan_line, shell_runs_as_text};
+use line::{for_each_line, has_trigger, scan_line};
 use markers::{ends_token, max_marker_len, NEEDLE_STARTS, TCC_NEEDLE};
-
-/// Score per matched name marker in a script/text file.
-pub(super) const NAME_WEIGHT: i32 = 2;
-
-/// Cap on the combined name-marker score: names corroborate, and cannot reach
-/// Notify alone (§5.2).
-pub(super) const NAME_FLOOR_CAP: i32 = 5;
-
-/// Cap on the combined intent-pattern score in a Mach-O: commands embedded
-/// in a compiled program are data it may print or run, so they corroborate
-/// and cannot reach Notify alone (§5.2, #191).
-pub(super) const MACHO_PATTERN_CAP: i32 = crate::model::MEDIUM_SCORE_THRESHOLD - 1;
-
-/// Cap on the combined score of patterns matched only on shell comment lines,
-/// or anywhere in documentation: with every name marker they stay below
-/// Notify (§5.2, #318, #325).
-pub(super) const COMMENT_PATTERN_CAP: i32 =
-    crate::model::MEDIUM_SCORE_THRESHOLD - 1 - NAME_FLOOR_CAP;
 
 /// A bare name that only corroborates intent patterns.
 pub(crate) struct Marker {
-    pub(super) needle: &'static str,
-    pub(super) note: &'static str,
+    pub(crate) needle: &'static str,
+    pub(crate) note: &'static str,
     /// Require a non-word byte (or end of input) after the needle — see
     /// `ends_token`. Used for markers that would otherwise match as a
     /// prefix of an unrelated word (`| sh` inside `| shasum`).
-    pub(super) bounded: bool,
+    pub(crate) bounded: bool,
 }
 
 pub(crate) const MARKERS: &[Marker] = &[
@@ -121,45 +98,39 @@ pub(crate) const CONTEXT_LOOKBACK: usize = 64;
 
 /// A multi-token intent (§5.2) that scores independently of the name markers.
 pub(crate) struct IntentPattern {
-    pub(super) weight: i32,
-    pub(super) note: &'static str,
-    pub(super) comment_note: &'static str,
-    pub(super) doc_note: &'static str,
+    pub(crate) note: &'static str,
+    pub(crate) comment_note: &'static str,
+    pub(crate) doc_note: &'static str,
 }
 
-pub(super) const DOWNLOAD_TO_SHELL: usize = 0;
-pub(super) const DECODE_TO_SHELL: usize = 1;
-pub(super) const OSASCRIPT_DOWNLOAD: usize = 2;
-pub(super) const TCC_DATABASE: usize = 3;
-pub(super) const LOCAL_UPLOAD: usize = 4;
+pub(crate) const DOWNLOAD_TO_SHELL: usize = 0;
+pub(crate) const DECODE_TO_SHELL: usize = 1;
+pub(crate) const OSASCRIPT_DOWNLOAD: usize = 2;
+pub(crate) const TCC_DATABASE: usize = 3;
+pub(crate) const LOCAL_UPLOAD: usize = 4;
 
 pub(crate) const PATTERNS: &[IntentPattern] = &[
     IntentPattern {
-        weight: 15,
         note: "download piped to a shell",
         comment_note: "download piped to a shell, in a comment",
         doc_note: "download piped to a shell, in documentation",
     },
     IntentPattern {
-        weight: 15,
         note: "decoded payload piped to a shell",
         comment_note: "decoded payload piped to a shell, in a comment",
         doc_note: "decoded payload piped to a shell, in documentation",
     },
     IntentPattern {
-        weight: 15,
         note: "osascript runs a download",
         comment_note: "osascript runs a download, in a comment",
         doc_note: "osascript runs a download, in documentation",
     },
     IntentPattern {
-        weight: 10,
         note: "references the TCC permissions database directly",
         comment_note: "references the TCC permissions database directly",
         doc_note: "references the TCC permissions database directly",
     },
     IntentPattern {
-        weight: 10,
         note: "curl uploads a local file",
         comment_note: "curl uploads a local file, in a comment",
         doc_note: "curl uploads a local file, in documentation",
@@ -206,111 +177,6 @@ pub(crate) fn scan_patterns(bytes: &[u8], is_first: bool, is_last: bool, hits: &
     );
 }
 
-/// Total weight and notes (patterns first, then counted names) for `hits`.
-/// Patterns matched only on comment lines, or anywhere in a documentation
-/// file, add at most [`COMMENT_PATTERN_CAP`].
-/// Patterns in a Mach-O are capped; names count only in script/text.
-fn score(hits: &Hits, ctx: &ScanContext) -> (i32, Vec<&'static str>) {
-    let doc = is_documentation(ctx);
-    let mut weight = 0;
-    let mut notes: Vec<&'static str> = Vec::new();
-    for (p, _) in PATTERNS
-        .iter()
-        .zip(hits.patterns.iter())
-        .filter(|(_, &hit)| hit && !doc)
-    {
-        weight += p.weight;
-        notes.push(p.note);
-    }
-    let mut comment_weight = 0;
-    for (p, (_, &full)) in PATTERNS
-        .iter()
-        .zip(hits.comment_patterns.iter().zip(hits.patterns.iter()))
-        .filter(|(_, (&c, &full))| (c && !full) || (doc && full))
-    {
-        comment_weight += p.weight;
-        notes.push(if full { p.doc_note } else { p.comment_note });
-    }
-    weight += comment_weight.min(COMMENT_PATTERN_CAP);
-    // A parsed slice, not bare magic: magic + junk + a newline still runs as a script.
-    let macho_script =
-        !ctx.macho().images.is_empty() && ctx.content.as_deref().is_some_and(shell_runs_as_text);
-    if weight > MACHO_PATTERN_CAP && !ctx.macho().images.is_empty() && !macho_script {
-        weight = MACHO_PATTERN_CAP;
-    }
-    // Binaries name APIs legitimately; only script/text counts names.
-    let names_count = hits.markers.iter().any(|&h| h)
-        && ctx.content.as_deref().is_some_and(|content| {
-            matches!(classify_text(content, &ctx.path), TextClass::Text { .. })
-        });
-    if names_count {
-        let names: Vec<&'static str> = MARKERS
-            .iter()
-            .zip(hits.markers.iter())
-            .filter(|(_, &hit)| hit)
-            .map(|(m, _)| m.note)
-            .collect();
-        weight += (names.len() as i32 * NAME_WEIGHT).min(NAME_FLOOR_CAP);
-        notes.extend(names);
-    }
-    (weight, notes)
-}
-
-pub struct SuspiciousStringsRule;
-
-impl Default for SuspiciousStringsRule {
-    fn default() -> Self {
-        SuspiciousStringsRule
-    }
-}
-
-impl Rule for SuspiciousStringsRule {
-    fn id(&self) -> &'static str {
-        "suspicious-strings"
-    }
-
-    fn category(&self) -> SignalCategory {
-        SignalCategory::StaticSuspicion
-    }
-
-    /// Scores intent patterns and name markers. Skips SIP-protected files
-    /// (§5.2, #482).
-    fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
-        if !ok {
-            ctx.mark_incomplete(self.id());
-        }
-        // A stream that failed partway still reported real hits from before
-        // the failure — keep those rather than discard them; a failure with
-        // nothing that scores is NotApplicable, not clean (a name in a binary
-        // scores 0 but could have hidden a pattern).
-        if !ok && score(hits, ctx).0 == 0 {
-            return Err(RuleOutcome::NotApplicable);
-        }
-
-        let (weight, notes) = score(hits, ctx);
-        if weight == 0 || crate::rules::helpers::sip::sip_protected(ctx) {
-            return Ok(None);
-        }
-
-        let description = format!("matched {} indicator(s): {}", notes.len(), notes.join("; "));
-
-        Ok(Some(MatchedSignal {
-            id: self.id().to_string(),
-            weight,
-            description,
-            category: self.category(),
-        }))
-    }
-
-    /// Streams the whole file through the scan's own handle (§11.7) when it's
-    /// within the streaming cap and the stream didn't fail partway —
-    /// otherwise unread bytes past the 8 MiB prefix may hide a marker.
-    fn covers_truncation(&self, ctx: &ScanContext) -> bool {
-        can_stream(ctx) && !ctx.marked_incomplete(self.id())
-    }
-}
-
 /// Most bytes [`scan_cut_lines`] reads on each side of a span edge.
 const CUT_LINE_MAX: usize = 4096;
 
@@ -352,3 +218,6 @@ pub(crate) fn scan_cut_lines(
     }
     true
 }
+
+#[cfg(test)]
+mod tests;
