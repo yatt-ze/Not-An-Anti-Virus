@@ -244,6 +244,26 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - name: wait for releases/latest to name this release
+        # install.sh and navctl update both follow this redirect, which can lag publishing (#528).
+        if: github.event_name != 'pull_request'
+        env:
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -uo pipefail
+          deadline=$((SECONDS + 180)) tag=
+          while :; do
+            left=$((deadline - SECONDS))
+            [ "$left" -gt 0 ] || break
+            url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
+              --max-time $((left < 20 ? left : 20)) "https://github.com/$GH_REPO/releases/latest") &&
+              tag=${url##*/}
+            [ "$tag" = "v$VERSION" ] && exit 0
+            sleep 10
+          done
+          echo "::error::after 3 minutes releases/latest points to '${tag:-nothing (lookup failed)}', not v$VERSION"
+          exit 1
       - name: install.sh resolves, verifies and installs the latest release
         id: install
         env:
