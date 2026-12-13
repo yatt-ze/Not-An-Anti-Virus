@@ -641,6 +641,8 @@ fn a_zip_past_the_read_limit_is_not_read() {
     let ctx = ScanContext::load(&path);
     let _ = std::fs::remove_file(&path);
     assert!(ctx.truncated);
+    // The truncated-stream path skips zip masking on this (`streams_truncated`).
+    assert!(inspection(&ctx).is_none());
     assert!(member_signal(&ctx).is_none());
     assert!(ZipMemberRule.covers_truncation(&ctx));
     let sig = container_signal(&ctx).unwrap();
