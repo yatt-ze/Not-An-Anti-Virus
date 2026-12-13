@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.118 (2026-12-13):** New §2.1: the dependency direction inside `nav-core`, settled before more of the #556 and #557 moves so they remove cycles rather than relocate them. `formats/` depends only on `model`. A rule API (`ScanContext`, the `Rule` trait, the runner, `classify()`) sits below the rules. Families reach each other only through named rulesets in `rules/mod.rs`, which also settles #549 (package rules called ZIP, container and launchd rules directly). `engine::scan`'s entry points are the only place a ruleset is chosen. `ScanContext` may cache `rules::helpers` types for evidence shared across rules; that is the only upward edge. Bundle-level heuristics become a rule family.
+
+---
+
 **Changelog from v1.117 (2026-12-11):** Document structure only, no design change (#540). §5 moved from `design/scanner.md` to its own file, `design/heuristics.md`; `scanner.md` keeps §6–§8. Changelog entries before v1.100 moved to `design-changelog/v1.00-v1.99.md` and `design-changelog/v0.1-v0.99.md`, linked from the top of this file. Section numbers are unchanged; the document map and CLAUDE.md's file table are updated.
 
 ---
