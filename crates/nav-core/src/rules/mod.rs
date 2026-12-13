@@ -20,8 +20,8 @@ pub use codesign::{
     UnanchoredIdentityRule, UnnotarizedSignedRule, UnsignedBinaryRule,
 };
 pub use container::{
-    disk_image_format_of_file, is_mountable_image_signal, DiskImageRootRule,
-    UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
+    is_mountable_image_signal, DiskImageRootRule, UninspectedContainerRule,
+    UNINSPECTED_CONTAINER_ID,
 };
 pub use entropy::HighEntropyRule;
 pub use macho::MachOStructureRule;

@@ -50,6 +50,5 @@ pub use model::{
     SignalCategory, HIGH_SCORE_THRESHOLD, MEDIUM_SCORE_THRESHOLD,
 };
 pub use rules::{
-    default_ruleset, disk_image_format_of_file, embedded_content_ruleset,
-    is_mountable_image_signal, UNINSPECTED_CONTAINER_ID,
+    default_ruleset, embedded_content_ruleset, is_mountable_image_signal, UNINSPECTED_CONTAINER_ID,
 };

@@ -3,9 +3,9 @@ use super::uninspected_container::disk_image_description;
 use super::*;
 use crate::engine::context::MAX_CONTENT_BYTES;
 use crate::engine::evaluate::scan_context;
+use crate::formats::disk_image::{format_of_file, Anchor, ENCRYPTED, IMAGE_FORMATS};
 use crate::model::{Recommendation, ScanCompleteness};
-use crate::rules::helpers::container_kind::{disk_image_format, ENCRYPTED};
-use crate::rules::helpers::container_kind::{Anchor, IMAGE_FORMATS};
+use crate::rules::helpers::container_kind::disk_image_format;
 use crate::test_support::write_temp_file;
 use crate::test_support::{sparse_temp_file, write_at, TempDir};
 use crate::{MatchedSignal, Rule, RuleOutcome, ScanContext, SignalCategory};
@@ -220,10 +220,10 @@ fn empty_zip_is_not_flagged() {
 }
 
 #[test]
-fn disk_image_format_of_file_matches_the_rule() {
+fn format_of_file_matches_the_rule() {
     let probe = |name: &str| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
-        disk_image_format_of_file(&std::fs::File::open(path).unwrap()).unwrap()
+        format_of_file(&std::fs::File::open(path).unwrap()).unwrap()
     };
     assert_eq!(
         probe("fixtures/suspicious/dropper/dropper_in_disk_image.dmg"),
