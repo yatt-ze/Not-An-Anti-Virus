@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::engine::budget::ShareBudget;
+use crate::formats::budget::ShareBudget;
 
 use super::{sig_at, CENTRAL_SIG, END64_SIG, END_SIG, LOCAL_SIG};
 

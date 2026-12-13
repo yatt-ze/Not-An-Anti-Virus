@@ -13,12 +13,12 @@
 //! entries are read; `Payload` is left for §6.2's Phase 0b path.
 
 use super::{
-    embedded_content_ruleset, LaunchdPersistenceRule, Rule, RuleOutcome, UninspectedContainerRule,
-    ZipMemberRule,
+    embedded_content_ruleset, LaunchdPersistenceRule, UninspectedContainerRule, ZipMemberRule,
 };
 use crate::engine::context::{MemberLabel, ScanContext};
-use crate::engine::scan::{scan_context, scan_embedded_bytes};
-use crate::engine::source::ByteSource;
+use crate::engine::evaluate::{scan_context, scan_embedded_bytes};
+use crate::engine::evaluate::{Rule, RuleOutcome};
+use crate::formats::source::ByteSource;
 use crate::formats::zip::ZipLimits;
 use crate::formats::{cpio, xar, xml};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};

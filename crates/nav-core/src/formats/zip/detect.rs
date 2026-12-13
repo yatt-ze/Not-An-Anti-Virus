@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 
-use crate::engine::source::ByteSource;
+use crate::formats::source::ByteSource;
 
 use super::locate::{
     classic_end, comment_end, directory_starts, end_candidates, libarchive_zip64, next_record,

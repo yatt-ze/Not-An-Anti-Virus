@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use crate::engine::bundle_signals::{self, Finding, Member, MemberFacts};
-use crate::engine::scan::score_signals;
+use crate::engine::evaluate::score_signals;
 use crate::model::{CoverageGap, EvidenceConfidence, ScanCompleteness, ScanResult};
+use crate::rules::bundle::{self, Finding, Member, MemberFacts};
 
 /// Append the §5.8 bundle-level findings to the members they attach to and
 /// rescore those members. A finding that could not be checked becomes a
@@ -24,7 +24,7 @@ pub(super) fn apply_bundle_signals(
         })
         .collect();
     let main_idx = main.and_then(|m| results.iter().position(|r| r.path == m));
-    for (i, finding) in bundle_signals::findings(&members, main_idx) {
+    for (i, finding) in bundle::findings(&members, main_idx) {
         let result = &mut results[i];
         match finding {
             Finding::Signal(signal) => {
@@ -63,6 +63,6 @@ pub(super) fn flag_guessed_main(results: &mut [ScanResult], root: &Path, main: O
         .or_else(|| main.and_then(|m| results.iter().position(|r| r.path == m)))
         .or((!results.is_empty()).then_some(0));
     if let Some(i) = hit {
-        add_rule_gap(&mut results[i], bundle_signals::MISMATCH_ID);
+        add_rule_gap(&mut results[i], bundle::MISMATCH_ID);
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::rules::Rule;
+use crate::engine::evaluate::Rule;
 use crate::ScanContext;
 use std::path::PathBuf;
 

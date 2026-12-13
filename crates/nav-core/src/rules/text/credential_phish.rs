@@ -3,11 +3,11 @@
 //! `suspicious-strings` scan, so the file is read once.
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::apple_anchor::{apple_own_check, AnchorCheck};
 use crate::rules::helpers::sip::sip_protected;
 use crate::rules::helpers::text_scan::{can_stream, scan_hits};
-use crate::rules::{Rule, RuleOutcome};
 
 /// Distinct target groups a file must name, besides the phish trait.
 const MIN_GROUPS: usize = 2;
@@ -336,7 +336,7 @@ impl Rule for CredentialPhishRule {
         };
         Ok(Some(MatchedSignal {
             id: self.id().to_string(),
-            weight: crate::engine::scan::MEDIUM_SCORE_THRESHOLD,
+            weight: crate::model::MEDIUM_SCORE_THRESHOLD,
             description: format!(
                 "asks for the user's password ({}) and names credential stores ({})",
                 list(&TRAIT_NOTES, &hits.traits),

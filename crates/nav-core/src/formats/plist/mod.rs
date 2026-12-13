@@ -16,7 +16,7 @@ const MAX_DATA_BYTES: usize = 4 * 1024 * 1024;
 /// Cumulative ceiling on payload bytes one [`parse`] will materialize.
 /// `MAX_NODES` bounds the count; this bounds the size. The binary format needs
 /// both: shared references form a DAG (not a cycle), and each shared object is
-/// re-materialized per path. Above [`crate::engine::context::MAX_CONTENT_BYTES`] with
+/// re-materialized per path. Above the scan context's 8 MiB content prefix with
 /// headroom for UTF-16 → UTF-8 growth.
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 

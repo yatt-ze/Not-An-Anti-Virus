@@ -14,11 +14,11 @@ use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::plist::{self, PlistValue};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
 use crate::rules::helpers::shown::shown_text;
-use crate::rules::{Rule, RuleOutcome};
 
 /// Weight ceiling for this rule's single signal — comfortably in `Notify`
 /// range, never near the high-severity threshold.

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::engine::beneath::ScanRoot;
+use crate::formats::source::MAX_RANGE_READ;
 
 mod identity;
 mod origin;
@@ -25,9 +26,6 @@ pub(crate) use origin::{NestedZip, Origin};
 /// analysis never needs the whole file, and an unbounded read of hostile input
 /// is what §3/§11.9 warn against.
 pub const MAX_CONTENT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
-
-/// Largest single range [`ScanContext::read_at`] will serve in one call.
-pub const MAX_RANGE_READ: usize = 16 * 1024 * 1024; // 16 MiB
 
 /// Size of each window [`ScanContext::for_each_window`] reads per iteration.
 pub const STREAM_CHUNK: usize = 1024 * 1024; // 1 MiB
@@ -87,19 +85,19 @@ pub struct ScanContext {
     pub(crate) apple_own_cache: OnceLock<Option<i32>>,
     /// Memoized `suspicious-strings` scan, shared with `credential-phish`;
     /// `None` inside: not applicable (§5.2, #305).
-    pub(crate) strings_cache: OnceLock<Option<(crate::rules::StringHits, bool)>>,
+    pub(crate) strings_cache: OnceLock<Option<(crate::rules::helpers::text_scan::Hits, bool)>>,
     /// Memoized offset-based Mach-O scan (§5.2, #45) — several rules ask
     /// about the same file. `pub(crate)` for the same reason as the caches
     /// above; use [`ScanContext::macho`] to read it.
     pub(crate) macho_cache: OnceLock<crate::formats::macho::MachOScan>,
     /// Memoized ZIP read (§6.2, #86): the member rule and the container rule
     /// both use it. `None` inside: not read.
-    pub(crate) zip_cache: OnceLock<Option<crate::rules::ZipInspection>>,
+    pub(crate) zip_cache: OnceLock<Option<crate::rules::helpers::zip_inspection::ZipInspection>>,
     /// Memoized ZIP-format detection, shared by the same two rules.
     pub(crate) zip_format_cache: OnceLock<Option<bool>>,
     /// Memoized streaming pass shared by `suspicious-strings` and
     /// `high-entropy-content` (§11.12, #53). `None` inside: it doesn't apply.
-    pub(crate) shared_stream_cache: OnceLock<Option<crate::rules::SharedStream>>,
+    pub(crate) shared_stream_cache: OnceLock<Option<crate::rules::helpers::stream::SharedStream>>,
     /// Ids of rules that evaluated but could not cover everything they should
     /// have this scan (§10/§11.8). Keyed per rule so one rule's gap can't
     /// clobber another's.
@@ -659,7 +657,7 @@ impl Default for ScanContext {
     }
 }
 
-impl crate::engine::source::ByteSource for ScanContext {
+impl crate::formats::source::ByteSource for ScanContext {
     fn source_len(&self) -> u64 {
         self.file_len.unwrap_or(0)
     }

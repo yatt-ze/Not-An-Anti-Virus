@@ -1,9 +1,9 @@
 //! A Mach-O executable loose at the top level of a disk image volume (§5.2, §6.2).
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::member_signature::has_signing_identity;
-use crate::rules::{Rule, RuleOutcome};
 
 /// Weight for a Mach-O file at an image volume root with a real signature.
 const ROOT_WEIGHT: i32 = 10;
@@ -12,8 +12,8 @@ const ROOT_WEIGHT: i32 = 10;
 pub(super) const ROOT_UNSIGNED_WEIGHT: i32 = 15;
 
 const _: () = assert!(
-    ROOT_UNSIGNED_WEIGHT >= crate::engine::scan::MEDIUM_SCORE_THRESHOLD
-        && ROOT_UNSIGNED_WEIGHT < crate::engine::scan::HIGH_SCORE_THRESHOLD,
+    ROOT_UNSIGNED_WEIGHT >= crate::model::MEDIUM_SCORE_THRESHOLD
+        && ROOT_UNSIGNED_WEIGHT < crate::model::HIGH_SCORE_THRESHOLD,
     "an unsigned root binary alone must reach Notify but not quarantine (#462)"
 );
 

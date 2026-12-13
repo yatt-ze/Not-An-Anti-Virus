@@ -1,5 +1,6 @@
 mod suspicious_strings {
     use crate::engine::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES, STREAM_CHUNK};
+    use crate::engine::evaluate::Rule;
     use crate::rules::helpers::text_scan::{scan_window, Hits, CUT_LINE_BUDGET, STREAM_OVERLAP};
     use crate::rules::text::suspicious_strings::line::{
         for_each_line, has_trigger, scan_line, shell_runs_as_text,
@@ -10,7 +11,6 @@ mod suspicious_strings {
         DECODE_TO_SHELL, DOWNLOAD_TO_SHELL, LOCAL_UPLOAD, MACHO_PATTERN_CAP, MARKERS,
         NAME_FLOOR_CAP, NAME_WEIGHT, OSASCRIPT_DOWNLOAD, PATTERNS, PATTERN_SPAN, TCC_DATABASE,
     };
-    use crate::rules::Rule;
     use crate::test_support::{sparse_temp_file, write_at};
     use crate::{RuleOutcome, ScanContext};
 
@@ -1155,7 +1155,7 @@ mod credential_phish {
         ] {
             let body = format!("with hidden answer\n{a}\n{b}\n");
             let sig = eval("x.sh", body.as_bytes()).expect(a);
-            assert_eq!(sig.weight, crate::engine::scan::MEDIUM_SCORE_THRESHOLD);
+            assert_eq!(sig.weight, crate::model::MEDIUM_SCORE_THRESHOLD);
             assert_eq!(sig.id, "credential-phish");
         }
     }
@@ -1326,8 +1326,8 @@ mod credential_phish {
 
 mod credential_stores {
     use crate::engine::context::MAX_CONTENT_BYTES;
+    use crate::engine::evaluate::Rule;
     use crate::rules::text::credential_stores::CredentialStoresRule;
-    use crate::rules::Rule;
     use crate::test_support::{sparse_temp_file, write_at};
     use crate::{MatchedSignal, RuleOutcome, ScanContext};
 
@@ -1404,6 +1404,7 @@ mod credential_stores {
 }
 
 mod quarantine_strip_exec {
+    use crate::engine::evaluate::Rule;
     use crate::rules::helpers::text_scan::{scan_hits, STREAM_OVERLAP};
     use crate::rules::text::quarantine_strip_exec::mktemp::{mktemp_path, subst_mktemp};
     use crate::rules::text::quarantine_strip_exec::paths::norm;
@@ -1417,7 +1418,6 @@ mod quarantine_strip_exec {
         MAX_EXPANDED, MAX_FAN_BYTES, MAX_MKTEMP, MAX_MKTEMP_SPAN, MAX_TRACKED, MAX_VARIANTS,
         MAX_VARS, MAX_VAR_NAME, MAX_VAR_VALUE,
     };
-    use crate::rules::Rule;
     use crate::{MatchedSignal, RuleOutcome, ScanContext};
 
     fn analyse(text: &str) -> Option<(i32, String)> {
@@ -2442,8 +2442,8 @@ mod quarantine_strip_exec {
 }
 
 mod terminal_kill {
+    use crate::engine::evaluate::Rule;
     use crate::rules::text::terminal_kill::{scan, KillHits, TerminalKillRule, MAX_MATCH};
-    use crate::rules::Rule;
     use crate::ScanContext;
 
     fn hit(text: &str) -> bool {

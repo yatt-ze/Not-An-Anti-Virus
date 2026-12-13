@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::engine::source::ByteSource;
+use crate::formats::source::ByteSource;
 
 use super::resync::ends_stream;
 use super::{

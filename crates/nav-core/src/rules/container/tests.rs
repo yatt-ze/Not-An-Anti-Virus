@@ -2,7 +2,7 @@ use super::disk_image_root_executable::{signal, ROOT_UNSIGNED_WEIGHT};
 use super::uninspected_container::disk_image_description;
 use super::*;
 use crate::engine::context::MAX_CONTENT_BYTES;
-use crate::engine::scan::scan_context;
+use crate::engine::evaluate::scan_context;
 use crate::model::{Recommendation, ScanCompleteness};
 use crate::rules::helpers::container_kind::{disk_image_format, ENCRYPTED};
 use crate::rules::helpers::container_kind::{Anchor, IMAGE_FORMATS};

@@ -4,8 +4,8 @@
 //! "arrived via download" as context.
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::{Rule, RuleOutcome};
 
 pub struct QuarantineXattrRule;
 

@@ -1,15 +1,13 @@
-//! The rule trait and the built-in ruleset.
-//!
-//! Every rule reports one of three outcomes, never a bare bool — "didn't fire"
-//! and "couldn't be evaluated" must not collapse together (§10, §11.8).
+//! The built-in rulesets and the rule families (§2.1).
 
 use crate::engine::context::ScanContext;
-use crate::model::{MatchedSignal, SignalCategory};
+use crate::engine::evaluate::Rule;
 
+pub(crate) mod bundle;
 mod codesign;
 mod container;
 mod entropy;
-mod helpers;
+pub(crate) mod helpers;
 mod macho;
 mod package;
 mod persistence;
@@ -17,7 +15,6 @@ mod quarantine;
 mod text;
 mod zip_member;
 
-pub(crate) use codesign::signing_summary;
 pub use codesign::{
     AdHocSignedRule, InvalidSignatureRule, NotarizedRule, RevokedSignatureRule,
     UnanchoredIdentityRule, UnnotarizedSignedRule, UnsignedBinaryRule,
@@ -27,9 +24,6 @@ pub use container::{
     UninspectedContainerRule, UNINSPECTED_CONTAINER_ID,
 };
 pub use entropy::HighEntropyRule;
-pub(crate) use helpers::stream::SharedStream;
-pub(crate) use helpers::text_scan::Hits as StringHits;
-pub(crate) use helpers::zip_inspection::ZipInspection;
 pub use macho::MachOStructureRule;
 pub use package::{InstallerScriptRule, UnsignedPackageRule};
 pub use persistence::LaunchdPersistenceRule;
@@ -40,41 +34,10 @@ pub use text::{
 };
 pub use zip_member::{ZipMemberRule, ZipMemberUnsignedRule};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleOutcome {
-    /// The rule fired: `true` if it contributed a signal, `false` if it ran
-    /// cleanly and found nothing.
-    Evaluated(bool),
-    /// The rule couldn't be evaluated here (macOS-only check on Linux,
-    /// unreadable file, …). Must degrade `ScanCompleteness`, not silently pass.
-    NotApplicable,
-}
-
-pub trait Rule: Send + Sync {
-    /// Stable id, used in output and by the false-positive harness.
-    fn id(&self) -> &'static str;
-
-    fn category(&self) -> SignalCategory;
-
-    /// Evaluate against the given context. Implementations return
-    /// `Ok(Some(signal))` when the rule matched, `Ok(None)` when it ran but
-    /// found nothing, and `Err(RuleOutcome::NotApplicable)` when the rule
-    /// itself couldn't run here. A rule that matched but could not cover
-    /// everything returns `Ok(Some(signal))` and calls
-    /// `ctx.mark_incomplete(self.id())`; with nothing matched it returns
-    /// `Err(NotApplicable)` as before.
-    fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome>;
-
-    /// True only when this rule's result for `ctx` doesn't depend on bytes
-    /// past `ctx.content` — it doesn't read content, or it read what it
-    /// needed itself (`read_at`/`for_each_window`). A failed read must
-    /// return `NotApplicable` or be recorded with
-    /// `ScanContext::mark_incomplete` so this returns `false`; it is
-    /// called after `evaluate`. Only consulted when `ctx` is truncated; the
-    /// default keeps "truncated ⇒ Partial" (§5.5).
-    fn covers_truncation(&self, _ctx: &ScanContext) -> bool {
-        false
-    }
+/// What the bundle rules need to know about the member `ctx` scanned. Call
+/// after the ruleset has run on `ctx`: it reads the Mach-O cache, not parses.
+pub(crate) fn member_facts(ctx: &ScanContext) -> bundle::MemberFacts {
+    bundle::MemberFacts::from_context(ctx, codesign::signing_summary(ctx))
 }
 
 /// The default built-in ruleset. Small for Phase 0a (§12) — the goal is

@@ -17,8 +17,8 @@
 
 use std::ops::Range;
 
-use crate::engine::source::ByteSource;
 use crate::formats::bytes::{be_u32, be_u64};
+use crate::formats::source::ByteSource;
 
 mod ranged;
 mod reader;

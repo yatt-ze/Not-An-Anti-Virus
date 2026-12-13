@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    Member, MemberFacts, SigningKind, LOAD_FROM_RESOURCES_ID, LOAD_FROM_RESOURCES_WEIGHT,
-    MAX_RPATH_LOOKUPS,
+    Member, MemberFacts, LOAD_FROM_RESOURCES_ID, LOAD_FROM_RESOURCES_WEIGHT, MAX_RPATH_LOOKUPS,
 };
 use crate::model::{MatchedSignal, SignalCategory};
+use crate::rules::helpers::signing_summary::SigningKind;
 
 pub(super) fn load_signal(target: &MemberFacts) -> MatchedSignal {
     let mut description =

@@ -4,11 +4,11 @@
 //! only, never a binary's scattered strings.
 
 use crate::engine::context::ScanContext;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::textclass::starts_with_binary_magic;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits, STREAM_OVERLAP};
-use crate::rules::{Rule, RuleOutcome};
 
 pub(super) mod mktemp;
 pub(super) mod paths;

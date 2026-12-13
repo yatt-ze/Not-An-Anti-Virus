@@ -15,10 +15,11 @@
 use std::ops::Range;
 
 use crate::engine::context::ScanContext;
-use crate::engine::source::ByteSource;
+use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::base64;
 use crate::formats::macho;
 use crate::formats::png;
+use crate::formats::source::ByteSource;
 use crate::formats::textclass::{classify_text, TextClass, MIN_SAMPLE_BYTES};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::entropy::{
@@ -27,7 +28,6 @@ use crate::rules::helpers::entropy::{
 use crate::rules::helpers::macho_ranges::{
     budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
 };
-use crate::rules::{Rule, RuleOutcome};
 
 pub(super) mod base64_run;
 pub(super) mod carrier;

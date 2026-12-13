@@ -9,8 +9,8 @@ use super::{
     fat_arch_offset, not_macho_scan, thin_kind, MachOImage, MachOScan, SignatureRegion, FAT_MAGIC,
     FAT_MAGIC_64, MAX_FAT_ARCHES, MAX_SIGNATURE_BYTES, MAX_SIZEOFCMDS,
 };
-use crate::engine::source::ByteSource;
 use crate::formats::bytes::be_u32;
+use crate::formats::source::ByteSource;
 
 /// Bytes one [`scan_ranged`](super::scan_ranged) call may still read, charged across every slice
 /// and signature it reads — bounds total work on a hostile fat table, not

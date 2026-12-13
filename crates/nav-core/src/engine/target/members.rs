@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use super::{BudgetLimit, ScanBudget};
 use crate::engine::beneath::ScanRoot;
-use crate::engine::bundle_signals::MemberFacts;
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
-use crate::engine::scan::scan_context;
+use crate::engine::evaluate::scan_context;
+use crate::engine::evaluate::Rule;
 use crate::model::ScanResult;
-use crate::rules::{default_ruleset, signing_summary};
+use crate::rules::bundle::MemberFacts;
+use crate::rules::member_facts;
 
 /// Scan `files` (paths under `base`, each opened beneath `anchor` without
 /// following a symlink, §11.7) in order, each with a hard allowance of what
@@ -20,26 +21,27 @@ use crate::rules::{default_ruleset, signing_summary};
 /// `Some(TotalBytes)` if a file was refused or one's allowance cut its scan
 /// short, and the bytes spent.
 pub(super) fn scan_within_bytes(
+    rules: &[Box<dyn Rule>],
     anchor: &Arc<ScanRoot>,
     base: &Path,
     files: &[PathBuf],
     budget: &ScanBudget,
     volumes: &[PathBuf],
 ) -> (Vec<ScanResult>, Option<BudgetLimit>, u64) {
-    let (results, hit, used, _) = scan_members(anchor, base, files, budget, volumes);
+    let (results, hit, used, _) = scan_members(rules, anchor, base, files, budget, volumes);
     (results, hit, used)
 }
 
 /// [`scan_within_bytes`], also returning each result's [`MemberFacts`] (same
 /// order) for the bundle signals.
 pub(super) fn scan_members(
+    rules: &[Box<dyn Rule>],
     anchor: &Arc<ScanRoot>,
     base: &Path,
     files: &[PathBuf],
     budget: &ScanBudget,
     volumes: &[PathBuf],
 ) -> (Vec<ScanResult>, Option<BudgetLimit>, u64, Vec<MemberFacts>) {
-    let rules = default_ruleset();
     let mut results = Vec::new();
     let mut facts = Vec::new();
     let mut used: u64 = 0;
@@ -57,7 +59,7 @@ pub(super) fn scan_members(
         ctx.image_root = f
             .parent()
             .is_some_and(|dir| volumes.iter().any(|v| v == dir));
-        results.push(scan_context(&ctx, &rules));
+        results.push(scan_context(&ctx, rules));
         facts.push(member_facts(&ctx));
         used += left - ctx.allowance_left();
         if ctx.allowance_hit() {
@@ -65,32 +67,4 @@ pub(super) fn scan_members(
         }
     }
     (results, hit, used, facts)
-}
-
-/// What a scanned member tells the bundle signals, read from state the
-/// rules already computed; nothing is spawned or parsed here.
-pub(super) fn member_facts(ctx: &ScanContext) -> MemberFacts {
-    let Some(macho) = ctx.macho_cache.get().filter(|m| m.is_macho) else {
-        return MemberFacts::default();
-    };
-    let mut dylibs: Vec<String> = Vec::new();
-    for load in macho.images.iter().flat_map(|i| &i.dylibs) {
-        if !dylibs.contains(load) {
-            dylibs.push(load.clone());
-        }
-    }
-    let mut rpaths: Vec<String> = Vec::new();
-    for rpath in macho.images.iter().flat_map(|i| &i.rpaths) {
-        if !rpaths.contains(rpath) {
-            rpaths.push(rpath.clone());
-        }
-    }
-    MemberFacts {
-        is_macho: true,
-        signing: signing_summary(ctx),
-        dylibs,
-        rpaths,
-        dylibs_dropped: macho.images.iter().any(|i| !i.dylibs_complete),
-        rpaths_dropped: macho.images.iter().any(|i| !i.rpaths_complete),
-    }
 }

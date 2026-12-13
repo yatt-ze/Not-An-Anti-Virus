@@ -5,6 +5,7 @@ use super::macho_loader_anomaly::{
 };
 use super::*;
 use crate::engine::context::{ScanContext, MAX_CONTENT_BYTES};
+use crate::engine::evaluate::Rule;
 use crate::formats::der_entitlements;
 use crate::formats::macho::tests_support::{
     synth_fat, synth_fat_with_bogus_arches, synth_macho_64_der, synth_macho_64_full,
@@ -12,7 +13,6 @@ use crate::formats::macho::tests_support::{
 };
 use crate::formats::macho::{CS_ADHOC, CS_RUNTIME};
 use crate::formats::macho::{MAX_RPATHS, MAX_SIGNATURE_BYTES};
-use crate::rules::Rule;
 use crate::test_support::write_temp_file;
 use crate::{MatchedSignal, RuleOutcome, SignalCategory};
 use std::path::PathBuf;

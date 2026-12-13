@@ -923,7 +923,7 @@ fn scan_ranged_decoy_slices_within_the_held_prefix_do_not_exhaust_the_budget() {
     let min_len = decoys_start + DECOY_HEADER_LEN + MAX_SIZEOFCMDS + 4096;
     fat.resize(fat.len().max(min_len), 0);
     assert!(
-        fat.len() < 8 * 1024 * 1024,
+        fat.len() < crate::engine::context::MAX_CONTENT_BYTES,
         "fixture must stay an <=8 MiB file"
     );
 
