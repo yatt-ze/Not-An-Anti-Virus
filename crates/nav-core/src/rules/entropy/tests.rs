@@ -1,25 +1,22 @@
 use super::high_entropy_content::base64_run::next_base64_segment;
 use super::high_entropy_content::carrier::MAX_PEM_LINE_BYTES;
 use super::high_entropy_content::{
-    BASE64_PAYLOAD_WEIGHT, CONTAINER_BLOB_WEIGHT, EMBEDDED_BLOB_WEIGHT, ENTROPY_THRESHOLD,
-    MIN_BASE64_RUN, TEXT_ELEVATED_WEIGHT, TEXT_PACKED_WEIGHT,
+    region_weight, BASE64_PAYLOAD_WEIGHT, CONTAINER_BLOB_WEIGHT, EMBEDDED_BLOB_WEIGHT,
+    ENTROPY_THRESHOLD, MIN_BASE64_RUN, PAYLOAD_CORROBORATING_WEIGHT, PAYLOAD_STRUCTURAL_WEIGHT,
+    TEXT_ELEVATED_WEIGHT, TEXT_PACKED_WEIGHT,
 };
 use super::*;
 use crate::engine::evaluate::Rule;
 use crate::formats::textclass::{classify_text, TextClass};
 use crate::formats::{macho, png};
 use crate::rules::helpers::entropy::{shannon_entropy, TextEntropy};
-use crate::rules::helpers::macho_ranges::{
-    budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
-};
+use crate::rules::helpers::macho_ranges::{budgeted_ranges, payload_regions};
 use crate::test_support::write_temp_file;
 use crate::{MatchedSignal, RuleOutcome, ScanContext};
 use std::ops::Range;
 
 use crate::engine::context::{MAX_CONTENT_BYTES, MAX_STREAM_BYTES};
-use crate::rules::helpers::macho_ranges::{
-    escaped_name, MAX_PAYLOAD_REGIONS, PAYLOAD_MIN_BYTES, PAYLOAD_STRUCTURAL_WEIGHT,
-};
+use crate::rules::helpers::macho_ranges::{escaped_name, MAX_PAYLOAD_REGIONS, PAYLOAD_MIN_BYTES};
 
 use std::path::{Path, PathBuf};
 
@@ -1886,7 +1883,7 @@ fn structural_payload_regions_are_budgeted_before_corroborating_ones() {
     assert!(all_scored);
     let weights: Vec<Option<i32>> = included
         .iter()
-        .map(|(r, _)| r.as_ref().map(PayloadRegion::weight))
+        .map(|(r, _)| r.as_ref().map(region_weight))
         .collect();
     assert_eq!(
         weights,
@@ -1896,6 +1893,34 @@ fn structural_payload_regions_are_budgeted_before_corroborating_ones() {
             Some(PAYLOAD_CORROBORATING_WEIGHT)
         ]
     );
+}
+
+/// Two slices with a payload region at the same range keep the structural
+/// one, whichever slice comes first.
+#[test]
+fn deduped_payload_range_keeps_the_structural_region() {
+    let (ctx, base) = packed_ctx(1024 * KIB as u64);
+    let slice = |name: &[u8; 16], initprot: u32| {
+        let mut image = base.clone();
+        image.text_range = Some(0..64);
+        image.segments = vec![macho::Segment {
+            name: *name,
+            file_range: Some(256 * KIB as u64..384 * KIB as u64),
+            maxprot: 7,
+            initprot,
+            sections: vec![],
+        }];
+        image
+    };
+    let plain = slice(b"__DATA\0\0\0\0\0\0\0\0\0\0", 3);
+    let wx = slice(b"__PACK\0\0\0\0\0\0\0\0\0\0", 7);
+    for images in [[plain.clone(), wx.clone()], [wx, plain]] {
+        let (included, _) = budgeted_ranges(&ctx, &images);
+        let regions: Vec<_> = included.iter().filter_map(|(r, _)| r.as_ref()).collect();
+        assert_eq!(regions.len(), 1);
+        assert!(regions[0].writable_executable);
+        assert_eq!(region_weight(regions[0]), PAYLOAD_STRUCTURAL_WEIGHT);
+    }
 }
 
 #[test]

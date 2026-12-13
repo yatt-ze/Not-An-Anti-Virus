@@ -1,6 +1,10 @@
 use super::*;
 use crate::model::{MatchedSignal, SignalCategory};
-use crate::rules::helpers::member_signature::{UNSIGNED_DESCRIPTION, UNSIGNED_WEIGHT};
+
+/// Weight for a binary with no code signature: small and generic (§5.1).
+/// `zip-member-unsigned` gives a member the same.
+pub(crate) const UNSIGNED_WEIGHT: i32 = 4;
+pub(crate) const UNSIGNED_DESCRIPTION: &str = "binary is not code-signed";
 
 pub struct UnsignedBinaryRule;
 
