@@ -1,8 +1,8 @@
 //! Reading heap entries: the read budget and nested decoding.
 
-use crate::engine::source::ByteSource;
 use crate::formats::decode::DecodeError;
 use crate::formats::inflate;
+use crate::formats::source::ByteSource;
 use std::borrow::Cow;
 
 #[cfg(doc)]

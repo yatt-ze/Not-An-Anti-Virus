@@ -3533,7 +3533,8 @@ impl xar::NestedSink for FirstBytes {
 
 // --- entries past the content read (#151) -----------------------------
 
-use crate::engine::context::{MAX_CONTENT_BYTES, MAX_RANGE_READ};
+use crate::engine::context::MAX_CONTENT_BYTES;
+use crate::formats::source::MAX_RANGE_READ;
 use crate::model::{CoverageGap, ScanCompleteness};
 
 /// Stored `Payload` bytes that push later entries past the content read.

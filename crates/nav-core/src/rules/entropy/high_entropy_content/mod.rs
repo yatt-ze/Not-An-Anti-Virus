@@ -15,10 +15,10 @@
 use std::ops::Range;
 
 use crate::engine::context::ScanContext;
-use crate::engine::source::ByteSource;
 use crate::formats::base64;
 use crate::formats::macho;
 use crate::formats::png;
+use crate::formats::source::ByteSource;
 use crate::formats::textclass::{classify_text, TextClass, MIN_SAMPLE_BYTES};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::entropy::{

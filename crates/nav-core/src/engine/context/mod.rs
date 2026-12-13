@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::engine::beneath::ScanRoot;
+use crate::formats::source::MAX_RANGE_READ;
 
 mod identity;
 mod origin;
@@ -25,9 +26,6 @@ pub(crate) use origin::{NestedZip, Origin};
 /// analysis never needs the whole file, and an unbounded read of hostile input
 /// is what §3/§11.9 warn against.
 pub const MAX_CONTENT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
-
-/// Largest single range [`ScanContext::read_at`] will serve in one call.
-pub const MAX_RANGE_READ: usize = 16 * 1024 * 1024; // 16 MiB
 
 /// Size of each window [`ScanContext::for_each_window`] reads per iteration.
 pub const STREAM_CHUNK: usize = 1024 * 1024; // 1 MiB
@@ -659,7 +657,7 @@ impl Default for ScanContext {
     }
 }
 
-impl crate::engine::source::ByteSource for ScanContext {
+impl crate::formats::source::ByteSource for ScanContext {
     fn source_len(&self) -> u64 {
         self.file_len.unwrap_or(0)
     }

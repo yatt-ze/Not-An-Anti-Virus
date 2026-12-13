@@ -18,7 +18,7 @@ use super::{
 };
 use crate::engine::context::{MemberLabel, ScanContext};
 use crate::engine::scan::{scan_context, scan_embedded_bytes};
-use crate::engine::source::ByteSource;
+use crate::formats::source::ByteSource;
 use crate::formats::zip::ZipLimits;
 use crate::formats::{cpio, xar, xml};
 use crate::model::{CoverageGap, MatchedSignal, SignalCategory};

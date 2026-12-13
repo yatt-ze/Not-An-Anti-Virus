@@ -4,7 +4,7 @@
 use std::io;
 
 use crate::engine::context::ScanContext;
-use crate::engine::source::ByteSource;
+use crate::formats::source::ByteSource;
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::container_kind::{
     disk_image_format, is_zip, probe_image_format, DISK_IMAGE_PREFIX, ENCRYPTED,

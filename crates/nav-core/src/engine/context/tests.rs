@@ -1,4 +1,5 @@
 use super::*;
+use crate::formats::source::MAX_RANGE_READ;
 use crate::test_support::{sparse_temp_file, write_at, write_temp_file};
 
 /// A signing result is trusted only while the scanned object is unchanged:
@@ -192,7 +193,7 @@ fn embedded_content_is_unaffected_by_the_stability_check() {
 /// small header/signature reads (§5.2).
 #[test]
 fn read_range_inside_content_borrows_without_copying() {
-    use crate::engine::source::ByteSource;
+    use crate::formats::source::ByteSource;
 
     let path = write_temp_file("read-range-borrowed", b"hello world");
     let ctx = ScanContext::load(&path);
@@ -205,7 +206,7 @@ fn read_range_inside_content_borrows_without_copying() {
 /// A range past `content` has to be read for real, so it comes back owned.
 #[test]
 fn read_range_past_content_is_owned() {
-    use crate::engine::source::ByteSource;
+    use crate::formats::source::ByteSource;
 
     let total_len = MAX_CONTENT_BYTES as u64 + 4096;
     let path = sparse_temp_file("read-range-owned", total_len);

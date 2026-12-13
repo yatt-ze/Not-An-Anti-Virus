@@ -1,7 +1,6 @@
 //! Unit tests for the xar reader.
 
-use crate::engine::context::MAX_RANGE_READ;
-use crate::engine::source::ByteSource;
+use crate::formats::source::{ByteSource, MAX_RANGE_READ};
 use std::borrow::Cow;
 
 use super::entry::PROBE_LEN;

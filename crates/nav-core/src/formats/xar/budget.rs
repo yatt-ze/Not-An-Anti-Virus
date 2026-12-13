@@ -6,11 +6,10 @@ use super::entry::{
 #[cfg(doc)]
 use super::entry_allowance;
 use super::{XarArchive, XarEntryError, XarFile, XarLimits};
-use crate::engine::budget::ShareBudget;
-use crate::engine::context::MAX_RANGE_READ;
-use crate::engine::source::ByteSource;
+use crate::formats::budget::ShareBudget;
 use crate::formats::decode::DecodeError;
 use crate::formats::inflate;
+use crate::formats::source::{ByteSource, MAX_RANGE_READ};
 use std::borrow::Cow;
 use std::collections::HashMap;
 /// Work spent reading entries back from one archive's heap (§6.2): compressed
