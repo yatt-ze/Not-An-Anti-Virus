@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.120 (2026-12-13):** §2.1 is now enforced: `cargo xtask arch` scans `nav-core`'s sources for dependency edges the layer table does not allow and runs in CI (#560). Known exceptions sit in an allowlist in the xtask, each with a reason, so a violation is either fixed or recorded; today it lists `ScanContext` holding `engine::beneath::ScanRoot` and `rules::helpers::zip_inspection` running the embedded-content ruleset. One reading of the table: the engine may reach `rules::bundle` directly, because `engine::target` drives the bundle family.
+
+---
+
 **Changelog from v1.119 (2026-12-13):** §2.1, three gaps found while implementing #556 (#561). The rule API now includes `engine::process`, the bounded system-tool runner that the codesign rules and helpers already use; it is not a general shell. Matchers shared by several families (the shared text pass read by the text and entropy rules) live in `rules::helpers` with their result types, and families keep weights, ids and signals. Moving the pass into `rules/text/` instead would have made `entropy` depend on `text`. Bundle-level rules are named as `rules::bundle`, reached through `rules/mod.rs`; the engine only drives them.
 
 ---

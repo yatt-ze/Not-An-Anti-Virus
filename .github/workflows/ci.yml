@@ -85,6 +85,8 @@ jobs:
         run: cargo test --workspace --locked
       - name: verify install/uninstall (fake prefix)
         run: cargo run --locked -p xtask -- verify --fake
+      - name: nav-core layering (§2.1)
+        run: cargo run --locked -p xtask -- arch
 
   msrv:
     name: build on declared rust-version (${{ matrix.os }})

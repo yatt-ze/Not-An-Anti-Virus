@@ -1,6 +1,6 @@
 # NAV ("Not an Anti-Virus") — System Design Document
 
-**Status:** Living document, v1.120
+**Status:** Living document, v1.121
 **Purpose:** Reference for all future design/planning conversations on this project. Update this doc as decisions change rather than re-deriving them from scratch.
 **Naming:** Project is called **NAV** — "Not an Anti-Virus." Deliberately undersells itself: positioned as a heuristic behavioral monitor, not a signature-based antivirus product, consistent with the honest-coverage-gaps stance in §10. Binaries: `navctl` (CLI), `navtop` (TUI, phase 2). Daemon: `navd`. Per-user notification agent: `navnotify` (background-only, no window — see §9.2). Socket: `/var/run/navd.sock`. Config: `~/.config/navctl/config.toml` (user), `/etc/navd/config.toml` (daemon).
 **"No GUI app" clarified:** the constraint is no *openable* application (nothing with a Dock icon/window the user launches, like a Safari-style app). A background-only per-user LaunchAgent with no UI beyond posting to Notification Center is acceptable — this is how `navnotify` is designed (§9.2).
@@ -86,6 +86,7 @@ Dependencies inside `nav-core` point one way. Each layer may use the layers list
 - **`engine::process`** is the rule API's way to run a platform tool (`codesign`, `spctl`): fixed argument lists, timeouts, bounded output, errors reported as gaps (§11.8). Rules and helpers may use it; it is not a general shell.
 - **Bundle-level rules** (`rules::bundle`, signals judged across a bundle's members, §5.8) are a rule family like any other, reached through `rules/mod.rs`. `engine::target` drives them and applies their findings; it owns none of their definitions, weights or detection logic.
 - Limits a parser needs come in as arguments, or live with that parser. Formats don't read engine constants.
+- `cargo xtask arch` enforces this table in CI; its allowlist, with a reason per entry, lives in the xtask.
 
 ---
 
