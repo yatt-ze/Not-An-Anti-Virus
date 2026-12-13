@@ -53,7 +53,8 @@ pub(super) const MAX_EXPANDED: usize = 4096;
 /// Directory prefixes a legitimate installer's own binary is never run from.
 const TEMP_PREFIXES: [&str; 3] = ["/tmp/", "/private/tmp/", "/var/tmp/"];
 
-/// How a chain's payload is run, weakest first.
+/// How a chain's payload is run. Declaration order is the ranking (weakest
+/// first): the derived `Ord` picks the strongest chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RunArgs {
     With,

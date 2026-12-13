@@ -881,3 +881,9 @@ fn state_bound() {
     assert!(bytes <= 4 * MAX_TRACKED * MAX_ENTRY);
     assert!(hits.lost());
 }
+
+/// `best_match` and the rule rely on `RunArgs`'s declaration order.
+#[test]
+fn no_args_outranks_args() {
+    assert!(RunArgs::Without > RunArgs::With);
+}

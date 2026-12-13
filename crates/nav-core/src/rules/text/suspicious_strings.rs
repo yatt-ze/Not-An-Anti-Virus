@@ -8,7 +8,10 @@ use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::textclass::{classify_text, TextClass};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::text_scan::suspicious_strings::line::shell_runs_as_text;
-use crate::rules::helpers::text_scan::suspicious_strings::{MARKERS, PATTERNS};
+use crate::rules::helpers::text_scan::suspicious_strings::{
+    DECODE_TO_SHELL, DOWNLOAD_TO_SHELL, LOCAL_UPLOAD, MARKERS, OSASCRIPT_DOWNLOAD, PATTERNS,
+    TCC_DATABASE,
+};
 use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits, Hits};
 
 /// Score per matched name marker in a script/text file.
@@ -29,8 +32,21 @@ pub(super) const MACHO_PATTERN_CAP: i32 = crate::model::MEDIUM_SCORE_THRESHOLD -
 pub(super) const COMMENT_PATTERN_CAP: i32 =
     crate::model::MEDIUM_SCORE_THRESHOLD - 1 - NAME_FLOOR_CAP;
 
-/// Score per intent pattern, in `PATTERNS` order.
-const PATTERN_WEIGHTS: [i32; PATTERNS.len()] = [15, 15, 15, 10, 10];
+/// Score per intent pattern, indexed like `PATTERNS`.
+const PATTERN_WEIGHTS: [i32; PATTERNS.len()] = {
+    let mut w = [0; PATTERNS.len()];
+    w[DOWNLOAD_TO_SHELL] = 15;
+    w[DECODE_TO_SHELL] = 15;
+    w[OSASCRIPT_DOWNLOAD] = 15;
+    w[TCC_DATABASE] = 10;
+    w[LOCAL_UPLOAD] = 10;
+    let mut i = 0;
+    while i < w.len() {
+        assert!(w[i] > 0, "every intent pattern needs a weight");
+        i += 1;
+    }
+    w
+};
 
 /// Total weight and notes (patterns first, then counted names) for `hits`.
 /// Patterns matched only on comment lines, or anywhere in a documentation
