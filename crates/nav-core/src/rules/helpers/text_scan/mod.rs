@@ -6,13 +6,14 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use crate::engine::context::{ScanContext, MAX_STREAM_BYTES};
-use crate::rules::text::suspicious_strings::{
+use suspicious_strings::{
     find_needles, scan_cut_lines, scan_patterns, CONTEXT_LOOKBACK, MARKERS, MAX_MARKER_LEN,
     PATTERNS, PATTERN_SPAN,
 };
 
 pub(crate) mod credential_phish;
 pub(crate) mod quarantine_strip_exec;
+pub(crate) mod suspicious_strings;
 mod terminal_kill;
 
 /// Streaming overlap: any marker or pattern lands whole, with its left

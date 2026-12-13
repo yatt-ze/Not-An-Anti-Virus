@@ -40,7 +40,7 @@ fn within_span(start: usize, end: usize) -> bool {
 
 /// Matches the line-scoped patterns in one line, setting `hits`. `cut_start`
 /// / `cut_end` mark a line edge that is a window edge, not a real delimiter.
-pub(in crate::rules::text) fn scan_line(
+pub(super) fn scan_line(
     line: &[u8],
     cut_start: bool,
     cut_end: bool,
@@ -234,7 +234,7 @@ const TRIGGER_STARTS: [bool; 256] = {
     t
 };
 
-pub(in crate::rules::text) fn has_trigger(line: &[u8]) -> bool {
+pub(super) fn has_trigger(line: &[u8]) -> bool {
     (0..line.len()).any(|i| {
         TRIGGER_STARTS[line[i] as usize] && LINE_TRIGGERS.iter().any(|t| line[i..].starts_with(t))
     })
@@ -251,7 +251,7 @@ fn is_comment(line: &[u8]) -> bool {
 /// after a comment. `is_first`/`is_last` say whether the window's edges are
 /// real input edges; `cut_*` mark a line edge that isn't. `carry` holds the
 /// comment state across windows (§5.2).
-pub(in crate::rules::text) fn for_each_line(
+pub(super) fn for_each_line(
     bytes: &[u8],
     is_first: bool,
     is_last: bool,
@@ -315,7 +315,7 @@ pub(in crate::rules::text) fn for_each_line(
 /// True if `sh file` runs `content` as a script: bash and zsh refuse it as
 /// binary only for a NUL before the first newline in its first 80 bytes.
 /// A Mach-O header whose cputype starts with `\n` passes (#389).
-pub(in crate::rules::text) fn shell_runs_as_text(content: &[u8]) -> bool {
+pub(crate) fn shell_runs_as_text(content: &[u8]) -> bool {
     !content
         .iter()
         .take(80)
