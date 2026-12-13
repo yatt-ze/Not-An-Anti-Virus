@@ -97,7 +97,7 @@ fn unpack(item: &Item, cache: &Path, dir: &Path) -> Result<(), Problem> {
         if !bundle.is_file() {
             return Err(Problem::Fail("bundle not in the cache".into()));
         }
-        let bundle = crate::corpus::absolute(&bundle)?;
+        let bundle = std::path::absolute(&bundle).context("reading current directory")?;
         let repo = dir.join("repo");
         std::fs::create_dir(&repo).with_context(|| format!("creating {}", repo.display()))?;
         let refspec = format!("{PIN_REF}:{PIN_REF}");
@@ -116,7 +116,7 @@ fn unpack(item: &Item, cache: &Path, dir: &Path) -> Result<(), Problem> {
     if !blob.is_file() {
         return Err(Problem::Fail("not in the cache".into()));
     }
-    let blob = crate::corpus::absolute(&blob)?;
+    let blob = std::path::absolute(&blob).context("reading current directory")?;
     match item.kind {
         Kind::Dmg => {
             let mnt = dir.join("mnt");

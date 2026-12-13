@@ -101,11 +101,11 @@ pub fn resolve_dirs(
     default_sub: &str,
 ) -> Result<(PathBuf, PathBuf)> {
     let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(t) => crate::corpus::absolute(Path::new(&t))?,
+        Some(t) => std::path::absolute(Path::new(&t)).context("reading current directory")?,
         None => repo.join("target"),
     };
     let out_dir = match out_dir {
-        Some(d) => crate::corpus::absolute(d)?,
+        Some(d) => std::path::absolute(d).context("reading current directory")?,
         None => {
             let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             repo.join(format!("target/{default_sub}/{secs}"))

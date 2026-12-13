@@ -132,7 +132,7 @@ pub fn bundle_commit(source: &str, commit: &str, dest: &Path) -> Result<(), Prob
         "commit not found in the repo",
     )?;
     git_step(&repo, &["update-ref", PIN_REF, commit], "update-ref failed")?;
-    let dest = crate::corpus::absolute(dest)?;
+    let dest = std::path::absolute(dest).context("reading current directory")?;
     let dest = dest.to_string_lossy();
     git_step(
         &repo,
@@ -144,7 +144,7 @@ pub fn bundle_commit(source: &str, commit: &str, dest: &Path) -> Result<(), Prob
 /// Fetches `bundle` into a scratch repository and checks it yields `commit`;
 /// this is git's own integrity check.
 pub fn check_bundle(bundle: &Path, commit: &str) -> Result<(), Problem> {
-    let bundle = crate::corpus::absolute(bundle)?;
+    let bundle = std::path::absolute(bundle).context("reading current directory")?;
     let parent = bundle.parent().context("bundle path has no parent")?;
     let tmp = parent.join(unique_name("verify"));
     let _guard = Cleanup::dir(tmp.clone());
