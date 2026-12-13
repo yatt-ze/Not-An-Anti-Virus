@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.121 (2026-12-13):** §13: the commit a release builds no longer has to be the one CI ran the test matrix on, only one with the same tree (#527). CI ran the full matrix twice for the same files: on a PR's merge ref and again on the identical merge commit pushed after it, and on a release branch cut from `staging`'s tip. Now a run records each tree that passed, and a later push or PR run on that tree skips the matrix unless it is a re-run. Only markers from successful runs of this repository's CI count, never a fork's. `cargo audit` still runs every time, because the advisory database can change while the tree stays the same. A tree differs whenever anything in the repository does, so the merge-skew check `staging` push CI exists for (#506) still runs in full.
+
+---
+
 **Changelog from v1.120 (2026-12-13):** §2.1 is now enforced: `cargo xtask arch` scans `nav-core`'s sources for dependency edges the layer table does not allow and runs in CI (#560). Known exceptions sit in an allowlist in the xtask, each with a reason, so a violation is either fixed or recorded; today it lists `ScanContext` holding `engine::beneath::ScanRoot` and `rules::helpers::zip_inspection` running the embedded-content ruleset. One reading of the table: the engine may reach `rules::bundle` directly, because `engine::target` drives the bundle family.
 
 ---
