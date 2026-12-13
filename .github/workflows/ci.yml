@@ -50,7 +50,8 @@ jobs:
   # Skips the matrix when this exact tree already passed in a same-repo CI
   # run: a PR's merge ref, then the identical merge commit pushed after it,
   # or a release branch cut from staging's tip. Any lookup failure runs it;
-  # so does a re-run (attempt > 1), to force a fresh pass.
+  # so does "Re-run all jobs" (attempt > 1). "Re-run failed jobs" keeps this
+  # job's old output.
   dedupe:
     name: skip a tree that already passed
     if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -79,15 +80,21 @@ jobs:
           runs=$(gh api "repos/$repo/actions/artifacts?name=ci-passed-$tree&per_page=100" \
             -q '.artifacts[] | select(.expired == false) | .workflow_run.id') \
             || done_with "::warning::marker lookup failed; running CI" false
-          # A marker counts only from a successful push/PR run of this workflow
-          # in this repo: fork PRs can upload any artifact name.
+          # A marker counts only from a successful push/PR run in this repo
+          # whose head carries this run's ci.yml: fork PRs can upload any
+          # artifact name, and a branch could edit ci.yml to record any tree.
+          ours=$(gh api "repos/$repo/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" -q .sha) \
+            || done_with "::warning::ci.yml lookup failed; running CI" false
           for id in $runs; do
-            ok=$(gh api "repos/$repo/actions/runs/$id" -q 'select(
+            head=$(gh api "repos/$repo/actions/runs/$id" -q 'select(
                 .path == ".github/workflows/ci.yml" and .conclusion == "success"
                 and (.event == "push" or .event == "pull_request")
-                and .head_repository.full_name == .repository.full_name) | .id') || continue
-            [[ $ok == "$id" ]] && done_with "tree $tree passed in run $id; skipping the matrix" true
+                and .head_repository.full_name == .repository.full_name) | .head_sha') || continue
+            [[ -n $head ]] || continue
+            theirs=$(gh api "repos/$repo/contents/.github/workflows/ci.yml?ref=$head" -q .sha) || continue
+            [[ $theirs == "$ours" ]] && done_with "tree $tree passed in run $id; skipping the matrix" true
           done
+          [[ -z $runs ]] || echo "::warning::markers for $tree found, none from a valid run"
           done_with "tree $tree has no passing run; running CI" false
 
   fmt:
@@ -161,7 +168,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-targets --locked
 
-  # Marks this tree as passed for `dedupe`. Fork PRs don't record.
+  # Marks this tree as passed for `dedupe`, before audit finishes: dedupe
+  # also requires the run's conclusion. Fork PRs don't record.
   record:
     name: record a passing tree
     needs: [dedupe, fmt, test, msrv, fuzz-build]
@@ -180,7 +188,7 @@ jobs:
         with:
           name: ci-passed-${{ needs.dedupe.outputs.tree }}
           path: ${{ runner.temp }}/tree
-          retention-days: 30
+          retention-days: 7
 
   audit:
     name: cargo audit
