@@ -20,7 +20,7 @@ stable self-signed certificate; if neither keeps the grant, re-granting after a
 `navd` upgrade is documented as a known gap rather than blocking the phase.
 
 **Scope discipline:** no daemon / socket / root / FDA / network code lands until
-the spike it depends on has been run and the user has said go (CLAUDE.md).
+the spike it depends on has been run and the user has said go (AGENTS.md).
 
 ## Stage A — Spike enablement (test rig, not product)
 

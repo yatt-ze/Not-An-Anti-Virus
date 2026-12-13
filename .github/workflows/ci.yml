@@ -1,4 +1,4 @@
-# CI for NAV. Mirrors the "Before every commit" checklist in CLAUDE.md:
+# CI for NAV. Mirrors the "Before every commit" checklist in AGENTS.md:
 #   cargo fmt --all -- --check
 #   cargo clippy --workspace --all-targets -- -D warnings
 #   cargo test --workspace
