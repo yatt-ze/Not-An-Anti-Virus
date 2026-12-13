@@ -53,9 +53,8 @@ pub(crate) fn probe_format(
     Some(None)
 }
 
-/// The disk-image format of the open `file`, as the `uninspected-container`
-/// rule detects it, or `None` if it is not one. Errors if a probe cannot be
-/// read.
+/// The disk-image format of the open `file` by its magic, or `None`
+/// if it is not a disk image. Errors if a probe cannot be read.
 pub fn format_of_file(file: &std::fs::File) -> io::Result<Option<&'static str>> {
     use std::os::unix::fs::FileExt;
     let len = file.metadata()?.len();
