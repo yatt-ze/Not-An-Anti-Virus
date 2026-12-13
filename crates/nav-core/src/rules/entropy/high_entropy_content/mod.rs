@@ -99,6 +99,8 @@ pub(super) const PAYLOAD_STRUCTURAL_WEIGHT: i32 = 15;
 /// (§5.2, #67).
 pub(super) const PAYLOAD_CORROBORATING_WEIGHT: i32 = 4;
 
+/// [`PAYLOAD_STRUCTURAL_WEIGHT`] for a structural region, else
+/// [`PAYLOAD_CORROBORATING_WEIGHT`].
 pub(super) fn region_weight(region: &PayloadRegion) -> i32 {
     if region.is_structural() {
         PAYLOAD_STRUCTURAL_WEIGHT

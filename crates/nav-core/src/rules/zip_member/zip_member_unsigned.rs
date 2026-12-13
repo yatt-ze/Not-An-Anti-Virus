@@ -33,14 +33,12 @@ impl Rule for ZipMemberUnsignedRule {
         if inspection.unsigned.is_empty() {
             return Ok(None);
         }
-        let weight = [
-            (inspection.any_unsigned, UNSIGNED_WEIGHT),
-            (inspection.any_adhoc_manual, ADHOC_MANUAL_WEIGHT),
-        ]
-        .into_iter()
-        .filter_map(|(seen, weight)| seen.then_some(weight))
-        .max()
-        .unwrap_or(0);
+        // The strongest kind present; `unsigned` is non-empty here.
+        let weight = if inspection.any_unsigned {
+            UNSIGNED_WEIGHT
+        } else {
+            ADHOC_MANUAL_WEIGHT
+        };
         let description = inspection.unsigned.map(|(shown, signing)| {
             let what = match signing {
                 MemberSigning::Unsigned => UNSIGNED_DESCRIPTION,

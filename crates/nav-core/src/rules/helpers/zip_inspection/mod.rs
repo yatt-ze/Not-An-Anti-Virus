@@ -89,11 +89,10 @@ pub(crate) struct ZipInspection {
     /// Content-rule findings, and each distinct finding's strongest weight.
     pub(crate) findings: Listing,
     pub(crate) strongest: HashMap<(String, String), i32>,
-    /// Unsigned / hand-ad-hoc Mach-O members, by shown name, and which
-    /// kinds occur across all of them (listed or not).
+    /// Unsigned / hand-ad-hoc Mach-O members, by shown name, and whether
+    /// any of them (listed or not) is unsigned.
     pub(crate) unsigned: Listing<(String, MemberSigning)>,
     pub(crate) any_unsigned: bool,
-    pub(crate) any_adhoc_manual: bool,
     /// Each as `member: reason`, or the reason alone for the archive.
     pub(crate) gaps: Listing,
     /// Read budget charged ([`zip::ZipRead::spent`]).
@@ -182,7 +181,7 @@ pub(crate) fn inspect_with_rules(
     let mut findings = Listing::default();
     let mut strongest: HashMap<(String, String), i32> = HashMap::new();
     let mut unsigned = Listing::default();
-    let (mut any_unsigned, mut any_adhoc_manual) = (false, false);
+    let mut any_unsigned = false;
     let mut member_gaps = Listing::default();
     let (max_read_back_bytes, lowered) = ctx.decode_cap(limits.max_read_back_bytes);
     let limits = &ZipLimits {
@@ -231,10 +230,7 @@ pub(crate) fn inspect_with_rules(
             }
             if let Some(signature) = &signature {
                 if let Some(signing) = signature.signing {
-                    match signing {
-                        MemberSigning::Unsigned => any_unsigned = true,
-                        MemberSigning::AdHocManual => any_adhoc_manual = true,
-                    }
+                    any_unsigned |= signing == MemberSigning::Unsigned;
                     unsigned.push((shown.clone(), signing));
                 }
                 if signature.unverified {
@@ -271,7 +267,6 @@ pub(crate) fn inspect_with_rules(
         strongest,
         unsigned,
         any_unsigned,
-        any_adhoc_manual,
         gaps,
         spent: read.spent,
         data_spans: read.data_spans,
