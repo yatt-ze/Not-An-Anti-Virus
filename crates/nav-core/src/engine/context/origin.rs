@@ -44,8 +44,8 @@ impl MemberLabel {
 /// Where a loaded file sits: `rel`, symlink-free, beneath a held root.
 #[derive(Debug, Clone)]
 pub(crate) struct Origin {
-    pub(crate) root: Arc<ScanRoot>,
-    pub(crate) rel: PathBuf,
+    pub(super) root: Arc<ScanRoot>,
+    pub(super) rel: PathBuf,
 }
 
 /// Resolve `path` once (a named symlink is the caller's intent) and split it
