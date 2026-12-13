@@ -15,7 +15,7 @@ use crate::formats::zip::{self, Member, ZipLimits};
 use crate::model::ScanCompleteness;
 use crate::rules::helpers::container_kind::{is_zip, unread_container_reasons};
 use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_target};
-use crate::rules::helpers::member_signature::member_signature;
+use crate::rules::helpers::member_signature::{member_signature, MemberSigning};
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::text_scan::{has_doc_extension, CUT_LINE_BUDGET};
 
@@ -27,15 +27,23 @@ pub(crate) type MemberRules = fn() -> Vec<Box<dyn Rule>>;
 /// Descriptions kept per list; the rest are only counted (§11.12).
 pub(crate) const MAX_LISTED: usize = 10;
 
-/// A bounded list of descriptions for one signal.
-#[derive(Default)]
-pub(crate) struct Listing {
-    pub(crate) kept: Vec<String>,
+/// A bounded list of items (descriptions, by default) for one signal.
+pub(crate) struct Listing<T = String> {
+    pub(crate) kept: Vec<T>,
     pub(crate) more: usize,
 }
 
-impl Listing {
-    fn push(&mut self, item: String) {
+impl<T> Default for Listing<T> {
+    fn default() -> Self {
+        Listing {
+            kept: Vec::new(),
+            more: 0,
+        }
+    }
+}
+
+impl<T> Listing<T> {
+    fn push(&mut self, item: T) {
         if self.kept.len() < MAX_LISTED {
             self.kept.push(item);
         } else {
@@ -43,7 +51,7 @@ impl Listing {
         }
     }
 
-    fn push_all(&mut self, other: Listing) {
+    fn push_all(&mut self, other: Listing<T>) {
         for item in other.kept {
             self.push(item);
         }
@@ -54,6 +62,16 @@ impl Listing {
         self.kept.is_empty() && self.more == 0
     }
 
+    /// The same list with each kept item mapped; `more` is unchanged.
+    pub(crate) fn map<U>(&self, f: impl FnMut(&T) -> U) -> Listing<U> {
+        Listing {
+            kept: self.kept.iter().map(f).collect(),
+            more: self.more,
+        }
+    }
+}
+
+impl Listing {
     /// The first `shown` items joined by `; `, then `(+N more)` if any.
     pub(crate) fn join(&self, shown: usize) -> String {
         let shown = shown.min(self.kept.len());
@@ -71,9 +89,11 @@ pub(crate) struct ZipInspection {
     /// Content-rule findings, and each distinct finding's strongest weight.
     pub(crate) findings: Listing,
     pub(crate) strongest: HashMap<(String, String), i32>,
-    /// Unsigned / hand-ad-hoc Mach-O members and the strongest weight.
-    pub(crate) unsigned: Listing,
-    pub(crate) unsigned_weight: i32,
+    /// Unsigned / hand-ad-hoc Mach-O members, by shown name, and which
+    /// kinds occur across all of them (listed or not).
+    pub(crate) unsigned: Listing<(String, MemberSigning)>,
+    pub(crate) any_unsigned: bool,
+    pub(crate) any_adhoc_manual: bool,
     /// Each as `member: reason`, or the reason alone for the archive.
     pub(crate) gaps: Listing,
     /// Read budget charged ([`zip::ZipRead::spent`]).
@@ -162,7 +182,7 @@ pub(crate) fn inspect_with_rules(
     let mut findings = Listing::default();
     let mut strongest: HashMap<(String, String), i32> = HashMap::new();
     let mut unsigned = Listing::default();
-    let mut unsigned_weight = 0;
+    let (mut any_unsigned, mut any_adhoc_manual) = (false, false);
     let mut member_gaps = Listing::default();
     let (max_read_back_bytes, lowered) = ctx.decode_cap(limits.max_read_back_bytes);
     let limits = &ZipLimits {
@@ -210,9 +230,12 @@ pub(crate) fn inspect_with_rules(
                 gap(reason);
             }
             if let Some(signature) = &signature {
-                if let Some((weight, description)) = &signature.finding {
-                    unsigned_weight = unsigned_weight.max(*weight);
-                    unsigned.push(format!("{shown}: {description}"));
+                if let Some(signing) = signature.signing {
+                    match signing {
+                        MemberSigning::Unsigned => any_unsigned = true,
+                        MemberSigning::AdHocManual => any_adhoc_manual = true,
+                    }
+                    unsigned.push((shown.clone(), signing));
                 }
                 if signature.unverified {
                     gap("signature not verified — extract and scan");
@@ -247,7 +270,8 @@ pub(crate) fn inspect_with_rules(
         findings,
         strongest,
         unsigned,
-        unsigned_weight,
+        any_unsigned,
+        any_adhoc_manual,
         gaps,
         spent: read.spent,
         data_spans: read.data_spans,

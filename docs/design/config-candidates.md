@@ -136,8 +136,8 @@ All Detection: raising a threshold or lowering a weight hides content.
 | ENTROPY_THRESHOLD | 7.0 bits/byte | nav-core/src/rules/entropy/high_entropy_content/mod.rs:41 | Entropy gate |
 | TEXT_PACKED_THRESHOLD | 7.5 bits/byte | nav-core/src/rules/entropy/high_entropy_content/mod.rs:45 | Packed `__TEXT` |
 | TEXT_ELEVATED / TEXT_PACKED weights | 4 / 15 | nav-core/src/rules/entropy/high_entropy_content/mod.rs:50, 53 | `__TEXT` entropy |
-| PAYLOAD_STRUCTURAL / PAYLOAD_CORROBORATING weights | 15 / 4 | nav-core/src/rules/helpers/macho_ranges.rs:20, 24 | Payload regions |
-| PAYLOAD_TEXT_RATIO | 4 | nav-core/src/rules/helpers/macho_ranges.rs:27 | Small-text shape |
+| PAYLOAD_STRUCTURAL / PAYLOAD_CORROBORATING weights | 15 / 4 | nav-core/src/rules/entropy/high_entropy_content/mod.rs:96, 100 | Payload regions |
+| PAYLOAD_TEXT_RATIO | 4 | nav-core/src/rules/helpers/macho_ranges.rs:19 | Small-text shape |
 | BASE64_PAYLOAD / CONTAINER_BLOB / EMBEDDED_BLOB weights | 8 / 5 / 15 | nav-core/src/rules/entropy/high_entropy_content/mod.rs:84-92 | Blobs in text |
 | NAME_WEIGHT / NAME_FLOOR_CAP | 2 / 5 | nav-core/src/rules/text/suspicious_strings.rs:18, 22 | Name markers |
 | MACHO_PATTERN_CAP / COMMENT_PATTERN_CAP | 14 / 9 | nav-core/src/rules/text/suspicious_strings.rs:27, 32 | Caps on intent-pattern score in a Mach-O, and on patterns matched only in comments or documentation (both derived from MEDIUM_SCORE_THRESHOLD) |
@@ -145,7 +145,7 @@ All Detection: raising a threshold or lowering a weight hides content.
 | QUARANTINE_STRIP_EXEC WEIGHT_NO_ARGS / WEIGHT_ARGS | 15 / 10 | nav-core/src/rules/text/quarantine_strip_exec.rs:14, 16 | Quarantine-strip then run, without / with arguments |
 | credential-stores WEIGHT | 10 | nav-core/src/rules/text/credential_stores.rs:11 | Credential-store targeting (corroboration only; asserted below Notify) |
 | terminal-kill WEIGHT | 5 | nav-core/src/rules/text/terminal_kill.rs:11 | `killall`/`pkill Terminal` |
-| UNSIGNED / ADHOC_MANUAL / UNANCHORED_IDENTITY / INVALID_SIGNATURE weights | 4 / 3 / 5 / 5 | nav-core/src/rules/helpers/member_signature.rs:8, 13; rules/codesign/unanchored_signing_identity.rs:5; rules/codesign/invalid_code_signature.rs:5 | Signing |
+| UNSIGNED / ADHOC_MANUAL / UNANCHORED_IDENTITY / INVALID_SIGNATURE weights | 4 / 3 / 5 / 5 | nav-core/src/rules/codesign/unsigned_binary.rs:6, adhoc_signed_binary.rs:7 (copied in rules/zip_member/zip_member_unsigned.rs); rules/codesign/unanchored_signing_identity.rs:5; rules/codesign/invalid_code_signature.rs:5 | Signing |
 | REVOKED_CERT_WEIGHT | 15 | nav-core/src/rules/codesign/revoked_code_signature.rs:9 | Revoked cert |
 | UNNOTARIZED / NOTARIZED weights | 2 / −3 | nav-core/src/rules/codesign/signed_not_notarized.rs:8; rules/codesign/notarized_binary.rs:7 | Notarization (only negative weight) |
 | TRANSIENT_LOCATION / USER_HOME_PATH weights | 15 / 5 | nav-core/src/rules/macho/macho_loader_anomaly.rs:31, 35 | Load paths |

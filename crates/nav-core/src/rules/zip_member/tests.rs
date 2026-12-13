@@ -1,4 +1,7 @@
 use super::zip_member_suspicious::MAX_ZIP_MEMBER_WEIGHT;
+use super::zip_member_unsigned::{
+    ADHOC_MANUAL_DESCRIPTION, ADHOC_MANUAL_WEIGHT, UNSIGNED_DESCRIPTION, UNSIGNED_WEIGHT,
+};
 
 use super::*;
 use crate::engine::evaluate::scan_context;
@@ -589,6 +592,59 @@ fn many_unsigned_members_weigh_as_one() {
     assert!(sig.description.contains("bin5: ") && sig.description.contains("adhoc: "));
     let result = scan_context(&ctx, &default_ruleset());
     assert_eq!(result.recommendation, Recommendation::NoAction);
+}
+
+/// A member weighs and reads as the codesign rules score the same binary
+/// as a file (§6.2). Each family owns its copy; this keeps them equal.
+#[test]
+fn member_weights_match_the_file_rules() {
+    use crate::rules::codesign;
+    assert_eq!(UNSIGNED_WEIGHT, codesign::UNSIGNED_WEIGHT);
+    assert_eq!(UNSIGNED_DESCRIPTION, codesign::UNSIGNED_DESCRIPTION);
+    assert_eq!(ADHOC_MANUAL_WEIGHT, codesign::ADHOC_MANUAL_WEIGHT);
+    assert_eq!(ADHOC_MANUAL_DESCRIPTION, codesign::ADHOC_MANUAL_DESCRIPTION);
+}
+
+/// An unsigned member past the listed ones still sets the weight.
+#[test]
+fn unlisted_unsigned_member_sets_the_weight() {
+    let adhoc = macho(Some(CS_ADHOC), Some(0));
+    let mut specs: Vec<Spec> = (0..MAX_LISTED)
+        .map(|i| Spec::stored(&format!("adhoc{i}"), &adhoc))
+        .collect();
+    // Members are read cheapest first; a larger body keeps this one last.
+    let bare = Thin::new(&[0x90; 4096]).signed(false).build().0;
+    specs.push(Spec::stored("bare", &bare));
+    let sig = unsigned_signal(&ctx(plain(&specs))).unwrap();
+    assert_eq!(sig.weight, UNSIGNED_WEIGHT);
+    assert_eq!(
+        sig.description.matches(ADHOC_MANUAL_DESCRIPTION).count(),
+        MAX_LISTED,
+        "{}",
+        sig.description
+    );
+    assert!(!sig.description.contains("bare"), "{}", sig.description);
+    assert!(
+        sig.description.ends_with("; (+1 more)"),
+        "{}",
+        sig.description
+    );
+}
+
+/// A fat member with an unsigned slice and a CMS-signed one is both a
+/// finding and an unverified-signature gap.
+#[test]
+fn fat_member_unsigned_and_unverified() {
+    let fat = crate::formats::macho::tests_support::synth_fat(&[
+        &macho(None, None),
+        &macho(Some(0), Some(64)),
+    ]);
+    let ctx = ctx(plain(&[Spec::stored("uni", &fat)]));
+    let sig = unsigned_signal(&ctx).unwrap();
+    assert_eq!(sig.weight, UNSIGNED_WEIGHT);
+    assert_eq!(sig.description, format!("uni: {UNSIGNED_DESCRIPTION}"));
+    let gaps = container_signal(&ctx).unwrap().description;
+    assert!(gaps.contains("uni: signature not verified"), "{gaps}");
 }
 
 #[test]

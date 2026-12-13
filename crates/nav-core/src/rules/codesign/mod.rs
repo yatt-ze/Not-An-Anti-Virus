@@ -34,12 +34,16 @@ mod unanchored_signing_identity;
 mod unsigned_binary;
 
 pub use adhoc_signed_binary::AdHocSignedRule;
+#[cfg(test)]
+pub(crate) use adhoc_signed_binary::{ADHOC_MANUAL_DESCRIPTION, ADHOC_MANUAL_WEIGHT};
 pub use invalid_code_signature::InvalidSignatureRule;
 pub use notarized_binary::NotarizedRule;
 pub use revoked_code_signature::RevokedSignatureRule;
 pub use signed_not_notarized::UnnotarizedSignedRule;
 pub use unanchored_signing_identity::UnanchoredIdentityRule;
 pub use unsigned_binary::UnsignedBinaryRule;
+#[cfg(test)]
+pub(crate) use unsigned_binary::{UNSIGNED_DESCRIPTION, UNSIGNED_WEIGHT};
 
 /// System tools run by absolute path, so a hostile `PATH` cannot substitute
 /// them (§11.10).
