@@ -11,6 +11,8 @@ use crate::rules::text::suspicious_strings::{
     PATTERNS, PATTERN_SPAN,
 };
 
+mod terminal_kill;
+
 /// Streaming overlap: any marker or pattern lands whole, with its left
 /// context, in some window.
 pub(crate) const STREAM_OVERLAP: usize = if MAX_MARKER_LEN > PATTERN_SPAN + CONTEXT_LOOKBACK {
@@ -33,7 +35,7 @@ pub(crate) struct Hits {
     pub(crate) comment_carry: bool,
     pub(crate) phish: crate::rules::text::credential_phish::PhishHits,
     pub(crate) strip: crate::rules::text::quarantine_strip_exec::StripHits,
-    pub(crate) kill: crate::rules::text::terminal_kill::KillHits,
+    pub(crate) kill: terminal_kill::KillHits,
 }
 
 impl Hits {
@@ -68,7 +70,7 @@ pub(crate) fn scan_window(bytes: &[u8], is_first: bool, is_last: bool, hits: &mu
     scan_patterns(bytes, is_first, is_last, hits);
     crate::rules::text::credential_phish::scan(bytes, &mut hits.phish);
     crate::rules::text::quarantine_strip_exec::scan(bytes, is_first, is_last, &mut hits.strip);
-    crate::rules::text::terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
+    terminal_kill::scan(bytes, is_first, is_last, &mut hits.kill);
 }
 
 /// Whether `ctx` reads as documentation: a Markdown or reStructuredText
