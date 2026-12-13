@@ -10,11 +10,11 @@ use crate::engine::context::ScanContext;
 use crate::model::MatchedSignal;
 use crate::rules::helpers::signing_summary::SigningSummary;
 
-mod load_from_resources;
-mod signer_mismatch;
+mod bundle_load_from_resources;
+mod bundle_signer_mismatch;
 
-use load_from_resources::{fold, in_nested_app, load_signal, load_target};
-use signer_mismatch::{signer_mismatch, Mismatch};
+use bundle_load_from_resources::{fold, in_nested_app, load_signal, load_target};
+use bundle_signer_mismatch::{signer_mismatch, Mismatch};
 
 /// Weight when the main executable's signer differs from the bundle's.
 const MISMATCH_WEIGHT: i32 = 4;

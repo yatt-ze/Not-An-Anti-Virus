@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::load_from_resources::in_nested_app;
+use super::bundle_load_from_resources::in_nested_app;
 use super::{
     Member, MIN_SIBLINGS, MISMATCH_ID, MISMATCH_WEAK_WEIGHT, MISMATCH_WEIGHT, NO_RUNTIME_BONUS,
 };
