@@ -24,7 +24,7 @@ use crate::rules::helpers::shown::shown_text;
 pub const LAUNCHD_PERSISTENCE_ID: &str = "launchd-persistence-plist";
 /// Weight ceiling for this rule's single signal — comfortably in `Notify`
 /// range, never near the high-severity threshold.
-pub(super) const MAX_WEIGHT: i32 = 30;
+pub(super) const LAUNCHD_PLIST_MAX_WEIGHT: i32 = 30;
 /// A `StartInterval` shorter than this (seconds) reads as beaconing rather
 /// than a normal periodic maintenance job.
 const SHORT_INTERVAL_SECS: i64 = 300;
@@ -141,7 +141,11 @@ impl Rule for LaunchdPersistenceRule {
             return Ok(None);
         }
 
-        let weight = findings.iter().map(|(w, _)| w).sum::<i32>().min(MAX_WEIGHT);
+        let weight = findings
+            .iter()
+            .map(|(w, _)| w)
+            .sum::<i32>()
+            .min(LAUNCHD_PLIST_MAX_WEIGHT);
         // Strongest first: a one-line reason shows only the first finding.
         findings.sort_by_key(|(w, _)| std::cmp::Reverse(*w));
         let description = format!(
