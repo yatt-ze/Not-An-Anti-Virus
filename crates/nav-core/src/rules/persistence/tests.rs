@@ -253,7 +253,7 @@ fn run_at_load_plus_keep_alive_with_hidden_program_is_flagged() {
 
 #[test]
 fn repeated_keys_are_read_as_launchd_reads_them() {
-    // launchd runs the last of a repeated key (#183); plist.rs covers binary.
+    // launchd runs the last of a repeated key (#183); formats::plist covers binary.
     let path = "/Users/x/Library/LaunchAgents/com.example.helper.plist";
     let last_only = br#"<plist version="1.0"><dict>
         <key>Label</key><string>com.example.helper</string>
