@@ -82,11 +82,14 @@ New code follows these; existing code is being moved to match (#496–#499).
   one file per responsibility. Rules import helpers, never another
   family's `mod.rs` or rule files. To run another family's rules, add or
   use a named ruleset in `rules/mod.rs`.
-- **Dependencies follow §2.1.** `formats/` uses only `model`; rules use
-  the rule API (`engine::context`, `engine::evaluate`), never
-  `engine::scan` or the rest of `engine/`; the engine reaches rules only
-  through `rules/mod.rs`, and only `engine::scan`'s entry points pick a
-  ruleset.
+- **Dependencies follow §2.1.** `formats/` uses only `model`; rules and
+  helpers use the rule API (`engine::context`, `engine::evaluate`,
+  `engine::process`), never `engine::scan` or the rest of `engine/`; the
+  engine reaches rules only through `rules/mod.rs` (bundle rules via
+  `rules::bundle`), and only `engine::scan`'s entry points pick a ruleset.
+- **Helpers find evidence, families judge it.** A matcher several families
+  read goes in `rules/helpers/` with its result type; weights, rule ids
+  and signals stay in the family.
 
 ## Commit discipline
 
