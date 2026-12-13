@@ -134,7 +134,7 @@ impl ZipAllowance {
             max_read_back_bytes: self.left,
             ..self.limits
         };
-        let read = inspection_with(ctx, &limits)?;
+        let read = inspection_with(ctx, &limits, embedded_content_ruleset)?;
         self.left = self.left.saturating_sub(read.spent);
         Some(read)
     }

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 use crate::engine::context::{MemberLabel, NestedZip, ScanContext};
-use crate::engine::evaluate::scan_context;
+use crate::engine::evaluate::{scan_context, Rule};
 use crate::formats::textclass::has_script_extension;
 use crate::formats::zip::{self, Member, ZipLimits};
 use crate::model::ScanCompleteness;
@@ -18,7 +18,11 @@ use crate::rules::helpers::launchd_path::{in_launchd_dir, looks_like_plist_targe
 use crate::rules::helpers::member_signature::member_signature;
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::text_scan::{has_doc_extension, CUT_LINE_BUDGET};
-use crate::rules::{embedded_content_ruleset, Rule};
+
+/// Builds the ruleset members are scored with. The family asking supplies
+/// it (§2.1); every caller passes the same one, as the first call's is
+/// cached for the scan.
+pub(crate) type MemberRules = fn() -> Vec<Box<dyn Rule>>;
 
 /// Descriptions kept per list; the rest are only counted (§11.12).
 pub(crate) const MAX_LISTED: usize = 10;
@@ -80,8 +84,8 @@ pub(crate) struct ZipInspection {
 
 /// The zip read of `ctx`, made once per scan. `None` when it was not read:
 /// not ZIP-format, a truncated capture, or under `X.app/Contents/`.
-pub(crate) fn inspection(ctx: &ScanContext) -> Option<&ZipInspection> {
-    inspection_with(ctx, &ZipLimits::default())
+pub(crate) fn inspection(ctx: &ScanContext, rules: MemberRules) -> Option<&ZipInspection> {
+    inspection_with(ctx, &ZipLimits::default(), rules)
 }
 
 /// [`inspection`] read under `limits` if this is the first read of `ctx`;
@@ -89,8 +93,11 @@ pub(crate) fn inspection(ctx: &ScanContext) -> Option<&ZipInspection> {
 pub(crate) fn inspection_with<'c>(
     ctx: &'c ScanContext,
     limits: &ZipLimits,
+    rules: MemberRules,
 ) -> Option<&'c ZipInspection> {
-    ctx.zip_cache.get_or_init(|| inspect(ctx, limits)).as_ref()
+    ctx.zip_cache
+        .get_or_init(|| inspect(ctx, limits, rules))
+        .as_ref()
 }
 
 /// True for a real file that starts with a ZIP local header and whose zip
@@ -99,23 +106,23 @@ pub(crate) fn inspection_with<'c>(
 /// stored member twice (§6.2). A prefixed zip keeps its raw scan, as its
 /// leading text may run. Embedded zips are decided by their container
 /// (`package::scan_member`).
-pub(crate) fn scored_through_members(ctx: &ScanContext) -> bool {
+pub(crate) fn scored_through_members(ctx: &ScanContext, rules: MemberRules) -> bool {
     ctx.is_file_backed()
         && ctx
             .content
             .as_deref()
             .is_some_and(|c| c.starts_with(b"PK\x03\x04"))
-        && inspection(ctx).is_some_and(|read| read.gaps.is_empty())
+        && inspection(ctx, rules).is_some_and(|read| read.gaps.is_empty())
 }
 
 /// For a file [`scored_through_members`], a copy of its content with the
 /// decoded member data overwritten by NUL ([`zip::mask`]); `None` otherwise.
-pub(crate) fn masked_content(ctx: &ScanContext) -> Option<Vec<u8>> {
-    if !scored_through_members(ctx) {
+pub(crate) fn masked_content(ctx: &ScanContext, rules: MemberRules) -> Option<Vec<u8>> {
+    if !scored_through_members(ctx, rules) {
         return None;
     }
     let mut content = ctx.content.as_deref()?.to_vec();
-    zip::mask(&mut content, &inspection(ctx)?.data_spans);
+    zip::mask(&mut content, &inspection(ctx, rules)?.data_spans);
     Some(content)
 }
 
@@ -134,8 +141,12 @@ pub(crate) fn name_class(archive: &Path, name: &str) -> usize {
         | usize::from(in_launchd_dir(Path::new(name))) << 3
 }
 
-pub(crate) fn inspect(ctx: &ScanContext, limits: &ZipLimits) -> Option<ZipInspection> {
-    inspect_with_rules(ctx, limits, &embedded_content_ruleset())
+pub(crate) fn inspect(
+    ctx: &ScanContext,
+    limits: &ZipLimits,
+    rules: MemberRules,
+) -> Option<ZipInspection> {
+    inspect_with_rules(ctx, limits, &rules())
 }
 
 /// [`inspect`] scoring members' content with `rules`.

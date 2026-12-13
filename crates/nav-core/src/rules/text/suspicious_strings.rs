@@ -12,7 +12,7 @@ use crate::rules::helpers::text_scan::suspicious_strings::{
     DECODE_TO_SHELL, DOWNLOAD_TO_SHELL, LOCAL_UPLOAD, MARKERS, OSASCRIPT_DOWNLOAD, PATTERNS,
     TCC_DATABASE,
 };
-use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits, Hits};
+use crate::rules::helpers::text_scan::{can_stream, is_documentation, Hits};
 
 /// Score per matched name marker in a script/text file.
 pub(super) const NAME_WEIGHT: i32 = 2;
@@ -115,7 +115,7 @@ impl Rule for SuspiciousStringsRule {
     /// Scores intent patterns and name markers. Skips SIP-protected files
     /// (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
+        let (hits, ok) = super::text_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());
         }

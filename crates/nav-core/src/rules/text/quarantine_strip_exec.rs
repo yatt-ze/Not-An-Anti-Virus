@@ -8,7 +8,7 @@ use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::shown::shown_text;
 use crate::rules::helpers::text_scan::quarantine_strip_exec::{is_script_text, RunArgs};
-use crate::rules::helpers::text_scan::{can_stream, is_documentation, scan_hits};
+use crate::rules::helpers::text_scan::{can_stream, is_documentation};
 
 /// Weight for a temp-dir target run with no arguments (Notify alone).
 const WEIGHT_NO_ARGS: i32 = 15;
@@ -31,7 +31,7 @@ impl Rule for QuarantineStripRule {
     /// arguments, 10 with. Nothing outside a temp dir, nor in a binary or
     /// documentation. Skips SIP-protected files (§5.2, #482).
     fn evaluate(&self, ctx: &ScanContext) -> Result<Option<MatchedSignal>, RuleOutcome> {
-        let (hits, ok) = scan_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
+        let (hits, ok) = super::text_hits(ctx).ok_or(RuleOutcome::NotApplicable)?;
         if !ok {
             ctx.mark_incomplete(self.id());
         }

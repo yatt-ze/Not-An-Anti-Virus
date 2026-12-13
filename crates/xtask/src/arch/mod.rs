@@ -15,23 +15,11 @@ use anyhow::{Context, Result};
 /// Known layering exceptions: (from file or module, target path prefix,
 /// reason); targets omit the leading `crate`. Empty is the goal; every
 /// entry needs a reason.
-const ALLOWED: &[(&str, &str, &str)] = &[
-    (
-        "engine::context",
-        "engine::beneath",
-        "ScanContext holds the engine's ScanRoot, a rest-of-engine type",
-    ),
-    (
-        "rules::helpers::zip_inspection",
-        "rules::embedded_content_ruleset",
-        "a helper runs the embedded-content ruleset, an upward call",
-    ),
-    (
-        "rules::helpers::zip_inspection",
-        "rules::Rule",
-        "the same upward edge: Rule re-exported through rules/mod.rs",
-    ),
-];
+const ALLOWED: &[(&str, &str, &str)] = &[(
+    "engine::context",
+    "engine::beneath",
+    "ScanContext holds the engine's ScanRoot, a rest-of-engine type",
+)];
 
 /// A layer of §2.1.
 #[derive(Clone, Debug, PartialEq, Eq)]

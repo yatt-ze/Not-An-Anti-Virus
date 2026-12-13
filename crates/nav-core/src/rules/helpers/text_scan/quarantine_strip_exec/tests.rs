@@ -672,13 +672,13 @@ fn binary_not_scanned() {
     let mut body = vec![0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0];
     body.extend_from_slice(format!("\n{CHAIN}/tmp/x\n").as_bytes());
     let ctx = ScanContext::from_embedded_bytes("x.bin", body, false);
-    let (hits, _) = scan_hits(&ctx).expect("scanned");
+    let (hits, _) = scan_hits(&ctx, Vec::new).expect("scanned");
     assert!(hits.strip.off);
     assert!(hits.strip.state.downloads.is_empty());
     assert_eq!(weight_of(&hits.strip), 0);
     let text = format!("#!/bin/sh\n{CHAIN}/tmp/x\n").into_bytes();
     let ctx = ScanContext::from_embedded_bytes("x.sh", text, false);
-    let (hits, _) = scan_hits(&ctx).expect("scanned");
+    let (hits, _) = scan_hits(&ctx, Vec::new).expect("scanned");
     assert_eq!(weight_of(&hits.strip), 15);
 }
 

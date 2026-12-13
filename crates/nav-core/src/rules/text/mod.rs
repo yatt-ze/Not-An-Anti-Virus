@@ -4,7 +4,16 @@ pub(crate) mod quarantine_strip_exec;
 pub(crate) mod suspicious_strings;
 pub(crate) mod terminal_kill;
 
+use crate::engine::context::ScanContext;
+use crate::rules::embedded_content_ruleset;
 use crate::rules::helpers::text_scan::credential_phish::PhishHits;
+use crate::rules::helpers::text_scan::{scan_hits, Hits};
+
+/// The shared text scan of `ctx`; a zip's members are scored with the
+/// embedded-content ruleset.
+fn text_hits(ctx: &ScanContext) -> Option<&(Hits, bool)> {
+    scan_hits(ctx, embedded_content_ruleset)
+}
 
 /// Distinct target groups a file must name, besides a phish trait.
 const PHISH_MIN_GROUPS: usize = 2;

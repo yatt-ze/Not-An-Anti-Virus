@@ -181,7 +181,11 @@ impl HighEntropyRule {
         anchored: impl FnOnce() -> bool,
     ) -> Result<Option<MatchedSignal>, RuleOutcome> {
         let content = ctx.content.as_ref().ok_or(RuleOutcome::NotApplicable)?;
-        if content.is_empty() || crate::rules::helpers::zip_inspection::scored_through_members(ctx)
+        if content.is_empty()
+            || crate::rules::helpers::zip_inspection::scored_through_members(
+                ctx,
+                crate::rules::embedded_content_ruleset,
+            )
         {
             return Ok(None);
         }
