@@ -159,12 +159,11 @@ pub(crate) fn can_stream(ctx: &ScanContext) -> bool {
     ctx.supports_ranged_reads() && ctx.file_len.is_some_and(|len| len <= MAX_STREAM_BYTES)
 }
 
-/// Whether `evaluate` streams the whole file: it is truncated, streamable,
-/// and not scored through its zip members.
+/// Whether `evaluate` streams the whole file: it is truncated and
+/// streamable. A truncated capture is never read as a zip, so it is never
+/// scored through members.
 pub(crate) fn streams_truncated(ctx: &ScanContext) -> bool {
-    !crate::rules::helpers::zip_inspection::scored_through_members(ctx)
-        && ctx.truncated
-        && can_stream(ctx)
+    ctx.truncated && can_stream(ctx)
 }
 
 #[cfg(test)]
