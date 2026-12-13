@@ -11,7 +11,7 @@ pub(crate) mod scan;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Subcommand};
 
 #[derive(Subcommand)]
@@ -92,15 +92,4 @@ pub fn run(cmd: CorpusCommand) -> Result<ExitCode> {
         }
         CorpusCommand::Compare(a) => compare::run(a),
     }
-}
-
-/// `path` joined onto the current directory if relative (no symlink
-/// resolution, no existence check).
-pub fn absolute(path: &std::path::Path) -> Result<PathBuf> {
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-    Ok(std::env::current_dir()
-        .context("reading current directory")?
-        .join(path))
 }

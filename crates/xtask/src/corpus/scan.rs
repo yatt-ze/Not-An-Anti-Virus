@@ -32,7 +32,11 @@ fn default_roots() -> Vec<PathBuf> {
 /// Roots to scan: `tuning.roots`, else the macOS defaults.
 pub fn resolve_roots(tuning: &Tuning) -> Result<Vec<PathBuf>> {
     if !tuning.roots.is_empty() {
-        return tuning.roots.iter().map(|r| super::absolute(r)).collect();
+        return tuning
+            .roots
+            .iter()
+            .map(|r| std::path::absolute(r).context("reading current directory"))
+            .collect();
     }
     if cfg!(target_os = "macos") {
         Ok(default_roots())
@@ -118,7 +122,7 @@ type Navctl = (PathBuf, Vec<String>);
 /// Resolves the target's navctl and budget flags and opens its output and
 /// `.err` files.
 fn open_target(t: &Target) -> Result<(Navctl, Mutex<Sink>)> {
-    let navctl = super::absolute(t.navctl)?;
+    let navctl = std::path::absolute(t.navctl).context("reading current directory")?;
     let budget = unlimited_budget_args(&navctl)?;
     if budget.is_empty() {
         println!(
@@ -126,7 +130,7 @@ fn open_target(t: &Target) -> Result<(Navctl, Mutex<Sink>)> {
             navctl.display()
         );
     }
-    let out = super::absolute(t.out)?;
+    let out = std::path::absolute(t.out).context("reading current directory")?;
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;

@@ -44,7 +44,7 @@ pub fn published_name(item: &Item) -> String {
 fn checkout_clean(bundle: &Path, commit: &str, work_tree: &Path) -> Result<(), Problem> {
     let scratch = work_tree.with_file_name(unique_name("gitdir"));
     let _guard = Cleanup::dir(scratch.clone());
-    let bundle = crate::corpus::absolute(bundle)?;
+    let bundle = std::path::absolute(bundle).context("reading current directory")?;
     let (g, w) = (scratch.to_string_lossy(), work_tree.to_string_lossy());
     let gd = format!("--git-dir={g}");
     git_step(

@@ -20,7 +20,7 @@ use nav_service::{
 
 use crate::exit;
 use crate::lifecycle::{
-    brew_formula, denied, io_text, is_root, load_receipt, san, sha256_file, Failure, Receipt,
+    acts_as_root, brew_formula, denied, io_text, load_receipt, san, sha256_file, Failure, Receipt,
     ReceiptState, Who,
 };
 use crate::service::sudo_cmd_for;
@@ -123,7 +123,7 @@ fn drop_to_user(env: &Env) -> Result<(), Failure> {
 }
 
 fn resolve_env(exe: &Path) -> Result<Env, Failure> {
-    let root = is_root();
+    let root = acts_as_root();
     let (who, gid) = if root {
         match sudo_user() {
             Ok((u, g, h)) => (Who::new(true, Some(u), h), Some(g)),

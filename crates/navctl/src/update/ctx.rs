@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::lifecycle::{io_text, is_root, san, sha256_file, Failure, Receipt, ReceiptState, Who};
+use crate::lifecycle::{
+    acts_as_root, io_text, san, sha256_file, Failure, Receipt, ReceiptState, Who,
+};
 
 use crate::shellquote::shell_word;
 
@@ -85,7 +87,7 @@ pub(super) fn resolve_ctx() -> Result<Ctx, Failure> {
         )
     })?;
     let exe = fs::canonicalize(&exe_raw).unwrap_or(exe_raw);
-    if is_root() {
+    if acts_as_root() {
         return Err(Failure::new(
             "update must not run as root",
             "Nothing was changed. Run it as your normal user:",
