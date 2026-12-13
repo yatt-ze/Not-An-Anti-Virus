@@ -15,14 +15,6 @@ pub(crate) const PAYLOAD_MIN_BYTES: u64 = 64 * 1024;
 /// Most payload regions measured per file; the rest count as left out (§11.9).
 pub(crate) const MAX_PAYLOAD_REGIONS: usize = 4096;
 
-/// Weight of a payload region in a writable+executable segment, or in a
-/// non-standard segment beside a much smaller `__text` (§5.2, #67).
-pub(crate) const PAYLOAD_STRUCTURAL_WEIGHT: i32 = 15;
-
-/// Weight of a payload region with only one of the three shape qualifiers:
-/// corroboration-only (§5.2, #67).
-pub(crate) const PAYLOAD_CORROBORATING_WEIGHT: i32 = 4;
-
 /// A region is "small text" shaped when `__text` is under 1/N of its size.
 pub(crate) const PAYLOAD_TEXT_RATIO: u64 = 4;
 
@@ -67,18 +59,10 @@ pub(crate) struct PayloadRegion {
 }
 
 impl PayloadRegion {
-    /// Whether this region's qualifiers can reach
-    /// [`PAYLOAD_STRUCTURAL_WEIGHT`].
+    /// Writable+executable, or non-standard beside a much smaller `__text`:
+    /// the shapes that mean more than one qualifier alone (§5.2, #67).
     pub(crate) fn is_structural(&self) -> bool {
         self.writable_executable || (self.non_standard && self.small_text)
-    }
-
-    pub(crate) fn weight(&self) -> i32 {
-        if self.is_structural() {
-            PAYLOAD_STRUCTURAL_WEIGHT
-        } else {
-            PAYLOAD_CORROBORATING_WEIGHT
-        }
     }
 
     pub(crate) fn describe(&self, window: f64) -> String {
@@ -202,7 +186,7 @@ pub(crate) type Candidate = (Option<PayloadRegion>, Range<u64>);
 
 /// Decide which ranges get scored under one `MAX_STREAM_BYTES` budget for
 /// the whole file (§5.2): every image's `__text`, then payload regions that
-/// could reach [`PAYLOAD_STRUCTURAL_WEIGHT`], then the other payload
+/// are structural ([`PayloadRegion::is_structural`]), then the other payload
 /// regions; each group resident-first and deduped by EOF-clipped absolute
 /// range. A range that fits the remaining budget is included whole, else
 /// only its resident part (inside `ctx`'s held content) if that fits, else
@@ -218,7 +202,7 @@ pub(crate) fn budgeted_ranges(
     let held = ctx.content.as_ref().map_or(0, |c| c.len() as u64);
     let mut seen = HashSet::new();
     let mut texts: Vec<Candidate> = Vec::new();
-    // Payload regions deduped by clipped range, keeping the heaviest.
+    // Payload regions deduped by clipped range, keeping a structural one.
     let mut payloads: Vec<Candidate> = Vec::new();
     let mut payload_index: HashMap<(u64, u64), usize> = HashMap::new();
     let mut capped = false;
@@ -239,7 +223,7 @@ pub(crate) fn budgeted_ranges(
                     let existing = &mut payloads[i].0;
                     if existing
                         .as_ref()
-                        .is_some_and(|e| region.weight() > e.weight())
+                        .is_some_and(|e| region.is_structural() && !e.is_structural())
                     {
                         *existing = Some(region);
                     }

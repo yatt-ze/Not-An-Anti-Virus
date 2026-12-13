@@ -26,9 +26,7 @@ use crate::rules::embedded_content_ruleset;
 use crate::rules::helpers::entropy::{
     miller_madow_entropy, shannon_entropy, TextEntropy, WINDOW_BLOCK_BYTES,
 };
-use crate::rules::helpers::macho_ranges::{
-    budgeted_ranges, payload_regions, PayloadRegion, PAYLOAD_CORROBORATING_WEIGHT,
-};
+use crate::rules::helpers::macho_ranges::{budgeted_ranges, payload_regions, PayloadRegion};
 use crate::rules::helpers::zip_inspection::scored_through_members;
 
 pub(super) mod base64_run;
@@ -92,6 +90,22 @@ pub(super) const CONTAINER_BLOB_WEIGHT: i32 = 5;
 
 /// Weight of a raw high-entropy blob in a script/text file (§5.1).
 pub(super) const EMBEDDED_BLOB_WEIGHT: i32 = 15;
+
+/// Weight of a structural payload region ([`PayloadRegion::is_structural`]):
+/// writable+executable, or non-standard beside a much smaller `__text` (§5.2, #67).
+pub(super) const PAYLOAD_STRUCTURAL_WEIGHT: i32 = 15;
+
+/// Weight of a payload region with only one shape qualifier: corroboration-only
+/// (§5.2, #67).
+pub(super) const PAYLOAD_CORROBORATING_WEIGHT: i32 = 4;
+
+pub(super) fn region_weight(region: &PayloadRegion) -> i32 {
+    if region.is_structural() {
+        PAYLOAD_STRUCTURAL_WEIGHT
+    } else {
+        PAYLOAD_CORROBORATING_WEIGHT
+    }
+}
 
 pub struct HighEntropyRule;
 
@@ -371,7 +385,7 @@ impl HighEntropyRule {
                 window,
                 MatchedSignal {
                     id: self.id().to_string(),
-                    weight: region.weight(),
+                    weight: region_weight(region),
                     description: region.describe(window),
                     category: self.category(),
                 },
