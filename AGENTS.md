@@ -163,7 +163,7 @@ it with `--no-verify` — fix the failure instead.
   harness, and eventually `navctl rules test --json` consumers key off
   them) — treat renaming one as a breaking change, not a free-form edit.
 - A single generic signal must not alone be able to push a verdict to
-  high severity (§5.1's invariant, enforced today in `scan.rs`'s
+  high severity (§5.1's invariant, enforced today in `engine::evaluate`'s
   `classify()`) — keep new high-weight rules narrowly scoped and specific,
   or make sure they only contribute alongside another category.
 - Add at least one fixture in a kind group under

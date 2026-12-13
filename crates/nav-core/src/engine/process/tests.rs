@@ -53,3 +53,15 @@ fn a_pipe_held_open_counts_as_cut_on_stderr() {
     .unwrap();
     assert!(out.stderr_cut);
 }
+
+#[test]
+fn a_relative_path_cannot_start_with_a_dash() {
+    assert_eq!(path_arg(Path::new("-x")), Path::new("./-x"));
+    assert_eq!(path_arg(Path::new("rel/x")), Path::new("./rel/x"));
+    assert_eq!(path_arg(Path::new("/abs/-x")), Path::new("/abs/-x"));
+    assert_eq!(path_arg(Path::new("/abs")), Path::new("/abs"));
+    assert!(path_arg(Path::new("-x"))
+        .as_os_str()
+        .to_string_lossy()
+        .starts_with("./"));
+}

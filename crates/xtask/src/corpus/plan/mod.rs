@@ -1,7 +1,8 @@
 //! Splitting scan roots into navctl invocations of a manageable size (file
 //! count and approximate bytes), mirroring navctl's traversal rules
-//! (target.rs). Corpus runs lift navctl's budget, so splits only keep chunks
-//! parallel; a navctl without the budget flags may still stop a chunk.
+//! (nav-core `engine/target/walk.rs`). Corpus runs lift navctl's budget, so
+//! splits only keep chunks parallel; a navctl without the budget flags may
+//! still stop a chunk.
 
 use std::fs;
 use std::path::{Path, PathBuf};

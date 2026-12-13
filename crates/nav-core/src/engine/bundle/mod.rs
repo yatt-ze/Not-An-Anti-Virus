@@ -143,7 +143,7 @@ fn resolve_main_executable(contents: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 /// A directory that is not a symlink. Bundle members are never followed out
-/// of the bundle, matching the walk in `target.rs`.
+/// of the bundle, matching the walk in `engine/target/walk.rs`.
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
