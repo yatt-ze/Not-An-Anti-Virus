@@ -7,16 +7,11 @@ use anyhow::{bail, Context, Result};
 use nav_core::model::ScanResult;
 use nav_core::SCAN_JSON_SCHEMA_VERSION;
 
-/// Whether a stdout line is the `scan --json` target summary (§8), the only
-/// object with a top-level `kind` key, rather than a per-file result.
-pub fn is_summary(line: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|v| v.get("kind").is_some())
-}
-
-/// One `scan --json` object line: a per-file row or the target summary.
+/// One `scan --json` object line: a per-file row or the target summary (§8),
+/// the only object with a top-level `kind` key.
 pub enum Line {
     Row(Box<ScanResult>),
-    Summary,
+    Summary(serde_json::Value),
 }
 
 /// Parses one line that starts with `{`, returning its `schema_version` and
@@ -34,7 +29,7 @@ pub fn parse_line(line: &str) -> Result<(u64, Line)> {
         );
     };
     if value.get("kind").is_some() {
-        return Ok((version, Line::Summary));
+        return Ok((version, Line::Summary(value)));
     }
     let row = serde_json::from_value(value).context("not a ScanResult")?;
     Ok((version, Line::Row(Box::new(row))))

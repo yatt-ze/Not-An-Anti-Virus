@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 
+use super::parse::{parse_line, Line};
 use super::plan::{plan, Chunk, Plan};
 use super::Tuning;
 
@@ -268,7 +269,9 @@ fn run_chunk(
         .with_context(|| format!("running {}", navctl.display()))?;
     let code = output.status.code();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let outcome = chunk_outcome(code, &output.stdout);
+    // A directory or bundle target ends in a summary, a file does not (§8).
+    let folder = std::fs::metadata(&chunk.path).is_ok_and(|m| m.is_dir());
+    let outcome = chunk_outcome(code, folder, &output.stdout);
 
     let mut s = sink.lock().unwrap();
     // A failed chunk's stdout stays out of `out`: a half-written line would
@@ -314,12 +317,17 @@ pub(crate) struct Outcome {
     pub failure: Option<String>,
 }
 
+/// First schema version whose folder and bundle scans always end with the
+/// target summary and whose summary is complete (§8).
+const SUMMARY_SINCE: u64 = 2;
+
 /// Judges a chunk from navctl's exit `code` (`None`: killed by a signal) and
-/// `stdout`. Exits 0–3 are verdicts, valid only if every line starting with
-/// `{` (after trimming, as the JSONL parser reads it) is a JSON object and
-/// there is at least one, and a summary's `files` (when present) matches the
-/// rows before it; anything else is a failure.
-pub(crate) fn chunk_outcome(code: Option<i32>, stdout: &[u8]) -> Outcome {
+/// `stdout`. Exits 0–3 are verdicts, valid only if the output is UTF-8 and
+/// every line starting with `{` passes [`parse_line`], with at least one
+/// object and nothing after the summary. From [`SUMMARY_SINCE`] a `folder`
+/// (directory or bundle) target, or any output of several rows, needs a
+/// summary, and the summary must be well-formed and count the rows.
+pub(crate) fn chunk_outcome(code: Option<i32>, folder: bool, stdout: &[u8]) -> Outcome {
     let failed = |why: String| Outcome {
         files: 0,
         failure: Some(why),
@@ -327,40 +335,58 @@ pub(crate) fn chunk_outcome(code: Option<i32>, stdout: &[u8]) -> Outcome {
     if !matches!(code, Some(0..=3)) {
         return failed("exit code".into());
     }
-    let mut objects = Vec::new();
-    for (i, line) in stdout.split(|&b| b == b'\n').enumerate() {
-        let line = line.trim_ascii();
-        if line.first() != Some(&b'{') {
+    let Ok(text) = std::str::from_utf8(stdout) else {
+        return failed("output is not UTF-8".into());
+    };
+    let (mut rows, mut newest, mut summary) = (0u64, 0, None);
+    for (i, line) in text.lines().enumerate() {
+        let (n, line) = (i + 1, line.trim());
+        if !line.starts_with('{') {
             continue;
         }
-        if !serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|v| v.is_object()) {
-            return failed(format!("malformed JSON on line {}", i + 1));
+        if summary.is_some() {
+            return failed(format!("line {n}: output after the target summary"));
         }
-        objects.push(line);
-    }
-    if objects.is_empty() {
-        return failed("no JSON output".into());
-    }
-    // Only the last object can be the target summary (§8).
-    let last = objects.last().expect("objects is not empty");
-    let summary = super::parse::is_summary(last);
-    let files = objects.len() - usize::from(summary);
-    // A summary that counts more or fewer files than the output holds means
-    // lines were lost.
-    if summary {
-        let counted = serde_json::from_slice::<serde_json::Value>(last)
-            .ok()
-            .and_then(|v| v.get("files")?.as_u64());
-        if counted.is_some_and(|n| n != files as u64) {
-            return failed(format!(
-                "summary counts {} files, output has {files}",
-                counted.unwrap_or_default()
-            ));
+        match parse_line(line) {
+            Err(e) => return failed(format!("line {n}: {e:#}")),
+            Ok((v, Line::Row(_))) => (rows, newest) = (rows + 1, newest.max(v)),
+            Ok((v, Line::Summary(s))) => (summary, newest) = (Some((v, s)), newest.max(v)),
         }
     }
-    Outcome {
-        files,
-        failure: None,
+    let problem = match summary {
+        None if rows == 0 => Some("no JSON output".to_string()),
+        None if newest >= SUMMARY_SINCE && (folder || rows > 1) => {
+            Some("no target summary".to_string())
+        }
+        None => None,
+        Some((v, s)) => summary_problem(v, &s, rows),
+    };
+    match problem {
+        Some(why) => failed(why),
+        None => Outcome {
+            files: rows as usize,
+            failure: None,
+        },
+    }
+}
+
+/// Why a target summary of schema `version` is invalid for `rows` rows. A
+/// v1 summary may omit `files`; later ones need a known `kind` and `files`.
+fn summary_problem(version: u64, summary: &serde_json::Value, rows: u64) -> Option<String> {
+    let files = summary.get("files");
+    if version >= SUMMARY_SINCE {
+        let kind = summary.get("kind").and_then(|k| k.as_str());
+        if !matches!(kind, Some("directory" | "bundle" | "disk-image")) {
+            return Some("invalid target summary".into());
+        }
+    }
+    match files {
+        None if version < SUMMARY_SINCE => None,
+        Some(n) if n.as_u64() == Some(rows) => None,
+        _ => Some(format!(
+            "summary counts {} files, output has {rows}",
+            files.map_or("no".to_string(), |n| n.to_string())
+        )),
     }
 }
 

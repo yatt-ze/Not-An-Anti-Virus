@@ -15,8 +15,8 @@ fn skips_target_summary() {
     let summary = r#"{"schema_version":1,"target":"/d","kind":"directory","files":1}"#;
     let rs = parse_jsonl(format!("{LINE}\n{summary}\n").as_bytes()).unwrap();
     assert_eq!(rs.len(), 1);
-    assert!(is_summary(summary.as_bytes()));
-    assert!(!is_summary(LINE.as_bytes()));
+    assert!(matches!(parse_line(summary), Ok((1, Line::Summary(_)))));
+    assert!(matches!(parse_line(LINE), Ok((1, Line::Row(_)))));
 }
 
 #[test]

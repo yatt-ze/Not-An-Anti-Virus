@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_util::TempDir;
+use nav_core::SCAN_JSON_SCHEMA_VERSION;
 
 fn failed(paths: &[&str]) -> Summary {
     Summary {
@@ -27,11 +28,25 @@ fn clean_needs_every_build() {
     assert!(!all_clean(&[failed(&["/a"]), failed(&[])]));
 }
 
-const ROW: &str = r#"{"schema_version":1,"path":"/a","score":0}"#;
+const ROW: &str = r#"{"schema_version":1,"path":"/a","score":0,"confidence":"low","completeness":"complete","signals":[],"recommendation":"no-action","engine_version":"x","evaluated_at":0}"#;
 const SUMMARY_1: &str = r#"{"schema_version":1,"kind":"directory","files":1}"#;
 
 fn outcome(code: Option<i32>, stdout: &str) -> Outcome {
-    chunk_outcome(code, stdout.as_bytes())
+    chunk_outcome(code, false, stdout.as_bytes())
+}
+
+/// [`outcome`] for a directory or bundle target.
+fn folder_outcome(stdout: &str) -> Outcome {
+    chunk_outcome(Some(0), true, stdout.as_bytes())
+}
+
+/// [`ROW`] at schema version 2.
+fn row_v2() -> String {
+    ROW.replace("\"schema_version\":1", "\"schema_version\":2")
+}
+
+fn why(o: Outcome) -> String {
+    o.failure.unwrap_or_default()
 }
 
 fn ok(files: usize) -> Outcome {
@@ -84,6 +99,78 @@ fn missing_summary_accepted() {
     assert_eq!(outcome(Some(0), &format!("{ROW}\n{old}\n")), ok(1));
 }
 
+const SUMMARY_2: &str = r#"{"schema_version":2,"kind":"directory","files":1}"#;
+
+#[test]
+fn v2_folder_needs_summary() {
+    let rows = format!("{}\n{}\n", row_v2(), row_v2());
+    assert_eq!(why(folder_outcome(&rows)), "no target summary");
+    assert_eq!(why(outcome(Some(0), &rows)), "no target summary");
+    let v1 = format!("{ROW}\n{ROW}\n");
+    assert_eq!(folder_outcome(&v1), ok(2));
+}
+
+#[test]
+fn v2_file_row_ok() {
+    assert_eq!(outcome(Some(0), &row_v2()), ok(1));
+    assert!(folder_outcome(&row_v2()).failure.is_some());
+}
+
+#[test]
+fn v2_summary_ok() {
+    let s = format!("{}\n{SUMMARY_2}\n", row_v2());
+    assert_eq!(folder_outcome(&s), ok(1));
+    let empty = r#"{"schema_version":2,"kind":"bundle","files":0}"#;
+    assert_eq!(folder_outcome(empty), ok(0));
+}
+
+#[test]
+fn v2_summary_strict() {
+    let row = row_v2();
+    let no_files = r#"{"schema_version":2,"kind":"directory"}"#;
+    assert!(why(folder_outcome(&format!("{row}\n{no_files}"))).contains("no files"));
+    let volume = r#"{"schema_version":2,"kind":"volume","files":1}"#;
+    let bad = why(folder_outcome(&format!("{row}\n{volume}")));
+    assert_eq!(bad, "invalid target summary");
+    let text = r#"{"schema_version":2,"kind":"directory","files":"1"}"#;
+    assert!(folder_outcome(&format!("{row}\n{text}")).failure.is_some());
+}
+
+#[test]
+fn output_after_summary() {
+    let after = format!("{SUMMARY_1}\n{ROW}\n");
+    assert!(why(outcome(Some(0), &after)).contains("after"));
+}
+
+#[test]
+fn bad_rows_fail() {
+    let thin = r#"{"schema_version":2,"path":"/a"}"#;
+    assert!(why(outcome(Some(0), thin)).contains("not a ScanResult"));
+    let newer = format!("\"schema_version\":{}", SCAN_JSON_SCHEMA_VERSION + 1);
+    let row = ROW.replace("\"schema_version\":1", &newer);
+    assert!(why(outcome(Some(0), &row)).contains("schema_version"));
+}
+
+#[test]
+fn bad_utf8_fails() {
+    let mut bytes = format!("{ROW}\n").into_bytes();
+    bytes.extend(b"{\"a\":\"\xff\"}\n");
+    assert!(chunk_outcome(Some(0), false, &bytes).failure.is_some());
+    // Invalid bytes on a line that is not an object still abort the reader.
+    let mut bytes = format!("{ROW}\n").into_bytes();
+    bytes.extend(b"note \xff\n");
+    let why = chunk_outcome(Some(0), false, &bytes).failure;
+    assert_eq!(why.as_deref(), Some("output is not UTF-8"));
+}
+
+#[test]
+fn unicode_space_object() {
+    let broken = format!("{ROW}\n\u{3000}{{broken\n");
+    assert!(outcome(Some(0), &broken).failure.is_some());
+    let nbsp = format!("{ROW}\n\u{a0}{{broken\n");
+    assert!(outcome(Some(0), &nbsp).failure.is_some());
+}
+
 #[cfg(unix)]
 mod stub {
     use super::*;
@@ -95,7 +182,10 @@ mod stub {
     /// on the chunk's file name. `ok*`: a row. `bad*`: exit 4 when
     /// `fail_bad`, else a row. `silent*`: exit 1, no output. `broken*`:
     /// `{broken`, exit 1. `empty*`: summary only, stderr note, exit 3.
-    /// `part*`: a row, a cut-off line, exit 4.
+    /// `part*`: a row, a cut-off line, exit 4. `trunc*`, `flat*`, `file*`: a
+    /// v2 row and no summary. `thin*`: a v2 object missing `ScanResult`
+    /// fields. `newer*`: a row of an unsupported schema version. `utf8*`: a
+    /// row, then an invalid byte.
     fn stub(dir: &Path, name: &str, fail_bad: bool) -> PathBuf {
         let bad = if fail_bad { "exit 4" } else { "row; exit 0" };
         let script = format!(
@@ -115,6 +205,10 @@ case "$(basename "$last")" in
     echo 'note: empty directory' >&2
     exit 3;;
   part*) row; printf '{{"schema_version":1,"pa'; exit 4;;
+  trunc*|flat*|file*) row | sed 's/"schema_version":1/"schema_version":2/'; exit 0;;
+  thin*) echo '{{"schema_version":2,"path":"/x"}}'; exit 0;;
+  newer*) row | sed 's/"schema_version":1/"schema_version":99/'; exit 0;;
+  utf8*) row; printf '\377\n'; exit 0;;
 esac
 "#
         );
@@ -133,6 +227,28 @@ esac
                     recursive: false,
                 })
                 .collect(),
+            ..Plan::default()
+        }
+    }
+
+    /// A plan over real paths in `root`: `file*` names are regular files, the
+    /// rest directories; `flat*` ones are not recursive.
+    fn plan_in(root: &Path, names: &[&str]) -> Plan {
+        std::fs::create_dir_all(root).unwrap();
+        let chunk = |n: &&str| {
+            let path = root.join(n);
+            if n.starts_with("file") {
+                std::fs::write(&path, "x").unwrap();
+            } else {
+                std::fs::create_dir_all(&path).unwrap();
+            }
+            Chunk {
+                path,
+                recursive: !n.starts_with("flat"),
+            }
+        };
+        Plan {
+            chunks: names.iter().map(chunk).collect(),
             ..Plan::default()
         }
     }
@@ -245,6 +361,60 @@ esac
             text.contains("navctl (new) failed on /corpus/part1\n"),
             "{text}"
         );
+    }
+
+    /// Runs one stub on both sides over real chunks; returns the root, the
+    /// summaries, both outputs and the gate text and code.
+    fn run_loss(names: &[&str]) -> (PathBuf, Vec<Summary>, Vec<Vec<PathBuf>>, String, ExitCode) {
+        let dir = TempDir::new("scan-loss");
+        let navctl = stub(dir.path(), "navctl", false);
+        let root = dir.path().join("corpus");
+        let (b, n) = (dir.path().join("b.jsonl"), dir.path().join("n.jsonl"));
+        let targets = [
+            Target {
+                navctl: &navctl,
+                out: &b,
+            },
+            Target {
+                navctl: &navctl,
+                out: &n,
+            },
+        ];
+        let s = run(&targets, &plan_in(&root, names), Some(1)).unwrap();
+        let load = |p: &Path| parse::load(p).unwrap();
+        let (base, new) = (load(&b), load(&n));
+        let paths = |rows: &[nav_core::model::ScanResult]| -> Vec<PathBuf> {
+            rows.iter().map(|r| r.path.clone()).collect()
+        };
+        let kept = vec![paths(&base), paths(&new)];
+        let (text, code) = crate::corpus::compare::finish(&diff::diff(&base, &new), &s);
+        (root, s, kept, text, code)
+    }
+
+    /// Output both builds lost the same way still fails the gate, and stays
+    /// out of `<out>`.
+    #[test]
+    fn same_loss_both_sides() {
+        let names = ["ok1", "trunc1", "thin1", "flat1", "newer1", "utf8_1"];
+        let (root, s, kept, text, code) = run_loss(&names);
+        assert_eq!(code, ExitCode::from(2));
+        for (side, label) in [("base", 0), ("new", 1)] {
+            assert_eq!(kept[label], [root.join("ok1")]);
+            assert_eq!(s[label].failed, 5);
+            for name in &names[1..] {
+                let line = format!("navctl ({side}) failed on {}\n", root.join(name).display());
+                assert!(text.contains(&line), "{text}");
+            }
+        }
+    }
+
+    /// A recursive regular file prints one row and no summary: not a loss.
+    #[test]
+    fn file_chunk_ok() {
+        let (root, s, kept, _, code) = run_loss(&["file1"]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(s.iter().all(|x| x.failed == 0 && x.files == 1));
+        assert_eq!(kept[0], [root.join("file1")]);
     }
 
     #[test]
