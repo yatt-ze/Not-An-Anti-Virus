@@ -16,7 +16,8 @@ use clap::{Args, Subcommand};
 
 #[derive(Subcommand)]
 pub enum CorpusCommand {
-    /// Scan roots with one navctl build into a JSONL file.
+    /// Scan roots with one navctl build into a JSONL file; exit 2 if navctl
+    /// failed on a chunk.
     Scan(ScanArgs),
     /// Diff two JSONL scans; exit 2 on a regression, a missing file or an empty base.
     Diff(DiffArgs),
@@ -80,8 +81,8 @@ pub fn run(cmd: CorpusCommand) -> Result<ExitCode> {
                 navctl: &a.navctl,
                 out: &a.out,
             };
-            scan::run(&[target], &planned, a.tuning.jobs)?;
-            Ok(ExitCode::SUCCESS)
+            let summaries = scan::run(&[target], &planned, a.tuning.jobs)?;
+            Ok(diff::gate_exit(scan::all_clean(&summaries)))
         }
         CorpusCommand::Diff(a) => {
             let base = parse::load(&a.base)?;

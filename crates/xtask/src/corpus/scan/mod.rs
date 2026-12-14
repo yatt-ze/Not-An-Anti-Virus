@@ -74,6 +74,23 @@ pub struct Summary {
     pub with_stderr: usize,
 }
 
+/// One `navctl (base|new) failed on <path>` line per failed chunk, labelling
+/// `summaries` by position (base first).
+pub fn failure_lines(summaries: &[Summary]) -> String {
+    let mut text = String::new();
+    for (s, which) in summaries.iter().zip(["base", "new"]) {
+        for p in &s.failed_paths {
+            text.push_str(&format!("navctl ({which}) failed on {}\n", p.display()));
+        }
+    }
+    text
+}
+
+/// Whether no chunk failed in any of `summaries`.
+pub fn all_clean(summaries: &[Summary]) -> bool {
+    summaries.iter().all(|s| s.failed == 0)
+}
+
 struct Sink {
     out: BufWriter<File>,
     err: BufWriter<File>,
@@ -284,3 +301,6 @@ fn run_chunk(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
