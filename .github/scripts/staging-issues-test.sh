@@ -8,7 +8,7 @@ mkdir "$tmp/bin"
 
 # The stub logs each call to $STUB/calls. An issue lookup pops the next reply
 # from $STUB/issue-N: an HTTP status (503, 404, 410), "timeout", or a
-# "pr state labelled" line.
+# "pr state labelled" line. `issue edit` fails for issue $FAIL_EDIT.
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -25,10 +25,13 @@ case "$1 $2" in
       410) echo "gh: This issue was deleted (HTTP 410)" >&2; exit 1 ;;
       503) echo "gh: Service Unavailable (HTTP 503)" >&2; exit 1 ;;
       timeout) echo "Get \"https://api.github.com/\": net/http: request canceled" >&2; exit 1 ;;
-      # shellcheck disable=SC2086 # split "pr state labelled" into fields
-      *) printf '%s\t%s\t%s\n' $reply ;;
+      *)
+        read -r pr state labelled <<<"$reply"
+        printf '%s\t%s\t%s\n' "$pr" "$state" "$labelled" ;;
     esac ;;
-  "issue edit"|"issue comment") ;;
+  "issue edit")
+    [ "$3" != "${FAIL_EDIT:-}" ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; } ;;
+  "issue comment") ;;
   *) echo "stub gh: unexpected: $*" >&2; exit 99 ;;
 esac
 STUB
@@ -53,7 +56,7 @@ check() { # check DESCRIPTION COMMAND...
 }
 labelled() { grep -q "^issue edit $1 --add-label fixed-in-staging" "$STUB/calls"; }
 lookups() { grep -c "^api repos/o/r/issues/$1 " "$STUB/calls" || true; }
-not_labelled() { ! grep -q "^issue edit $1 " "$STUB/calls"; }
+not_labelled() { ! grep -qE "^issue (edit|comment) $1 " "$STUB/calls"; }
 case_dir() {
   STUB="$tmp/$1"
   export STUB
@@ -124,6 +127,15 @@ run late-404 "Fixes #8"
 check "exit 0" [ "$status" = 0 ]
 check "not found" grep -q "^#8: not found" "$STUB/out"
 check "2 lookups" [ "$(lookups 8)" = 2 ]
+
+case_dir write-fails
+queue 1 "false open false"
+queue 2 "false open false"
+FAIL_EDIT=1 run write-fails "$(printf 'Fixes #1\nFixes #2')"
+check "exit 1" [ "$status" = 1 ]
+check "error names #1" grep -q "^::error::#1: labelling failed" "$STUB/out"
+check "#1 not commented" sh -c '! grep -q "^issue comment 1 " "$STUB/calls"'
+check "#2 still labelled" labelled 2
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails staging-issues check(s) failed"
