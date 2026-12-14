@@ -3,7 +3,27 @@
 # ("Fixes #n", "Closes #n", "Resolves #n") fixed-in-staging and comments
 # "Fixed in staging by #PR" (§13). Run by staging-issues.yml.
 # Env: GH_REPO (owner/name), SHA (the pushed staging head); gh must be authenticated.
+# RETRY_DELAY: seconds between issue lookup tries (default 10).
 set -eu
+delay=${RETRY_DELAY:-10}
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+
+# Sets $info to issue $1's "pr state labelled" line. Returns 1 if the issue is
+# confirmed missing (404/410), 2 if the lookup still failed after 3 tries.
+lookup() {
+  for try in 1 2 3; do
+    if info=$(gh api "repos/$GH_REPO/issues/$1" \
+      --jq '[(.pull_request != null), .state, ([.labels[].name] | index("fixed-in-staging") != null)] | @tsv' \
+      2>"$err"); then
+      return 0
+    fi
+    grep -qE '\(HTTP 4(04|10)\)' "$err" && return 1
+    [ "$try" = 3 ] || sleep "$delay"
+  done
+  return 2
+}
+
 # The commit-to-PR link can lag the push, so retry before giving up.
 for try in 1 2 3 4; do
   pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '[.[] | select(.merge_commit_sha == $ENV.SHA
@@ -18,9 +38,16 @@ nums=$(printf '%s\n' "$BODY" \
   | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+' \
   | grep -oE '[0-9]+$' | sort -un || true)
 for n in $nums; do
-  info=$(gh api "repos/$GH_REPO/issues/$n" \
-    --jq '[(.pull_request != null), .state, ([.labels[].name] | index("fixed-in-staging") != null)] | @tsv' \
-    2>/dev/null) || { echo "#$n: not found"; continue; }
+  found=0
+  lookup "$n" || found=$?
+  if [ "$found" = 1 ]; then
+    echo "#$n: not found"
+    continue
+  elif [ "$found" = 2 ]; then
+    echo "::error::#$n: issue lookup failed: $(tr '\n' ' ' <"$err")"
+    failed=1
+    continue
+  fi
   read -r is_pr state labelled <<<"$info"
   if [ "$is_pr" = true ] || [ "$state" != open ] || [ "$labelled" = true ]; then
     echo "#$n: skipped (pr=$is_pr state=$state labelled=$labelled)"

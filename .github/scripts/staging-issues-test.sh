@@ -52,6 +52,7 @@ check() { # check DESCRIPTION COMMAND...
   fi
 }
 labelled() { grep -q "^issue edit $1 --add-label fixed-in-staging" "$STUB/calls"; }
+lookups() { grep -c "^api repos/o/r/issues/$1 " "$STUB/calls" || true; }
 not_labelled() { ! grep -q "^issue edit $1 " "$STUB/calls"; }
 case_dir() {
   STUB="$tmp/$1"
@@ -84,6 +85,45 @@ run missing "Fixes #4"
 check "exit 0" [ "$status" = 0 ]
 check "says not found" grep -q "^#4: not found" "$STUB/out"
 check "not labelled" not_labelled 4
+
+case_dir retry
+queue 5 503 "false open false"
+run retry "Fixes #5"
+check "exit 0" [ "$status" = 0 ]
+check "labelled" labelled 5
+check "2 lookups" [ "$(lookups 5)" = 2 ]
+
+case_dir down
+queue 1 503 503 503
+queue 2 "false open false"
+run down "$(printf 'Fixes #1\nFixes #2')"
+check "exit 1" [ "$status" = 1 ]
+check "error names #1 and the status" grep -q "^::error::#1: issue lookup failed: .*HTTP 503" "$STUB/out"
+check "3 lookups" [ "$(lookups 1)" = 3 ]
+check "#2 still labelled" labelled 2
+
+for code in 404 410; do
+  case_dir "gone-$code"
+  queue 4 "$code"
+  run "gone-$code" "Fixes #4"
+  check "exit 0" [ "$status" = 0 ]
+  check "not found" grep -q "^#4: not found" "$STUB/out"
+  check "1 lookup" [ "$(lookups 4)" = 1 ]
+done
+
+case_dir timeout
+queue 6 timeout timeout timeout
+run timeout "Fixes #6"
+check "exit 1" [ "$status" = 1 ]
+check "error kept" grep -q "^::error::#6: issue lookup failed: .*request canceled" "$STUB/out"
+check "3 lookups" [ "$(lookups 6)" = 3 ]
+
+case_dir late-404
+queue 8 503 404
+run late-404 "Fixes #8"
+check "exit 0" [ "$status" = 0 ]
+check "not found" grep -q "^#8: not found" "$STUB/out"
+check "2 lookups" [ "$(lookups 8)" = 2 ]
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails staging-issues check(s) failed"
