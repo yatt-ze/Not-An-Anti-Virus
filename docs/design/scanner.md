@@ -109,7 +109,7 @@ Design principles: `--json` everywhere for scriptability, versioned via a top-le
 | 3 | Nothing flagged, but the scan was indeterminate or incomplete (e.g. scan halted, evidence insufficient) |
 | 4 | Operational error |
 
-An invalid command line (an unknown flag, a bad value, a missing argument or subcommand) exits 4 in `navctl` and `navd`, with the argument parser's message on stderr; it never borrows a verdict code. `--help` and the top-level `--version` exit 0 (#594).
+An invalid command line (an unknown flag, a bad value, a missing argument or subcommand) exits 4 in `navctl` and `navd`, with the argument parser's plain-text message on stderr, even with `--json`; it never borrows a verdict code. `--help` and the top-level `--version` exit 0 (#594).
 
 A readable target with no files to inspect (an empty directory) exits 3 in `navctl scan`, `navctl rules test` and `navd scan-once`: nothing was checked, which is not a tool failure (§11.8).
 

@@ -286,14 +286,19 @@ fn run_navd(args: &[&str]) -> Output {
         .expect("navd spawns")
 }
 
-/// #594: an invalid command line exits 4, never a verdict code; `--version` exits 0.
+/// #594: an invalid command line exits 4, never a verdict code; help and version exit 0.
 #[test]
 fn usage_error_exit() {
     let cases: [&[&str]; 3] = [&["scan-once"], &["scan-once", "--bogus", "x"], &["--bogus"]];
     for args in cases {
         let out = run_navd(args);
         assert_eq!(out.status.code(), Some(4), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?} wrote stdout");
         assert!(!out.stderr.is_empty(), "{args:?} has no diagnostic");
     }
-    assert_eq!(run_navd(&["--version"]).status.code(), Some(0));
+    for args in [&["--version"][..], &["--help"]] {
+        let out = run_navd(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(!out.stdout.is_empty(), "{args:?} printed nothing");
+    }
 }
