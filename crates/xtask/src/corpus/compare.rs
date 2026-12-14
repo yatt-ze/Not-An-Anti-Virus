@@ -1,17 +1,17 @@
 //! `corpus compare`: build base and new navctl, scan the corpus with each,
 //! diff.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Result;
 
 use super::{diff, parse, scan, CompareArgs};
-use crate::build::{build_pair, git, resolve_dirs, PairSpec};
+use crate::build::{build_pair, repo_root, resolve_dirs, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
 
 pub fn run(args: CompareArgs) -> Result<ExitCode> {
-    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    let repo = repo_root(Path::new("."))?;
     let (target_dir, out_dir) = resolve_dirs(&repo, args.out_dir.as_deref(), "xtask-corpus")?;
     let (navctl_base, navctl_new) = build_pair(&PairSpec {
         repo: &repo,

@@ -1,6 +1,8 @@
 //! Git worktree, commit bundle and `cargo build` helpers shared by the
 //! compare commands and the VM runners.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,23 +11,243 @@ use anyhow::{bail, Context, Result};
 
 use crate::vm::validate_sha;
 
-/// Removes a detached git worktree on drop, including on error paths.
+/// Lock-reason prefix that marks a base checkout as owned by a compare run.
+const OWNER_PREFIX: &[u8] = b"nav-xtask pid=";
+
+/// One entry of `git worktree list --porcelain -z`.
+#[derive(Debug, PartialEq)]
+struct WtRecord {
+    path: PathBuf,
+    head: Option<String>,
+    detached: bool,
+    /// `Some(reason)` when locked; the reason is empty if none was given.
+    lock: Option<Vec<u8>>,
+}
+
+/// Parses `git worktree list --porcelain -z` output. Records without a
+/// `worktree` line are skipped.
+fn parse_worktrees(raw: &[u8]) -> Vec<WtRecord> {
+    let mut out = Vec::new();
+    let mut cur: Option<WtRecord> = None;
+    for field in raw.split(|b| *b == 0) {
+        if field.is_empty() {
+            out.extend(cur.take());
+        } else if let Some(path) = field.strip_prefix(b"worktree ") {
+            out.extend(cur.take());
+            cur = Some(WtRecord {
+                path: PathBuf::from(OsStr::from_bytes(path)),
+                head: None,
+                detached: false,
+                lock: None,
+            });
+        } else if let Some(rec) = cur.as_mut() {
+            if let Some(h) = field.strip_prefix(b"HEAD ") {
+                rec.head = Some(String::from_utf8_lossy(h).into_owned());
+            } else if field == b"detached" {
+                rec.detached = true;
+            } else if field == b"locked" {
+                rec.lock = Some(Vec::new());
+            } else if let Some(r) = field.strip_prefix(b"locked ") {
+                rec.lock = Some(r.to_vec());
+            }
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+/// The pid in a `nav-xtask pid=<u32>` lock reason; `None` for anything else.
+fn owner_pid(reason: &[u8]) -> Option<u32> {
+    let digits = reason.strip_prefix(OWNER_PREFIX)?;
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+/// True only if `kill(pid, 0)` reports no such process (EPERM counts as alive).
+fn pid_dead(pid: u32) -> bool {
+    let Ok(p) = i32::try_from(pid) else {
+        return false;
+    };
+    if p == 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only probes for existence.
+    let r = unsafe { libc::kill(p, 0) };
+    r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+fn list_worktrees(repo: &Path) -> Result<Vec<WtRecord>> {
+    let raw = capture_bytes(git_cmd(repo).args(["worktree", "list", "--porcelain", "-z"]))?;
+    Ok(parse_worktrees(&raw))
+}
+
+/// A base checkout this run created and locked. On drop it is removed only
+/// if still untouched (see [`Worktree::remove`]); otherwise it is kept.
 struct Worktree<'a> {
     repo: &'a Path,
     dir: PathBuf,
+    commit: String,
+}
+
+impl<'a> Worktree<'a> {
+    /// Adds a locked, detached checkout of `rev` at `dir`. The guard exists
+    /// only if git succeeded. `dir` must be physical (canonical parent).
+    fn add(repo: &'a Path, dir: &Path, rev: &str) -> Result<Self> {
+        let commit =
+            capture(git_cmd(repo).args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")]))?;
+        validate_sha(&commit)?;
+        capture_bytes(
+            git_cmd(repo)
+                .args(["worktree", "add", "--detach", "--lock", "--reason"])
+                .arg(format!("nav-xtask pid={}", std::process::id()))
+                .arg(dir)
+                .arg(&commit),
+        )?;
+        Ok(Worktree {
+            repo,
+            dir: dir.to_path_buf(),
+            commit,
+        })
+    }
+
+    /// Non-forced removal; errors if any check says the checkout is not
+    /// exactly as `add` left it.
+    fn remove(&self) -> Result<()> {
+        let recs = list_worktrees(self.repo)?;
+        let rec = recs
+            .iter()
+            .find(|r| r.path.as_os_str() == self.dir.as_os_str())
+            .context("no longer registered")?;
+        let want = format!("nav-xtask pid={}", std::process::id());
+        if rec.lock.as_deref() != Some(want.as_bytes()) {
+            bail!("lock changed");
+        }
+        if !rec.detached || rec.head.as_deref() != Some(self.commit.as_str()) {
+            bail!("HEAD moved");
+        }
+        let status = capture_bytes(git_cmd(&self.dir).args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=all",
+        ]))?;
+        if !status.is_empty() {
+            bail!("has local changes");
+        }
+        let files = capture_bytes(git_cmd(&self.dir).args(["ls-files", "-v", "-z"]))?;
+        if files
+            .split(|b| *b == 0)
+            .any(|e| matches!(e.first(), Some(b) if b.is_ascii_lowercase() || *b == b'S'))
+        {
+            bail!("has hidden changes");
+        }
+        capture_bytes(
+            git_cmd(self.repo)
+                .args(["worktree", "unlock"])
+                .arg(&self.dir),
+        )?;
+        let removed = capture_bytes(
+            git_cmd(self.repo)
+                .args(["worktree", "remove"])
+                .arg(&self.dir),
+        );
+        if removed.is_err() {
+            // Keep the owner marker so later runs still report it.
+            let _ = capture_bytes(
+                git_cmd(self.repo)
+                    .args(["worktree", "lock", "--reason", &want])
+                    .arg(&self.dir),
+            );
+        }
+        removed.map(drop)
+    }
 }
 
 impl Drop for Worktree<'_> {
     fn drop(&mut self) {
-        let status = Command::new("git")
-            .current_dir(self.repo)
-            .args(["worktree", "remove", "--force"])
-            .arg(&self.dir)
-            .status();
-        if !matches!(status, Ok(s) if s.success()) {
-            eprintln!("warning: could not remove worktree {}", self.dir.display());
+        if let Err(e) = self.remove() {
+            eprintln!("warning: keeping worktree {:?}: {e:#}", self.dir);
         }
     }
+}
+
+/// Notes for locked, detached checkouts under `roots` whose `nav-xtask`
+/// owner pid is dead. Read-only; roots that do not exist are skipped.
+fn abandoned_notes(repo: &Path, roots: &[&Path]) -> Result<Vec<String>> {
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    let mut notes = Vec::new();
+    for rec in list_worktrees(repo)? {
+        let dead = rec.detached
+            && rec
+                .lock
+                .as_deref()
+                .and_then(owner_pid)
+                .is_some_and(pid_dead);
+        if dead
+            && roots
+                .iter()
+                .any(|r| rec.path.starts_with(r) && rec.path != *r)
+        {
+            notes.push(format!(
+                "note: leftover worktree {:?} from a run that is gone; it may hold local work (ignored files, new commits), so inspect it before unlocking and removing it",
+                rec.path
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+/// Prints a note per abandoned checkout under `roots`; never removes anything.
+fn report_abandoned(repo: &Path, roots: &[&Path]) -> Result<()> {
+    for n in abandoned_notes(repo, roots)? {
+        println!("{n}");
+    }
+    Ok(())
+}
+
+/// Runs `cmd`, failing with its stderr on nonzero exit; returns raw stdout.
+fn capture_bytes(cmd: &mut Command) -> Result<Vec<u8>> {
+    let out = cmd.output().with_context(|| format!("spawning {cmd:?}"))?;
+    if !out.status.success() {
+        bail!(
+            "{cmd:?} failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+/// The repository root of `dir`, rejecting a path that is not valid UTF-8 or
+/// that contains a newline.
+pub fn repo_root(dir: &Path) -> Result<PathBuf> {
+    parse_root(&capture_bytes(
+        git_cmd(dir).args(["rev-parse", "--show-toplevel"]),
+    )?)
+}
+
+/// Strips one trailing `\n` from `raw`, then requires UTF-8 without newlines.
+fn parse_root(raw: &[u8]) -> Result<PathBuf> {
+    let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let s = std::str::from_utf8(raw).context("repository path is not valid UTF-8")?;
+    if s.contains('\n') {
+        bail!("repository path contains a newline");
+    }
+    Ok(PathBuf::from(s))
+}
+
+/// Fails if `p` is not valid UTF-8 (the output writers are lossy).
+fn require_utf8(what: &str, p: &Path) -> Result<()> {
+    if p.to_str().is_none() {
+        bail!("{what} is not valid UTF-8: {p:?}");
+    }
+    Ok(())
 }
 
 /// Runs `cmd`, failing with its stderr on nonzero exit; returns trimmed stdout.
@@ -64,20 +286,6 @@ pub fn git_cmd(dir: &Path) -> Command {
     cmd
 }
 
-/// Removes worktrees an interrupted run (Ctrl-C skips `Drop`) left under
-/// `ours`, then prunes stale registrations.
-fn remove_stale_worktrees(repo: &Path, ours: &Path) -> Result<()> {
-    let list = git(repo, &["worktree", "list", "--porcelain"])?;
-    for path in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
-        if Path::new(path).starts_with(ours) {
-            println!("note: removing stale worktree {path}");
-            git(repo, &["worktree", "remove", "--force", path])?;
-        }
-    }
-    git(repo, &["worktree", "prune"])?;
-    Ok(())
-}
-
 /// `cargo build --release --locked -p navctl` in `dir` with `target_dir`;
 /// returns the built binary's path.
 fn build_navctl(dir: &Path, target_dir: &Path) -> Result<PathBuf> {
@@ -113,6 +321,8 @@ pub fn resolve_dirs(
             repo.join(format!("target/{default_sub}/{secs}"))
         }
     };
+    require_utf8("target dir", &target_dir)?;
+    require_utf8("out dir", &out_dir)?;
     std::fs::create_dir_all(&out_dir).with_context(|| out_dir.display().to_string())?;
     Ok((target_dir, out_dir))
 }
@@ -122,12 +332,12 @@ pub struct PairSpec<'a> {
     pub repo: &'a Path,
     /// Git revision of the base build.
     pub base_rev: &'a str,
-    /// Receives `navctl-new`, `navctl-base` and the temporary `base-src`.
+    /// Receives `navctl-new`, `navctl-base` and the temporary `base-src-<pid>-<secs>`.
     pub out_dir: &'a Path,
     pub new_target: &'a Path,
     pub base_target: &'a Path,
-    /// Worktrees left under here (or under `out_dir`) by an interrupted run
-    /// are removed first.
+    /// Abandoned worktrees under here (or under `out_dir`) from an
+    /// interrupted run are reported, never removed.
     pub stale_root: &'a Path,
 }
 
@@ -136,37 +346,30 @@ pub struct PairSpec<'a> {
 /// Returns `(base, new)` binary paths.
 pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
     let repo = spec.repo;
-    if !git(repo, &["status", "--porcelain"])?.is_empty() {
+    let git = |args: &[&str]| capture(git_cmd(repo).args(args));
+    if !git(&["status", "--porcelain"])?.is_empty() {
         println!("note: working tree is dirty; the new build includes uncommitted changes");
     }
-    let new_rev = git(repo, &["rev-parse", "--short", "HEAD"])?;
+    let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
     println!("new: HEAD {new_rev} (working tree)");
     let navctl_new = spec.out_dir.join("navctl-new");
     let built = build_navctl(repo, spec.new_target)?;
     std::fs::copy(&built, &navctl_new).context("copying new navctl")?;
 
-    remove_stale_worktrees(repo, spec.stale_root)?;
-    remove_stale_worktrees(repo, spec.out_dir)?;
+    report_abandoned(repo, &[spec.stale_root, spec.out_dir])?;
     if spec.base_rev.starts_with("origin/") {
-        git(repo, &["fetch", "origin"])?;
+        git(&["fetch", "origin"])?;
     }
-    let base_rev = git(repo, &["rev-parse", "--short", spec.base_rev])?;
-    println!("base: {} ({base_rev})", spec.base_rev);
     let navctl_base = spec.out_dir.join("navctl-base");
-    let wt = Worktree {
-        repo,
-        dir: spec.out_dir.join("base-src"),
-    };
-    git(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            &wt.dir.to_string_lossy(),
-            spec.base_rev,
-        ],
-    )?;
+    let dir = std::fs::canonicalize(spec.out_dir)
+        .with_context(|| spec.out_dir.display().to_string())?
+        .join(format!(
+            "base-src-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
+        ));
+    let wt = Worktree::add(repo, &dir, spec.base_rev)?;
+    println!("base: {} ({})", spec.base_rev, wt.commit);
     let built = build_navctl(&wt.dir, spec.base_target)?;
     std::fs::copy(&built, &navctl_base).context("copying base navctl")?;
     Ok((navctl_base, navctl_new))

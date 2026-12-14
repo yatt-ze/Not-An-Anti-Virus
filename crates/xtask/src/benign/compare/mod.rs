@@ -2,14 +2,14 @@
 //! plus git checkouts, with a base and a new navctl and gates the diff with
 //! the corpus rules (§11.1b).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 
 use super::fetch::{blob_path, bundle_path, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
-use crate::build::{build_pair, git, resolve_dirs, PairSpec};
+use crate::build::{build_pair, repo_root, resolve_dirs, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
 use crate::corpus::diff::{self, gate_exit, REGRESSION_EXIT};
 use crate::corpus::parse;
@@ -154,7 +154,7 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
         println!("no item could be staged; nothing to scan");
         return Ok(ExitCode::from(REGRESSION_EXIT));
     }
-    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    let repo = repo_root(Path::new("."))?;
     let (target_dir, out_dir) = resolve_dirs(&repo, o.out_dir, "xtask-benign")?;
     let (navctl_base, navctl_new) = build_pair(&PairSpec {
         repo: &repo,
