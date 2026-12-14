@@ -58,3 +58,14 @@ fn all_lists_every_value() {
         assert_eq!(index(c), i);
     }
 }
+
+/// An `evaluated_at` past `SystemTime`'s range is an error, not a panic.
+#[test]
+fn huge_timestamp_rejected() {
+    let json = r#"{"completeness":"complete","confidence":"high","engine_version":"0.4.0","evaluated_at":18446744073709551615,"path":"/a","recommendation":"no-action","schema_version":1,"score":0,"signals":[]}"#;
+    let err = serde_json::from_str::<ScanResult>(json).unwrap_err();
+    assert!(
+        err.to_string().contains("evaluated_at out of range"),
+        "{err}"
+    );
+}
