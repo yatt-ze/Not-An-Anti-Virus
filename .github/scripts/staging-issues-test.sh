@@ -80,7 +80,10 @@ queue 2 "false closed false"
 queue 3 "true open false"
 run skip "$(printf 'Fixes #1\nCloses #2\nResolves #3')"
 check "exit 0" [ "$status" = 0 ]
-for n in 1 2 3; do check "#$n skipped" not_labelled "$n"; done
+for n in 1 2 3; do
+  check "#$n looked up" [ "$(lookups "$n")" = 1 ]
+  check "#$n skipped" not_labelled "$n"
+done
 
 case_dir missing
 queue 4 404
