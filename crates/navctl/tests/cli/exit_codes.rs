@@ -289,8 +289,9 @@ fn navctl_args(args: &[&str]) -> Output {
 /// #594: an invalid command line exits 4 with clap's message on stderr, never a verdict code.
 #[test]
 fn usage_error_exit() {
-    let cases: [&[&str]; 7] = [
+    let cases: [&[&str]; 8] = [
         &["scan", "--max-files", "invalid", "."],
+        &["scan", "--json", "--max-files", "invalid", "."],
         &["rules", "test", "--max-total-bytes", "invalid", "."],
         &["scan"],
         &["scan", "--bogus", "."],

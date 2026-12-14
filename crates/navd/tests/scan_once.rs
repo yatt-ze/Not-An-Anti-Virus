@@ -289,7 +289,12 @@ fn run_navd(args: &[&str]) -> Output {
 /// #594: an invalid command line exits 4, never a verdict code; help and version exit 0.
 #[test]
 fn usage_error_exit() {
-    let cases: [&[&str]; 3] = [&["scan-once"], &["scan-once", "--bogus", "x"], &["--bogus"]];
+    let cases: [&[&str]; 4] = [
+        &["scan-once"],
+        &["scan-once", "--json"],
+        &["scan-once", "--bogus", "x"],
+        &["--bogus"],
+    ];
     for args in cases {
         let out = run_navd(args);
         assert_eq!(out.status.code(), Some(4), "{args:?}");

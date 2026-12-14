@@ -455,7 +455,8 @@ fn check_json() {
 fn json_needs_check() {
     let fx = Fx::new("json-alone");
     let o = fx.cmd(&["update", "--json"]).output_retry().unwrap();
-    assert!(!o.status.success());
+    assert_eq!(o.status.code(), Some(4));
+    assert_eq!(out(&o), "");
     assert!(err(&o).contains("--check"), "{}", err(&o));
 }
 
