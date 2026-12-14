@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
 
-use super::fetch::{blob_path, bundle_path, git_step, PIN_REF};
+use super::fetch::{blob_path, bundle_path, check_blob, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
 use crate::malware::{Problem, Report};
 
@@ -116,6 +116,7 @@ fn unpack(item: &Item, cache: &Path, dir: &Path) -> Result<(), Problem> {
     if !blob.is_file() {
         return Err(Problem::Fail("not in the cache".into()));
     }
+    check_blob(item, &blob)?;
     let blob = std::path::absolute(&blob).context("reading current directory")?;
     match item.kind {
         Kind::Dmg => {
@@ -162,7 +163,7 @@ fn unpack(item: &Item, cache: &Path, dir: &Path) -> Result<(), Problem> {
 
 /// Unpacks each item from `cache` into `out/<id>/`, one line per item, and
 /// lists the prepared ones in `out/index.tsv` as `id<TAB>category<TAB>kind`.
-/// The cache is trusted: `fetch` has already hashed it.
+/// Each cached file is re-hashed first; a corrupt one fails its item.
 pub fn prepare(items: &[&Item], cache: &Path, out: &Path) -> Result<Report> {
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     let mut report = Report::default();

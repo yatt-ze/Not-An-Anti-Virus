@@ -184,7 +184,7 @@ fn name_path(r: Result<(), Problem>, path: &Path) -> Result<(), Problem> {
 }
 
 /// Hashes the cached `blob` against the item's recorded `sha256` and `bytes`.
-fn check_blob(item: &Item, blob: &Path) -> Result<(), Problem> {
+pub(super) fn check_blob(item: &Item, blob: &Path) -> Result<(), Problem> {
     let m = file_digest(blob)?;
     if Some(&m.sha256) != item.sha256.as_ref() || Some(m.bytes) != item.bytes {
         return Err(Problem::Fail(format!(
