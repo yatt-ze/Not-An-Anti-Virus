@@ -5,6 +5,8 @@
 # libFuzzer names its own, so same-named vectors (bomb.in, Info.plist)
 # don't overwrite each other. Fails if a required seed set is missing.
 set -euo pipefail
+scratch=$(mktemp -d)
+trap 'rm -rf -- "${scratch}"' EXIT
 # Fails if no sources are named, so a vanished seed set is caught even
 # when a restored corpus already holds inputs for the target.
 seed() {
@@ -14,20 +16,22 @@ seed() {
     return 1
   fi
   mkdir -p "fuzz/corpus/${target}"
+  local f sum
   for f in "$@"; do
-    cp -- "$f" "fuzz/corpus/${target}/$(sha1sum < "$f" | cut -c1-40)"
+    # A separate assignment, so a failed hash stops the script.
+    sum=$(sha1sum < "$f" | cut -c1-40)
+    [[ ${#sum} -eq 40 ]] || { echo "${f}: no SHA-1" >&2; return 1; }
+    cp -- "$f" "fuzz/corpus/${target}/${sum}"
   done
   echo "${target}: $(find "fuzz/corpus/${target}" -type f | wc -l) inputs"
 }
 # Sets `files` to the NUL-separated paths `find "$@"` prints. Reads a
 # file, not a process substitution, so a find error stops the script.
 find_files() {
-  local list
-  list=$(mktemp)
+  local list="${scratch}/files"
   find "$@" > "${list}"
   files=()
   while IFS= read -r -d '' f; do files+=("$f"); done < "${list}"
-  rm -f -- "${list}"
 }
 # Fixture groups are optional sources: a group with no file of this
 # kind is fine. The formats/ globs below are required, and `cp` fails
@@ -36,12 +40,14 @@ group_files() {
   find_files fixtures/benign fixtures/suspicious -mindepth 2 -maxdepth 2 -type f -name "$1" -print0
 }
 # The multi-block vectors exceed bzip2's -max_len; these fit it.
-small=$(mktemp -d)
+small="${scratch}/bzip2"
+mkdir "${small}"
 python3 -I fuzz/seeds/gen_bzip2_small.py "${small}"
 seed bzip2 fixtures/formats/bzip2/*.in "${small}"/*.in
 # The inflate target tries raw deflate, zlib and gzip on each input.
 seed inflate fixtures/formats/inflate/*.in fixtures/formats/gzip/*.in
-cpio=$(mktemp -d)
+cpio="${scratch}/cpio"
+mkdir "${cpio}"
 python3 -I fuzz/seeds/gen_cpio_structural.py "${cpio}"
 seed parse_cpio fixtures/formats/cpio/*.cpio "${cpio}"/*.cpio
 group_files '*.pkg'
