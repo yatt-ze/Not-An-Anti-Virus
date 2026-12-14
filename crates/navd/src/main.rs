@@ -38,8 +38,22 @@ enum Command {
     },
 }
 
+/// Prints clap's message for `err`; exits 0 for `--help`/`--version`, else 4 (§8).
+fn usage_exit(err: clap::Error) -> ExitCode {
+    let _ = err.print();
+    if err.use_stderr() {
+        nav_core::exit_code(nav_core::OPERATIONAL_ERROR)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => return usage_exit(err),
+    };
+    match cli.command {
         None => {
             daemon::run();
             ExitCode::SUCCESS

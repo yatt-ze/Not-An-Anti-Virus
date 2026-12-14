@@ -7,7 +7,7 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
-**Changelog from v1.123 (2026-12-14):** §8: an invalid command line exits 4 (operational error) in `navctl`, not 2 (#594). The argument parser exited with its own usage code, 2, which §8 reserves for a high-risk verdict, so a script reading the documented table took a typo for a high-risk finding. `--help` and the top-level `--version` still exit 0.
+**Changelog from v1.123 (2026-12-14):** §8: an invalid command line exits 4 (operational error) in `navctl` and `navd`, not 2 (#594). The argument parser exited with its own usage code, 2, which §8 reserves for a high-risk verdict, so a script reading the documented table took a typo for a high-risk finding. `--help` and the top-level `--version` still exit 0.
 
 ---
 
