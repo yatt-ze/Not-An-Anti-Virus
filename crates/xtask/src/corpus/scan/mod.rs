@@ -271,7 +271,7 @@ fn run_chunk(
     let stderr = String::from_utf8_lossy(&output.stderr);
     // A directory or bundle target ends in a summary, a file does not (§8).
     let folder = std::fs::metadata(&chunk.path).is_ok_and(|m| m.is_dir());
-    let outcome = chunk_outcome(code, folder, &output.stdout);
+    let outcome = chunk_outcome(code, &chunk.path, folder, &output.stdout);
 
     let mut s = sink.lock().unwrap();
     // A failed chunk's stdout stays out of `out`: a half-written line would
@@ -324,10 +324,16 @@ const SUMMARY_SINCE: u64 = 2;
 /// Judges a chunk from navctl's exit `code` (`None`: killed by a signal) and
 /// `stdout`. Exits 0–3 are verdicts, valid only if the output is UTF-8 and
 /// every line starting with `{` passes [`parse_line`], with at least one
-/// object and nothing after the summary. From [`SUMMARY_SINCE`] a `folder`
-/// (directory or bundle) target, or any output of several rows, needs a
-/// summary, and the summary must be well-formed and count the rows.
-pub(crate) fn chunk_outcome(code: Option<i32>, folder: bool, stdout: &[u8]) -> Outcome {
+/// object, one schema version and nothing after the summary. From
+/// [`SUMMARY_SINCE`] output needs a summary unless it is one row for
+/// `target` itself (a plain file); a `folder` (directory or bundle) always
+/// needs one, and the summary must be well-formed and count the rows.
+pub(crate) fn chunk_outcome(
+    code: Option<i32>,
+    target: &Path,
+    folder: bool,
+    stdout: &[u8],
+) -> Outcome {
     let failed = |why: String| Outcome {
         files: 0,
         failure: Some(why),
@@ -338,7 +344,7 @@ pub(crate) fn chunk_outcome(code: Option<i32>, folder: bool, stdout: &[u8]) -> O
     let Ok(text) = std::str::from_utf8(stdout) else {
         return failed("output is not UTF-8".into());
     };
-    let (mut rows, mut newest, mut summary) = (0u64, 0, None);
+    let (mut rows, mut version, mut summary, mut sole) = (0u64, 0, None, None);
     for (i, line) in text.lines().enumerate() {
         let (n, line) = (i + 1, line.trim());
         if !line.starts_with('{') {
@@ -347,19 +353,31 @@ pub(crate) fn chunk_outcome(code: Option<i32>, folder: bool, stdout: &[u8]) -> O
         if summary.is_some() {
             return failed(format!("line {n}: output after the target summary"));
         }
-        match parse_line(line) {
+        let (v, parsed) = match parse_line(line) {
+            Ok(p) => p,
             Err(e) => return failed(format!("line {n}: {e:#}")),
-            Ok((v, Line::Row(_))) => (rows, newest) = (rows + 1, newest.max(v)),
-            Ok((v, Line::Summary(s))) => (summary, newest) = (Some((v, s)), newest.max(v)),
+        };
+        if version != 0 && v != version {
+            return failed(format!("line {n}: schema_version {v} after {version}"));
+        }
+        version = v;
+        match parsed {
+            Line::Row(r) => (rows, sole) = (rows + 1, Some(r.path)),
+            Line::Summary(s) => summary = Some(s),
         }
     }
     let problem = match summary {
         None if rows == 0 => Some("no JSON output".to_string()),
-        None if newest >= SUMMARY_SINCE && (folder || rows > 1) => {
+        // A mounted image's member rows (`image!member`) need a summary too.
+        None if version >= SUMMARY_SINCE
+            && (folder
+                || rows > 1
+                || sole.is_some_and(|p| p.to_string_lossy() != target.to_string_lossy())) =>
+        {
             Some("no target summary".to_string())
         }
         None => None,
-        Some((v, s)) => summary_problem(v, &s, rows),
+        Some(s) => summary_problem(version, &s, rows),
     };
     match problem {
         Some(why) => failed(why),

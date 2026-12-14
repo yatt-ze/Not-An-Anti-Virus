@@ -32,12 +32,12 @@ const ROW: &str = r#"{"schema_version":1,"path":"/a","score":0,"confidence":"low
 const SUMMARY_1: &str = r#"{"schema_version":1,"kind":"directory","files":1}"#;
 
 fn outcome(code: Option<i32>, stdout: &str) -> Outcome {
-    chunk_outcome(code, false, stdout.as_bytes())
+    chunk_outcome(code, Path::new("/a"), false, stdout.as_bytes())
 }
 
 /// [`outcome`] for a directory or bundle target.
 fn folder_outcome(stdout: &str) -> Outcome {
-    chunk_outcome(Some(0), true, stdout.as_bytes())
+    chunk_outcome(Some(0), Path::new("/a"), true, stdout.as_bytes())
 }
 
 /// [`ROW`] at schema version 2.
@@ -152,14 +152,30 @@ fn bad_rows_fail() {
 }
 
 #[test]
+fn member_row_needs_summary() {
+    let member = row_v2().replace("\"/a\"", "\"/a!x\"");
+    assert_eq!(why(outcome(Some(0), &member)), "no target summary");
+    let summary = r#"{"schema_version":2,"kind":"disk-image","files":1}"#;
+    assert_eq!(outcome(Some(0), &format!("{member}\n{summary}")), ok(1));
+}
+
+#[test]
+fn mixed_versions_fail() {
+    let mixed = format!("{}\n{ROW}\n", row_v2());
+    assert!(why(outcome(Some(0), &mixed)).contains("schema_version 1 after 2"));
+}
+
+#[test]
 fn bad_utf8_fails() {
     let mut bytes = format!("{ROW}\n").into_bytes();
     bytes.extend(b"{\"a\":\"\xff\"}\n");
-    assert!(chunk_outcome(Some(0), false, &bytes).failure.is_some());
+    assert!(chunk_outcome(Some(0), Path::new("/a"), false, &bytes)
+        .failure
+        .is_some());
     // Invalid bytes on a line that is not an object still abort the reader.
     let mut bytes = format!("{ROW}\n").into_bytes();
     bytes.extend(b"note \xff\n");
-    let why = chunk_outcome(Some(0), false, &bytes).failure;
+    let why = chunk_outcome(Some(0), Path::new("/a"), false, &bytes).failure;
     assert_eq!(why.as_deref(), Some("output is not UTF-8"));
 }
 
@@ -185,7 +201,8 @@ mod stub {
     /// `part*`: a row, a cut-off line, exit 4. `trunc*`, `flat*`, `file*`: a
     /// v2 row and no summary. `thin*`: a v2 object missing `ScanResult`
     /// fields. `newer*`: a row of an unsupported schema version. `utf8*`: a
-    /// row, then an invalid byte.
+    /// row, then an invalid byte. `image*`: a v2 `image!m` member row and no
+    /// summary. `huge*`: a row whose timestamp overflows `SystemTime`.
     fn stub(dir: &Path, name: &str, fail_bad: bool) -> PathBuf {
         let bad = if fail_bad { "exit 4" } else { "row; exit 0" };
         let script = format!(
@@ -209,6 +226,8 @@ case "$(basename "$last")" in
   thin*) echo '{{"schema_version":2,"path":"/x"}}'; exit 0;;
   newer*) row | sed 's/"schema_version":1/"schema_version":99/'; exit 0;;
   utf8*) row; printf '\377\n'; exit 0;;
+  image*) row | sed -e 's/"schema_version":1/"schema_version":2/' -e 's/","score/!m","score/'; exit 0;;
+  huge*) row | sed 's/"evaluated_at":0/"evaluated_at":18446744073709551615/'; exit 0;;
 esac
 "#
         );
@@ -232,12 +251,13 @@ esac
     }
 
     /// A plan over real paths in `root`: `file*` names are regular files, the
-    /// rest directories; `flat*` ones are not recursive.
+    /// rest directories (`image*`, `huge*` files too); `flat*` ones are not
+    /// recursive.
     fn plan_in(root: &Path, names: &[&str]) -> Plan {
         std::fs::create_dir_all(root).unwrap();
         let chunk = |n: &&str| {
             let path = root.join(n);
-            if n.starts_with("file") {
+            if ["file", "image", "huge"].iter().any(|p| n.starts_with(p)) {
                 std::fs::write(&path, "x").unwrap();
             } else {
                 std::fs::create_dir_all(&path).unwrap();
@@ -395,12 +415,14 @@ esac
     /// out of `<out>`.
     #[test]
     fn same_loss_both_sides() {
-        let names = ["ok1", "trunc1", "thin1", "flat1", "newer1", "utf8_1"];
+        let names = [
+            "ok1", "trunc1", "thin1", "flat1", "newer1", "utf8_1", "image1", "huge1",
+        ];
         let (root, s, kept, text, code) = run_loss(&names);
         assert_eq!(code, ExitCode::from(2));
         for (side, label) in [("base", 0), ("new", 1)] {
             assert_eq!(kept[label], [root.join("ok1")]);
-            assert_eq!(s[label].failed, 5);
+            assert_eq!(s[label].failed, 7);
             for name in &names[1..] {
                 let line = format!("navctl ({side}) failed on {}\n", root.join(name).display());
                 assert!(text.contains(&line), "{text}");
