@@ -305,7 +305,11 @@ cargo xtask corpus compare            # or pass your own roots
 ```
 
 `cargo xtask corpus scan` and `cargo xtask corpus diff` run the two halves
-separately.
+separately. `corpus scan` exits 2 if navctl failed on a chunk (an exit code
+outside 0–3, or output that isn't complete scan JSON), and `corpus compare`
+then lists `navctl (base|new) failed on <path>` in `diff.txt` and exits 2.
+A failed chunk's output is left out of the JSONL (see `<out>.err`), so
+`corpus diff` on two scans can't see that loss: check both scans' exit codes.
 
 Maintainers can also run a benchmark against 100 real macOS malware samples
 (`cargo xtask malware vm`). Samples are only ever fetched and scanned inside a

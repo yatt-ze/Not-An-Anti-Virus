@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 
+use super::parse::{parse_line, Line};
 use super::plan::{plan, Chunk, Plan};
 use super::Tuning;
 
@@ -67,11 +68,29 @@ pub struct Target<'a> {
 #[derive(Debug, Default)]
 pub struct Summary {
     pub files: usize,
-    /// Chunks that exited outside 0–3 (including death by signal).
+    /// Chunks that exited outside 0–3 (including death by signal) or whose
+    /// output failed [`chunk_outcome`]'s check.
     pub failed: usize,
     /// The paths of those chunks.
     pub failed_paths: Vec<PathBuf>,
     pub with_stderr: usize,
+}
+
+/// One `navctl (base|new) failed on <path>` line per failed chunk, labelling
+/// `summaries` by position (base first).
+pub fn failure_lines(summaries: &[Summary]) -> String {
+    let mut text = String::new();
+    for (s, which) in summaries.iter().zip(["base", "new"]) {
+        for p in &s.failed_paths {
+            text.push_str(&format!("navctl ({which}) failed on {}\n", p.display()));
+        }
+    }
+    text
+}
+
+/// Whether no chunk failed in any of `summaries`.
+pub fn all_clean(summaries: &[Summary]) -> bool {
+    summaries.iter().all(|s| s.failed == 0)
 }
 
 struct Sink {
@@ -82,8 +101,8 @@ struct Sink {
 }
 
 /// Runs every chunk of `planned` with each target's navctl, back to back per
-/// chunk so the builds see the same files. Appends each run's stdout to the
-/// target's `out` and failure/stderr records to `<out>.err`.
+/// chunk so the builds see the same files. Appends each accepted run's stdout
+/// to the target's `out` and failure/stderr records to `<out>.err`.
 pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Vec<Summary>> {
     let start = Instant::now();
     let total = planned.chunks.len();
@@ -250,37 +269,144 @@ fn run_chunk(
         .with_context(|| format!("running {}", navctl.display()))?;
     let code = output.status.code();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let objects: Vec<&[u8]> = output
-        .stdout
-        .split(|&b| b == b'\n')
-        .filter(|l| l.first() == Some(&b'{'))
-        .collect();
-    // Only the last object can be the target summary (§8).
-    let summary = objects.last().is_some_and(|l| super::parse::is_summary(l));
-    let files = objects.len() - usize::from(summary);
+    // A directory or bundle target ends in a summary, a file does not (§8).
+    let folder = std::fs::metadata(&chunk.path).is_ok_and(|m| m.is_dir());
+    let outcome = chunk_outcome(code, &chunk.path, folder, &output.stdout);
 
     let mut s = sink.lock().unwrap();
-    s.out.write_all(&output.stdout)?;
-    if !output.stdout.is_empty() && !output.stdout.ends_with(b"\n") {
-        s.out.write_all(b"\n")?;
+    // A failed chunk's stdout stays out of `out`: a half-written line would
+    // stop the JSONL parser before the report is written.
+    if outcome.failure.is_none() {
+        s.out.write_all(&output.stdout)?;
+        if !output.stdout.is_empty() && !output.stdout.ends_with(b"\n") {
+            s.out.write_all(b"\n")?;
+        }
+        s.summary.files += outcome.files;
     }
-    s.summary.files += files;
-    // 0–3 are verdicts; 4, other codes and signals mean navctl itself failed.
-    let failed = !matches!(code, Some(0..=3));
     let has_stderr = !stderr.trim().is_empty();
-    if failed || has_stderr {
-        s.summary.failed += usize::from(failed);
-        if failed {
+    if outcome.failure.is_some() || has_stderr {
+        if outcome.failure.is_some() {
+            s.summary.failed += 1;
             s.summary.failed_paths.push(chunk.path.clone());
         }
         s.summary.with_stderr += usize::from(has_stderr);
         let code = code.map_or_else(|| "signal".to_string(), |c| c.to_string());
+        let why = match &outcome.failure {
+            Some(why) => format!(
+                "why: {why}; stdout: {} bytes discarded\n",
+                output.stdout.len()
+            ),
+            None => String::new(),
+        };
         writeln!(
             s.err,
-            "path: {}\nexit: {code}\nstderr: {}\n",
+            "path: {}\nexit: {code}\n{why}stderr: {}\n",
             chunk.path.display(),
             stderr.trim_end()
         )?;
     }
     Ok(())
 }
+
+/// What one navctl run on a chunk produced.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Outcome {
+    /// Per-file result lines, excluding the target summary.
+    pub files: usize,
+    /// Why the run counts as failed, if it does.
+    pub failure: Option<String>,
+}
+
+/// First schema version whose folder and bundle scans always end with the
+/// target summary and whose summary is complete (§8).
+const SUMMARY_SINCE: u64 = 2;
+
+/// Judges a chunk from navctl's exit `code` (`None`: killed by a signal) and
+/// `stdout`. Exits 0–3 are verdicts, valid only if the output is UTF-8 and
+/// every line starting with `{` passes [`parse_line`], with at least one
+/// object, one schema version and nothing after the summary. From
+/// [`SUMMARY_SINCE`] output needs a summary unless it is one row for
+/// `target` itself (a plain file); a `folder` (directory or bundle) always
+/// needs one, and the summary must be well-formed and count the rows.
+pub(crate) fn chunk_outcome(
+    code: Option<i32>,
+    target: &Path,
+    folder: bool,
+    stdout: &[u8],
+) -> Outcome {
+    let failed = |why: String| Outcome {
+        files: 0,
+        failure: Some(why),
+    };
+    if !matches!(code, Some(0..=3)) {
+        return failed("exit code".into());
+    }
+    let Ok(text) = std::str::from_utf8(stdout) else {
+        return failed("output is not UTF-8".into());
+    };
+    let (mut rows, mut version, mut summary, mut sole) = (0u64, 0, None, None);
+    for (i, line) in text.lines().enumerate() {
+        let (n, line) = (i + 1, line.trim());
+        if !line.starts_with('{') {
+            continue;
+        }
+        if summary.is_some() {
+            return failed(format!("line {n}: output after the target summary"));
+        }
+        let (v, parsed) = match parse_line(line) {
+            Ok(p) => p,
+            Err(e) => return failed(format!("line {n}: {e:#}")),
+        };
+        if version != 0 && v != version {
+            return failed(format!("line {n}: schema_version {v} after {version}"));
+        }
+        version = v;
+        match parsed {
+            Line::Row(r) => (rows, sole) = (rows + 1, Some(r.path)),
+            Line::Summary(s) => summary = Some(s),
+        }
+    }
+    let problem = match summary {
+        None if rows == 0 => Some("no JSON output".to_string()),
+        // A mounted image's member rows (`image!member`) need a summary too.
+        None if version >= SUMMARY_SINCE
+            && (folder
+                || rows > 1
+                || sole.is_some_and(|p| p.to_string_lossy() != target.to_string_lossy())) =>
+        {
+            Some("no target summary".to_string())
+        }
+        None => None,
+        Some(s) => summary_problem(version, &s, rows),
+    };
+    match problem {
+        Some(why) => failed(why),
+        None => Outcome {
+            files: rows as usize,
+            failure: None,
+        },
+    }
+}
+
+/// Why a target summary of schema `version` is invalid for `rows` rows. A
+/// v1 summary may omit `files`; later ones need a known `kind` and `files`.
+fn summary_problem(version: u64, summary: &serde_json::Value, rows: u64) -> Option<String> {
+    let files = summary.get("files");
+    if version >= SUMMARY_SINCE {
+        let kind = summary.get("kind").and_then(|k| k.as_str());
+        if !matches!(kind, Some("directory" | "bundle" | "disk-image")) {
+            return Some("invalid target summary".into());
+        }
+    }
+    match files {
+        None if version < SUMMARY_SINCE => None,
+        Some(n) if n.as_u64() == Some(rows) => None,
+        _ => Some(format!(
+            "summary counts {} files, output has {rows}",
+            files.map_or("no".to_string(), |n| n.to_string())
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

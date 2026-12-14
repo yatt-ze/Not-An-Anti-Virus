@@ -205,7 +205,9 @@ mod system_time_secs {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
         let secs = u64::deserialize(d)?;
-        Ok(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        UNIX_EPOCH
+            .checked_add(std::time::Duration::from_secs(secs))
+            .ok_or_else(|| serde::de::Error::custom("evaluated_at out of range"))
     }
 }
 

@@ -6,6 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 
+use super::diff::DiffReport;
+use super::scan::Summary;
 use super::{diff, parse, scan, CompareArgs};
 use crate::build::{build_pair, repo_root, resolve_dirs, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
@@ -37,10 +39,22 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
             out: &new_jsonl,
         },
     ];
-    scan::run(&targets, &planned, args.tuning.jobs)?;
+    let summaries = scan::run(&targets, &planned, args.tuning.jobs)?;
 
     let report = diff::diff(&parse::load(&base_jsonl)?, &parse::load(&new_jsonl)?);
-    let text = diff::render(&report, false);
+    let (text, code) = finish(&report, &summaries);
     write_report(&out_dir, "diff.txt", &text)?;
-    Ok(report.exit_code())
+    Ok(code)
 }
+
+/// The `diff.txt` text and exit status: the diff, then a line per failed
+/// chunk. Exit 2 unless the diff passes and no chunk failed on either build.
+pub(super) fn finish(report: &DiffReport, summaries: &[Summary]) -> (String, ExitCode) {
+    let mut text = diff::render(report, false);
+    text.push_str(&scan::failure_lines(summaries));
+    let code = diff::gate_exit(scan::all_clean(summaries) && report.passed());
+    (text, code)
+}
+
+#[cfg(test)]
+mod tests;

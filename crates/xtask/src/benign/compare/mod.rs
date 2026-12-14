@@ -14,7 +14,7 @@ use crate::compare_tail::{warm_up, write_report};
 use crate::corpus::diff::{self, gate_exit, REGRESSION_EXIT};
 use crate::corpus::parse;
 use crate::corpus::plan::{Chunk, Plan};
-use crate::corpus::scan::{run as scan, Target};
+use crate::corpus::scan::{all_clean, failure_lines, run as scan, Target};
 use crate::malware::Problem;
 use crate::tmp::{unique_name, Cleanup};
 
@@ -182,13 +182,9 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
     for (id, why) in &failed {
         text.push_str(&format!("not staged: {id}: {why}\n"));
     }
-    for (s, which) in summaries.iter().zip(["base", "new"]) {
-        for p in &s.failed_paths {
-            text.push_str(&format!("navctl ({which}) failed on {}\n", p.display()));
-        }
-    }
+    text.push_str(&failure_lines(&summaries));
     write_report(&out_dir, "report.txt", &text)?;
-    let clean = failed.is_empty() && summaries.iter().all(|s| s.failed == 0);
+    let clean = failed.is_empty() && all_clean(&summaries);
     Ok(gate_exit(clean && report.passed()))
 }
 

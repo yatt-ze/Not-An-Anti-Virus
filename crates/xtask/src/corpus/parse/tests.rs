@@ -15,8 +15,8 @@ fn skips_target_summary() {
     let summary = r#"{"schema_version":1,"target":"/d","kind":"directory","files":1}"#;
     let rs = parse_jsonl(format!("{LINE}\n{summary}\n").as_bytes()).unwrap();
     assert_eq!(rs.len(), 1);
-    assert!(is_summary(summary.as_bytes()));
-    assert!(!is_summary(LINE.as_bytes()));
+    assert!(matches!(parse_line(summary), Ok((1, Line::Summary(_)))));
+    assert!(matches!(parse_line(LINE), Ok((1, Line::Row(_)))));
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn accepts_every_known_version() {
 fn rejects_newer_schema_version() {
     let newer = format!("\"schema_version\":{}", SCAN_JSON_SCHEMA_VERSION + 1);
     let bad = LINE.replace("\"schema_version\":1", &newer);
-    let err = parse_jsonl(bad.as_bytes()).unwrap_err().to_string();
+    let err = format!("{:#}", parse_jsonl(bad.as_bytes()).unwrap_err());
     assert!(err.contains("schema_version"), "{err}");
 }
 
