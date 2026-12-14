@@ -67,7 +67,8 @@ pub struct Target<'a> {
 #[derive(Debug, Default)]
 pub struct Summary {
     pub files: usize,
-    /// Chunks that exited outside 0–3 (including death by signal).
+    /// Chunks that exited outside 0–3 (including death by signal) or whose
+    /// output failed [`chunk_outcome`]'s check.
     pub failed: usize,
     /// The paths of those chunks.
     pub failed_paths: Vec<PathBuf>,
@@ -99,8 +100,8 @@ struct Sink {
 }
 
 /// Runs every chunk of `planned` with each target's navctl, back to back per
-/// chunk so the builds see the same files. Appends each run's stdout to the
-/// target's `out` and failure/stderr records to `<out>.err`.
+/// chunk so the builds see the same files. Appends each accepted run's stdout
+/// to the target's `out` and failure/stderr records to `<out>.err`.
 pub fn run(targets: &[Target], planned: &Plan, jobs: Option<usize>) -> Result<Vec<Summary>> {
     let start = Instant::now();
     let total = planned.chunks.len();
@@ -267,39 +268,100 @@ fn run_chunk(
         .with_context(|| format!("running {}", navctl.display()))?;
     let code = output.status.code();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let objects: Vec<&[u8]> = output
-        .stdout
-        .split(|&b| b == b'\n')
-        .filter(|l| l.first() == Some(&b'{'))
-        .collect();
-    // Only the last object can be the target summary (§8).
-    let summary = objects.last().is_some_and(|l| super::parse::is_summary(l));
-    let files = objects.len() - usize::from(summary);
+    let outcome = chunk_outcome(code, &output.stdout);
 
     let mut s = sink.lock().unwrap();
-    s.out.write_all(&output.stdout)?;
-    if !output.stdout.is_empty() && !output.stdout.ends_with(b"\n") {
-        s.out.write_all(b"\n")?;
+    // A failed chunk's stdout stays out of `out`: a half-written line would
+    // stop the JSONL parser before the report is written.
+    if outcome.failure.is_none() {
+        s.out.write_all(&output.stdout)?;
+        if !output.stdout.is_empty() && !output.stdout.ends_with(b"\n") {
+            s.out.write_all(b"\n")?;
+        }
+        s.summary.files += outcome.files;
     }
-    s.summary.files += files;
-    // 0–3 are verdicts; 4, other codes and signals mean navctl itself failed.
-    let failed = !matches!(code, Some(0..=3));
     let has_stderr = !stderr.trim().is_empty();
-    if failed || has_stderr {
-        s.summary.failed += usize::from(failed);
-        if failed {
+    if outcome.failure.is_some() || has_stderr {
+        if outcome.failure.is_some() {
+            s.summary.failed += 1;
             s.summary.failed_paths.push(chunk.path.clone());
         }
         s.summary.with_stderr += usize::from(has_stderr);
         let code = code.map_or_else(|| "signal".to_string(), |c| c.to_string());
+        let why = match &outcome.failure {
+            Some(why) => format!(
+                "why: {why}; stdout: {} bytes discarded\n",
+                output.stdout.len()
+            ),
+            None => String::new(),
+        };
         writeln!(
             s.err,
-            "path: {}\nexit: {code}\nstderr: {}\n",
+            "path: {}\nexit: {code}\n{why}stderr: {}\n",
             chunk.path.display(),
             stderr.trim_end()
         )?;
     }
     Ok(())
+}
+
+/// What one navctl run on a chunk produced.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Outcome {
+    /// Per-file result lines, excluding the target summary.
+    pub files: usize,
+    /// Why the run counts as failed, if it does.
+    pub failure: Option<String>,
+}
+
+/// Judges a chunk from navctl's exit `code` (`None`: killed by a signal) and
+/// `stdout`. Exits 0–3 are verdicts, valid only if every line starting with
+/// `{` (after trimming, as the JSONL parser reads it) is a JSON object and
+/// there is at least one, and a summary's `files` (when present) matches the
+/// rows before it; anything else is a failure.
+pub(crate) fn chunk_outcome(code: Option<i32>, stdout: &[u8]) -> Outcome {
+    let failed = |why: String| Outcome {
+        files: 0,
+        failure: Some(why),
+    };
+    if !matches!(code, Some(0..=3)) {
+        return failed("exit code".into());
+    }
+    let mut objects = Vec::new();
+    for (i, line) in stdout.split(|&b| b == b'\n').enumerate() {
+        let line = line.trim_ascii();
+        if line.first() != Some(&b'{') {
+            continue;
+        }
+        if !serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|v| v.is_object()) {
+            return failed(format!("malformed JSON on line {}", i + 1));
+        }
+        objects.push(line);
+    }
+    if objects.is_empty() {
+        return failed("no JSON output".into());
+    }
+    // Only the last object can be the target summary (§8).
+    let last = objects.last().expect("objects is not empty");
+    let summary = super::parse::is_summary(last);
+    let files = objects.len() - usize::from(summary);
+    // A summary that counts more or fewer files than the output holds means
+    // lines were lost.
+    if summary {
+        let counted = serde_json::from_slice::<serde_json::Value>(last)
+            .ok()
+            .and_then(|v| v.get("files")?.as_u64());
+        if counted.is_some_and(|n| n != files as u64) {
+            return failed(format!(
+                "summary counts {} files, output has {files}",
+                counted.unwrap_or_default()
+            ));
+        }
+    }
+    Outcome {
+        files,
+        failure: None,
+    }
 }
 
 #[cfg(test)]

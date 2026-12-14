@@ -49,7 +49,7 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
 
 /// The `diff.txt` text and exit status: the diff, then a line per failed
 /// chunk. Exit 2 unless the diff passes and no chunk failed on either build.
-fn finish(report: &DiffReport, summaries: &[Summary]) -> (String, ExitCode) {
+pub(super) fn finish(report: &DiffReport, summaries: &[Summary]) -> (String, ExitCode) {
     let mut text = diff::render(report, false);
     text.push_str(&scan::failure_lines(summaries));
     let code = diff::gate_exit(scan::all_clean(summaries) && report.passed());
