@@ -100,3 +100,37 @@ fn stages_downloads_and_checkouts() {
     stage(&items, &cache, &root).unwrap();
     assert!(!root.join("d/stale").exists());
 }
+
+/// #590: a cached file whose digest or size doesn't match its record is not
+/// staged; it is reported as a failure, which makes the run unclean.
+#[test]
+fn corrupt_cache_not_staged() {
+    let t = TempDir::new("benign-stage-corrupt");
+    let cache = t.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut text = String::new();
+    // (id, bytes stored, bytes recorded, size recorded)
+    for (id, stored, recorded, size) in [
+        ("ok", "good", "good", 4),
+        ("dig", "evil", "want", 4),
+        ("size", "sized", "sized", 6),
+    ] {
+        let src = t.path().join(id);
+        std::fs::write(&src, recorded).unwrap();
+        let sha = file_digest(&src).unwrap().sha256;
+        std::fs::write(cache.join(&sha), stored).unwrap();
+        text += &format!("[[item]]\nid = \"{id}\"\ncategory = \"drm\"\nkind = \"pkg\"\nurl = \"https://e.com/{id}.pkg\"\nsha256 = \"{sha}\"\nbytes = {size}\n\n");
+    }
+    let manifest = Manifest::parse(&text).unwrap();
+    let items: Vec<&Item> = manifest.items.iter().collect();
+    let root = t.path().join("stage");
+    let (plan, failed) = stage(&items, &cache, &root).unwrap();
+
+    assert_eq!(plan.chunks.len(), 1);
+    assert_eq!(plan.chunks[0].path, root.join("ok/ok.pkg"));
+    let ids: Vec<&str> = failed.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(ids, ["dig", "size"]);
+    assert!(failed.iter().all(|(_, why)| why.contains("corrupt")));
+    assert!(!root.join("dig/dig.pkg").exists());
+    assert!(!root.join("size/size.pkg").exists());
+}

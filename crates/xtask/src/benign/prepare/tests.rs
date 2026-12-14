@@ -118,3 +118,36 @@ fn unpacks_zip_with_ditto() {
     assert_eq!(r.ok, 1, "{:?}", r.failures);
     assert!(out.join("app-1/files/Foo.app/Contents/x").is_file());
 }
+
+/// #590: a cached file whose bytes don't match its record fails its item and
+/// leaves no output, even where an earlier run prepared it.
+#[test]
+fn corrupt_cache_fails() {
+    let t = TempDir::new("benign-prep-corrupt");
+    let cache = t.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let put = |sha: &str, bytes: &str| std::fs::write(cache.join(sha), bytes).unwrap();
+    let [good, dig, size] = ["good", "want", "sized"].map(|b| hex(&Sha256::digest(b)));
+    put(&good, "good");
+    put(&dig, "want");
+    put(&size, "sized");
+    let item = |id: &str, sha: &str, bytes: u64| {
+        format!("[[item]]\nid = \"{id}\"\ncategory = \"drm\"\nkind = \"script\"\nurl = \"https://e.com/{id}.sh\"\nsha256 = \"{sha}\"\nbytes = {bytes}\n\n")
+    };
+    // `size` records one byte too many for its (correct) content.
+    let text = item("ok", &good, 4) + &item("dig", &dig, 4) + &item("size", &size, 6);
+    let (r, out) = prep(&t, &text);
+    assert_eq!((r.ok, r.failed), (2, 1), "{:?}", r.failures);
+    assert!(out.join("dig/dig.sh").is_file());
+
+    put(&dig, "evil"); // same length, different bytes
+    let (r, out) = prep(&t, &text);
+    assert_eq!((r.ok, r.failed), (1, 2), "{:?}", r.failures);
+    for (id, why) in &r.failures {
+        assert!(why.contains("corrupt"), "{id}: {why}");
+    }
+    assert!(!out.join("dig/dig.sh").exists());
+    assert!(!out.join("size/size.sh").exists());
+    let index = std::fs::read_to_string(out.join("index.tsv")).unwrap();
+    assert_eq!(index, "ok\tdrm\tscript\n");
+}

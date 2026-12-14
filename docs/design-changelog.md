@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.124 (2026-12-14):** §11.1b: `benign compare` and `benign prepare` re-hash each cached download against the manifest before staging or unpacking it (#590). `fetch` already reported a corrupt cache entry, but the VM scripts carry on past its exit 2 so that `compare` can account for missing items, and the staging steps only checked that the file existed, so the wrong bytes were scanned as the item. A corrupt entry is now left out and fails the comparison even when both builds agree. Vendor drift is unchanged.
+
+---
+
 **Changelog from v1.123 (2026-12-14):** §8: an invalid command line exits 4 (operational error) in `navctl` and `navd`, not 2 (#594). The argument parser exited with its own usage code, 2, which §8 reserves for a high-risk verdict, so a script reading the documented table took a typo for a high-risk finding. `--help` and the top-level `--version` still exit 0.
 
 ---

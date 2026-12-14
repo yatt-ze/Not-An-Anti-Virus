@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 
-use super::fetch::{blob_path, bundle_path, git_step, PIN_REF};
+use super::fetch::{blob_path, bundle_path, check_blob, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
 use crate::build::{build_pair, repo_root, resolve_dirs, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
@@ -79,6 +79,7 @@ fn link_or_copy(src: &Path, dest: &Path) -> Result<()> {
 /// Stages each item under `root/<id>/` (downloads as published, git
 /// checkouts without `.git`) and returns one chunk per staged item plus
 /// `(id, reason)` for items that could not be staged. Disk images are mounted.
+/// A cached download is re-hashed first; a corrupt one is a failure.
 pub fn stage(items: &[&Item], cache: &Path, root: &Path) -> Result<(Plan, Vec<(String, String)>)> {
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     let mut plan = Plan {
@@ -110,12 +111,14 @@ pub fn stage(items: &[&Item], cache: &Path, root: &Path) -> Result<(Plan, Vec<(S
                 let blob = blob_path(cache, h);
                 let dest = dir.join(published_name(item));
                 if blob.is_file() {
-                    link_or_copy(&blob, &dest)
-                        .map(|()| Chunk {
-                            path: dest,
-                            recursive: false,
-                        })
-                        .map_err(Into::into)
+                    check_blob(item, &blob).and_then(|()| {
+                        link_or_copy(&blob, &dest)
+                            .map(|()| Chunk {
+                                path: dest,
+                                recursive: false,
+                            })
+                            .map_err(Into::into)
+                    })
                 } else {
                     Err(Problem::Fail("not in the cache".into()))
                 }
