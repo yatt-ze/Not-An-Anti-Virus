@@ -26,6 +26,7 @@ lookup() {
 
 # The commit-to-PR link can lag the push, so retry before giving up.
 for try in 1 2 3 4; do
+  # shellcheck disable=SC2016 # $ENV.SHA is jq's, not the shell's
   pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '[.[] | select(.merge_commit_sha == $ENV.SHA
          and .base.ref == "staging" and .merged_at != null)][0] // empty')
   [ -n "$pr" ] && break

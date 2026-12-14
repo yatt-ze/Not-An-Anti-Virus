@@ -56,6 +56,7 @@ check() { # check DESCRIPTION COMMAND...
 }
 labelled() { grep -q "^issue edit $1 --add-label fixed-in-staging" "$STUB/calls"; }
 lookups() { grep -c "^api repos/o/r/issues/$1 " "$STUB/calls" || true; }
+not_commented() { ! grep -q "^issue comment $1 " "$STUB/calls"; }
 not_labelled() { ! grep -qE "^issue (edit|comment) $1 " "$STUB/calls"; }
 case_dir() {
   STUB="$tmp/$1"
@@ -137,7 +138,7 @@ queue 2 "false open false"
 FAIL_EDIT=1 run write-fails "$(printf 'Fixes #1\nFixes #2')"
 check "exit 1" [ "$status" = 1 ]
 check "error names #1" grep -q "^::error::#1: labelling failed" "$STUB/out"
-check "#1 not commented" sh -c '! grep -q "^issue comment 1 " "$STUB/calls"'
+check "#1 not commented" not_commented 1
 check "#2 still labelled" labelled 2
 
 if [ "$fails" -gt 0 ]; then
