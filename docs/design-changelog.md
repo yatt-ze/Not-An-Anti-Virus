@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.123 (2026-12-14):** §8: an invalid command line exits 4 (operational error) in `navctl` and `navd`, not 2 (#594). The argument parser exited with its own usage code, 2, which §8 reserves for a high-risk verdict, so a script reading the documented table took a typo for a high-risk finding. `--help` and the top-level `--version` still exit 0.
+
+---
+
 **Changelog from v1.122 (2026-12-13):** §2.1: symlink-safe file access (`ScanRoot`, which opens and lists files beneath a held directory without following a symlink, §11.7) moves from the rest of the engine into the rule API, as `engine::context::beneath` (#570). `ScanContext` loads its file through a `ScanRoot` and keeps it to re-check the file's identity after a tool run, so the rule API needed it and the type sat on the wrong side of the line. It is visible to the engine only, not to rules or helpers, which still read files only through their context. `cargo xtask arch` now has no allowed exceptions.
 
 ---

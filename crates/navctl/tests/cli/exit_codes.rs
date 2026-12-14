@@ -278,3 +278,42 @@ fn empty_dir_indeterminate() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["files"], 0);
 }
+
+fn navctl_args(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_navctl"))
+        .args(args)
+        .output()
+        .expect("navctl spawns")
+}
+
+/// #594: an invalid command line exits 4 with clap's message on stderr, never a verdict code.
+#[test]
+fn usage_error_exit() {
+    let cases: [&[&str]; 8] = [
+        &["scan", "--max-files", "invalid", "."],
+        &["scan", "--json", "--max-files", "invalid", "."],
+        &["rules", "test", "--max-total-bytes", "invalid", "."],
+        &["scan"],
+        &["scan", "--bogus", "."],
+        &[],
+        &["rules"],
+        &["--bogus"],
+    ];
+    for args in cases {
+        let out = navctl_args(args);
+        assert_eq!(out.status.code(), Some(4), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?} wrote stdout");
+        assert!(!out.stderr.is_empty(), "{args:?} has no diagnostic");
+    }
+}
+
+/// #594: explicit help and the version still exit 0, on stdout.
+#[test]
+fn help_version_exit() {
+    let cases: [&[&str]; 4] = [&["--help"], &["-V"], &["--version"], &["scan", "--help"]];
+    for args in cases {
+        let out = navctl_args(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(!out.stdout.is_empty(), "{args:?} printed nothing");
+    }
+}
