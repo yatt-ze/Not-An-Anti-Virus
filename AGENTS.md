@@ -177,7 +177,8 @@ it with `--no-verify` — fix the failure instead.
 - Before calling a score-moving change merge-ready, run
   `cargo xtask corpus compare` (real-machine benign corpus vs `origin/main`)
   and put the summary in the PR. Exit 2 means a file's recommendation or
-  completeness got worse, or a file went missing — explain or fix it
+  completeness got worse, a file went missing, or navctl failed on a
+  chunk (named in `diff.txt`) — explain or fix it
   (exit 1 is the tool itself failing).
 
 ## Scope discipline
