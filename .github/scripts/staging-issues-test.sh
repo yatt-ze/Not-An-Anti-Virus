@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Runs staging-issues.sh against a stub gh (#603). Needs bash and jq; no network.
+set -eu
+script="$(cd "$(dirname "$0")" && pwd)/staging-issues.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/bin"
+
+# The stub logs each call to $STUB/calls. An issue lookup pops the next reply
+# from $STUB/issue-N: an HTTP status (503, 404, 410), "timeout", or a
+# "pr state labelled" line.
+cat >"$tmp/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >>"$STUB/calls"
+case "$1 $2" in
+  "api repos/o/r/commits/"*)
+    jq -cn --arg body "$PR_BODY" '{number: 7, body: $body}' ;;
+  "api repos/o/r/issues/"*)
+    queue="$STUB/issue-${2##*/}"
+    reply=$(head -n 1 "$queue")
+    tail -n +2 "$queue" >"$queue.rest" && mv "$queue.rest" "$queue"
+    case "$reply" in
+      404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      410) echo "gh: This issue was deleted (HTTP 410)" >&2; exit 1 ;;
+      503) echo "gh: Service Unavailable (HTTP 503)" >&2; exit 1 ;;
+      timeout) echo "Get \"https://api.github.com/\": net/http: request canceled" >&2; exit 1 ;;
+      # shellcheck disable=SC2086 # split "pr state labelled" into fields
+      *) printf '%s\t%s\t%s\n' $reply ;;
+    esac ;;
+  "issue edit"|"issue comment") ;;
+  *) echo "stub gh: unexpected: $*" >&2; exit 99 ;;
+esac
+STUB
+chmod +x "$tmp/bin/gh"
+
+fails=0
+# run NAME BODY: runs the script with the issue queues already in $STUB.
+run() {
+  name=$1
+  set +e
+  PATH="$tmp/bin:$PATH" GH_REPO=o/r SHA=abc PR_BODY=$2 RETRY_DELAY=0 \
+    "$script" >"$STUB/out" 2>&1
+  status=$?
+  set -e
+}
+check() { # check DESCRIPTION COMMAND...
+  if ! "${@:2}"; then
+    echo "FAIL $name: $1"
+    sed 's/^/  | /' "$STUB/out"
+    fails=$((fails + 1))
+  fi
+}
+labelled() { grep -q "^issue edit $1 --add-label fixed-in-staging" "$STUB/calls"; }
+not_labelled() { ! grep -q "^issue edit $1 " "$STUB/calls"; }
+case_dir() {
+  STUB="$tmp/$1"
+  export STUB
+  mkdir "$STUB"
+  : >"$STUB/calls"
+}
+queue() { # queue ISSUE REPLY...
+  printf '%s\n' "${@:2}" >"$STUB/issue-$1"
+}
+
+case_dir open
+queue 5 "false open false"
+run open "Fixes #5"
+check "exit 0" [ "$status" = 0 ]
+check "labelled" labelled 5
+check "commented" grep -q "^issue comment 5 --body Fixed in staging by #7" "$STUB/calls"
+
+case_dir skip
+queue 1 "false open true"
+queue 2 "false closed false"
+queue 3 "true open false"
+run skip "$(printf 'Fixes #1\nCloses #2\nResolves #3')"
+check "exit 0" [ "$status" = 0 ]
+for n in 1 2 3; do check "#$n skipped" not_labelled "$n"; done
+
+case_dir missing
+queue 4 404
+run missing "Fixes #4"
+check "exit 0" [ "$status" = 0 ]
+check "says not found" grep -q "^#4: not found" "$STUB/out"
+check "not labelled" not_labelled 4
+
+if [ "$fails" -gt 0 ]; then
+  echo "$fails staging-issues check(s) failed"
+  exit 1
+fi
+echo "staging-issues: all cases pass"

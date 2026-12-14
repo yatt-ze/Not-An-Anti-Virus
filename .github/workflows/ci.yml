@@ -111,7 +111,8 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
-      - run: shellcheck install.sh
+      - run: shellcheck install.sh .github/scripts/*.sh
+      - run: .github/scripts/staging-issues-test.sh
 
   test:
     name: clippy + test (${{ matrix.os }})
