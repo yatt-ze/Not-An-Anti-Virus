@@ -293,13 +293,35 @@ jobs:
         working-directory: crates/nav-core
         run: |
           set -euo pipefail
+          # Fails if no sources are named, so a vanished seed set is caught even
+          # when a restored corpus already holds inputs for the target.
           seed() {
             local target=$1; shift
+            if (( $# == 0 )); then
+              echo "${target}: no seed sources found" >&2
+              return 1
+            fi
             mkdir -p "fuzz/corpus/${target}"
             for f in "$@"; do
               cp -- "$f" "fuzz/corpus/${target}/$(sha1sum < "$f" | cut -c1-40)"
             done
             echo "${target}: $(find "fuzz/corpus/${target}" -type f | wc -l) inputs"
+          }
+          # Sets `files` to the NUL-separated paths `find "$@"` prints. Reads a
+          # file, not a process substitution, so a find error stops the script.
+          find_files() {
+            local list
+            list=$(mktemp)
+            find "$@" > "${list}"
+            files=()
+            while IFS= read -r -d '' f; do files+=("$f"); done < "${list}"
+            rm -f -- "${list}"
+          }
+          # Fixture groups are optional sources: a group with no file of this
+          # kind is fine. The formats/ globs below are required, and `cp` fails
+          # on an unmatched one.
+          group_files() {
+            find_files fixtures/benign fixtures/suspicious -mindepth 2 -maxdepth 2 -type f -name "$1" -print0
           }
           # The multi-block vectors exceed bzip2's -max_len; these fit it.
           small=$(mktemp -d)
@@ -310,19 +332,21 @@ jobs:
           cpio=$(mktemp -d)
           python3 -I fuzz/seeds/gen_cpio_structural.py "${cpio}"
           seed parse_cpio fixtures/formats/cpio/*.cpio "${cpio}"/*.cpio
-          seed parse_xar fixtures/formats/xar/*.xar fixtures/formats/xar/*.pkg fixtures/{benign,suspicious}/*/*.pkg
-          seed parse_zip fixtures/formats/zip/*.zip fixtures/{benign,suspicious}/*/*.zip
-          seed parse_png fixtures/formats/png/*.png fixtures/{benign,suspicious}/*/*.png
-          plists=()
-          while IFS= read -r -d '' f; do plists+=("$f"); done \
-            < <(find fixtures -path fixtures/formats -prune -o -name '*.plist' -print0)
-          seed parse_plist "${plists[@]}"
+          group_files '*.pkg'
+          seed parse_xar fixtures/formats/xar/*.xar fixtures/formats/xar/*.pkg ${files[@]+"${files[@]}"}
+          group_files '*.zip'
+          seed parse_zip fixtures/formats/zip/*.zip ${files[@]+"${files[@]}"}
+          group_files '*.png'
+          seed parse_png fixtures/formats/png/*.png ${files[@]+"${files[@]}"}
+          find_files fixtures -path fixtures/formats -prune -o -name '*.plist' -print0
+          seed parse_plist ${files[@]+"${files[@]}"}
           seed parse_der_entitlements fixtures/formats/der_entitlements/*.der
           # Mach-O by magic (thin 32/64-bit either endian, fat 32/64), not by
           # name. Java .class shares cafebabe; its bytes 4-7 are a version
           # (>= 45) where a fat header has a small arch count.
           machos=()
-          while IFS= read -r -d '' f; do
+          find_files fixtures -path fixtures/formats -prune -o -type f -print0
+          for f in ${files[@]+"${files[@]}"}; do
             head8=$(od -An -tx1 -N8 "$f" | tr -d ' \n')
             case "${head8:0:8}" in
               feedface|cefaedfe|feedfacf|cffaedfe) machos+=("$f") ;;
@@ -332,8 +356,8 @@ jobs:
                 fi
                 ;;
             esac
-          done < <(find fixtures -path fixtures/formats -prune -o -type f -print0)
-          seed parse_macho "${machos[@]}"
+          done
+          seed parse_macho ${machos[@]+"${machos[@]}"}
       # Built once up front so fuzzing time isn't spent compiling.
       - name: build fuzz targets
         working-directory: crates/nav-core
