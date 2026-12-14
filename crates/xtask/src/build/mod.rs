@@ -149,12 +149,20 @@ impl<'a> Worktree<'a> {
                 .args(["worktree", "unlock"])
                 .arg(&self.dir),
         )?;
-        capture_bytes(
+        let removed = capture_bytes(
             git_cmd(self.repo)
                 .args(["worktree", "remove"])
                 .arg(&self.dir),
-        )?;
-        Ok(())
+        );
+        if removed.is_err() {
+            // Keep the owner marker so later runs still report it.
+            let _ = capture_bytes(
+                git_cmd(self.repo)
+                    .args(["worktree", "lock", "--reason", &want])
+                    .arg(&self.dir),
+            );
+        }
+        removed.map(drop)
     }
 }
 
@@ -187,7 +195,7 @@ fn abandoned_notes(repo: &Path, roots: &[&Path]) -> Result<Vec<String>> {
                 .any(|r| rec.path.starts_with(r) && rec.path != *r)
         {
             notes.push(format!(
-                "note: abandoned worktree {:?} (its run is gone); unlock it, then remove it with git worktree",
+                "note: leftover worktree {:?} from a run that is gone; it may hold local work (ignored files, new commits), so inspect it before unlocking and removing it",
                 rec.path
             ));
         }
@@ -324,7 +332,7 @@ pub struct PairSpec<'a> {
     pub repo: &'a Path,
     /// Git revision of the base build.
     pub base_rev: &'a str,
-    /// Receives `navctl-new`, `navctl-base` and the temporary `base-src-<pid>`.
+    /// Receives `navctl-new`, `navctl-base` and the temporary `base-src-<pid>-<secs>`.
     pub out_dir: &'a Path,
     pub new_target: &'a Path,
     pub base_target: &'a Path,
@@ -338,10 +346,11 @@ pub struct PairSpec<'a> {
 /// Returns `(base, new)` binary paths.
 pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
     let repo = spec.repo;
-    if !git(repo, &["status", "--porcelain"])?.is_empty() {
+    let git = |args: &[&str]| capture(git_cmd(repo).args(args));
+    if !git(&["status", "--porcelain"])?.is_empty() {
         println!("note: working tree is dirty; the new build includes uncommitted changes");
     }
-    let new_rev = git(repo, &["rev-parse", "--short", "HEAD"])?;
+    let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
     println!("new: HEAD {new_rev} (working tree)");
     let navctl_new = spec.out_dir.join("navctl-new");
     let built = build_navctl(repo, spec.new_target)?;
@@ -349,15 +358,18 @@ pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
 
     report_abandoned(repo, &[spec.stale_root, spec.out_dir])?;
     if spec.base_rev.starts_with("origin/") {
-        git(repo, &["fetch", "origin"])?;
+        git(&["fetch", "origin"])?;
     }
-    let base_rev = git(repo, &["rev-parse", "--short", spec.base_rev])?;
-    println!("base: {} ({base_rev})", spec.base_rev);
     let navctl_base = spec.out_dir.join("navctl-base");
     let dir = std::fs::canonicalize(spec.out_dir)
         .with_context(|| spec.out_dir.display().to_string())?
-        .join(format!("base-src-{}", std::process::id()));
+        .join(format!(
+            "base-src-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
+        ));
     let wt = Worktree::add(repo, &dir, spec.base_rev)?;
+    println!("base: {} ({})", spec.base_rev, wt.commit);
     let built = build_navctl(&wt.dir, spec.base_target)?;
     std::fs::copy(&built, &navctl_base).context("copying base navctl")?;
     Ok((navctl_base, navctl_new))

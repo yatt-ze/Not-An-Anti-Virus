@@ -1,4 +1,7 @@
+use std::process::Stdio;
+
 use super::*;
+use crate::test_util::{git as tgit, TempDir};
 
 #[test]
 fn refs_are_per_run() {
@@ -6,10 +9,6 @@ fn refs_are_per_run() {
     assert_eq!(n, "refs/xtask-malware-vm/7/new");
     assert_eq!(b, "refs/xtask-malware-vm/7/base");
 }
-
-use std::process::Stdio;
-
-use crate::test_util::{git as tgit, TempDir};
 
 fn pid_marker(pid: u32) -> String {
     format!("nav-xtask pid={pid}")
@@ -403,4 +402,41 @@ fn resolve_rejects_bytes() {
     assert!(!plain.exists());
     let kept = std::fs::read_to_string(sibling.join("warmup.jsonl.err")).unwrap();
     assert_eq!(kept, "keep");
+}
+
+/// A dead run's checkout holding an ignored file or a new commit gets a
+/// note that asks for inspection, not plain removal advice.
+#[test]
+fn leftover_note_cautious() {
+    let t = TempDir::new("leftover");
+    let repo = mk_repo(&t, "repo");
+    let out = mk_out(&t, "out");
+    let (ign, moved) = (out.join("ignored"), out.join("moved"));
+    mk_marked(&repo, &ign, &pid_marker(dead_pid()));
+    mk_marked(&repo, &moved, &pid_marker(dead_pid()));
+    let exclude = tgit(&ign, &["rev-parse", "--git-path", "info/exclude"]);
+    std::fs::write(ign.join(&exclude), "keep.me\n").unwrap();
+    std::fs::write(ign.join("keep.me"), "work\n").unwrap();
+    tgit(
+        &moved,
+        &["commit", "--quiet", "--allow-empty", "-m", "local"],
+    );
+
+    let notes = abandoned_notes(&repo, &[&out]).unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    for n in &notes {
+        assert!(n.contains("inspect it before"), "{n}");
+    }
+    assert!(ign.join("keep.me").exists() && moved.exists());
+}
+
+/// Every git call in `build_pair` goes through `git_cmd`, which must drop
+/// the caller's repository variables.
+#[test]
+fn git_cmd_strips() {
+    let cmd = git_cmd(Path::new("."));
+    let envs: Vec<_> = cmd.get_envs().collect();
+    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
+    }
 }
