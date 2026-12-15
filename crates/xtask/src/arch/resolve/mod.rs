@@ -6,6 +6,7 @@ mod collect;
 mod tokens;
 mod walk;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,9 @@ pub const MACRO: u8 = 4;
 pub const UNRESOLVED: &str = "re-export does not resolve";
 /// Diagnostic for `#[path]` modules and `include!`.
 pub const UNSUPPORTED: &str = "unsupported: #[path]/include!";
+
+/// A crate-relative module or item path.
+type Segs = Vec<String>;
 
 /// Longest re-export chain followed before it counts as unresolved.
 const MAX_HOPS: usize = 16;
@@ -120,6 +124,8 @@ pub struct Crate {
     /// Extern-prelude names for the crate itself (`extern crate self as x;`
     /// in lib.rs): `x::..` and `::x::..` name the root from any module.
     extern_self: BTreeSet<String>,
+    /// Modules each module-level glob imports, keyed (module, glob index).
+    glob_cache: RefCell<BTreeMap<(Segs, usize), Vec<Segs>>>,
     files: Vec<(PathBuf, Vec<String>, syn::File)>,
 }
 
@@ -146,6 +152,7 @@ impl Crate {
         let mut krate = Crate {
             mods: BTreeMap::new(),
             extern_self: BTreeSet::new(),
+            glob_cache: RefCell::new(BTreeMap::new()),
             files: Vec::new(),
         };
         let mut exported = Vec::new();
@@ -378,17 +385,31 @@ impl Crate {
         st: &mut State,
     ) -> Vec<Vec<String>> {
         let k = (key.to_vec(), gi);
-        if st.busy.contains(&k) {
-            return Vec::new();
+        let modules = |found: Vec<Res>| -> Vec<Vec<String>> {
+            found
+                .into_iter()
+                .filter(|r| r.end == End::Module)
+                .filter_map(|r| r.hops.last().cloned())
+                .collect()
+        };
+        if !scope.locals.is_empty() {
+            if st.busy.contains(&k) {
+                return Vec::new();
+            }
+            st.busy.push(k);
+            let found = self.resolve(scope, &g.path, st);
+            st.busy.pop();
+            return modules(found);
         }
-        st.busy.push(k);
-        let found = self.resolve(scope, &g.path, st);
-        st.busy.pop();
+        // A module frame's glob targets are fixed: resolve each once, with an
+        // empty entry standing for "in progress" to cut cycles.
+        if let Some(done) = self.glob_cache.borrow().get(&k) {
+            return done.clone();
+        }
+        self.glob_cache.borrow_mut().insert(k.clone(), Vec::new());
+        let found = modules(self.resolve(scope, &g.path, &mut State::default()));
+        self.glob_cache.borrow_mut().insert(k, found.clone());
         found
-            .into_iter()
-            .filter(|r| r.end == End::Module)
-            .filter_map(|r| r.hops.last().cloned())
-            .collect()
     }
 
     /// `n` through a glob of module `q`, for `importer`: nothing if absent.

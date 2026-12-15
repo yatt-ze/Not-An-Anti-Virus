@@ -964,6 +964,37 @@ fn extern_prelude() {
     assert!(run_on(&[lib, (TARGET, external)]).is_empty());
 }
 
+/// Many unrelated globs in one module resolve each bare name without
+/// re-resolving every other glob (no factorial blow-up).
+#[test]
+fn many_globs() {
+    let std: String = [
+        "cmp",
+        "fmt",
+        "io",
+        "mem",
+        "ops",
+        "collections",
+        "sync",
+        "path",
+    ]
+    .map(|m| format!("use std::{m}::*;\n"))
+    .concat();
+    let calls: String = (0..40).map(|i| format!("    name{i}();\n")).collect();
+    let src = format!(
+        "{std}use crate::engine::scan::*;\nuse crate::model::*;\nuse crate::formats::*;\n\
+         fn f() {{\n{calls}    pick();\n    x();\n    b();\n}}\n"
+    );
+    assert_eq!(
+        edges(&[SCAN_PICK, (TARGET, &src)]),
+        [pair(
+            "crate::engine::scan::pick via crate::rules::default_ruleset",
+            PICKS
+        )]
+        .into()
+    );
+}
+
 /// A glob sees only bindings visible to the importer: engine::scan's
 /// private alias doesn't reach engine::target, so `pick` is the other glob's.
 #[test]
