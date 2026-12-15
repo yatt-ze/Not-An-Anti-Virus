@@ -285,7 +285,10 @@ impl Crate {
             },
             name => {
                 let mut found = self.lookup_scope(scope, name, st);
-                if self.extern_self.contains(name) {
+                // The extern prelude names a crate: only as a path's first
+                // segment, and only if no scope binding of that type shadows it.
+                let shadowed = found.iter().any(|r| r.ns == 0 || r.ns & TYPE != 0);
+                if !rest.is_empty() && !shadowed && self.extern_self.contains(name) {
                     found.push(module_res(Vec::new()));
                 }
                 if found.is_empty() {

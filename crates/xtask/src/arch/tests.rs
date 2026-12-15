@@ -1018,6 +1018,18 @@ fn extern_prelude() {
     let external = "fn f() { ::std::mem::drop(1); ::other::rules::default_ruleset(); \
                     other::rules::default_ruleset(); }\n";
     assert!(run_on(&[lib, (TARGET, external)]).is_empty());
+    let value = "fn id(nav: usize) -> usize { nav }\n";
+    assert!(run_on(&[lib, (TARGET, value)]).is_empty());
+    let shadows = [
+        "mod nav { pub mod rules { pub fn default_ruleset() {} } }\n\
+         fn f() { nav::rules::default_ruleset(); }\n",
+        "fn f() { mod nav { pub mod rules { pub fn default_ruleset() {} } }\n\
+         nav::rules::default_ruleset(); }\n",
+        "use crate::model as nav;\nfn f() { nav::x(); }\n",
+    ];
+    for src in shadows {
+        assert!(run_on(&[lib, (TARGET, src)]).is_empty(), "{src}");
+    }
 }
 
 /// Many unrelated globs in one module resolve each bare name without
