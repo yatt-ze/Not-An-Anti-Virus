@@ -276,6 +276,35 @@ fn skips_test_items() {
     );
 }
 
+/// Code gated on a cfg that needs `test` is skipped at item and statement
+/// level; `not(test)` and `any(test, ..)` code is checked.
+#[test]
+fn test_only_code() {
+    let call = "crate::rules::default_ruleset()";
+    for skipped in [
+        format!("fn f() {{ #[cfg(test)] {call}; }}\n"),
+        format!("fn f() {{ #[cfg(test)] m!({call}); }}\n"),
+        format!("fn f() {{ #[cfg(test)] {{ {call}; }} }}\n"),
+        format!("fn f(x: u8) {{ match x {{ #[cfg(test)] 0 => {call}, _ => () }} }}\n"),
+        format!("#[cfg(all(test, unix))] fn g() {{ {call}; }}\n"),
+        format!("#[cfg(all(unix, all(test)))] fn g() {{ {call}; }}\n"),
+    ] {
+        assert!(run_on(&[(TARGET, &skipped)]).is_empty(), "{skipped}");
+    }
+    for checked in [
+        format!("fn f() {{ {call}; }}\n"),
+        format!("#[cfg(any(test, unix))] fn g() {{ {call}; }}\n"),
+        format!("#[cfg(not(test))] fn g() {{ {call}; }}\n"),
+        format!("fn f() {{ #[cfg(unix)] {call}; }}\n"),
+    ] {
+        assert_eq!(
+            edges(&[(TARGET, &checked)]),
+            [pair(PICK, PICKS)].into(),
+            "{checked}"
+        );
+    }
+}
+
 /// A macro's `$a` use-tree leaf is skipped, and the rest of the group read.
 #[test]
 fn macro_use_group() {

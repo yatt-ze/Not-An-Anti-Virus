@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::ext::IdentExt;
-use syn::{Attribute, Fields, ForeignItem, Item, UseTree, Visibility};
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Expr, Fields, ForeignItem, Item, Meta, Token, UseTree, Visibility};
 
 use super::{Bind, Frame, Glob, Kind, MACRO, TYPE, VALUE};
 
@@ -185,15 +186,45 @@ pub(super) fn item_attrs(item: &Item) -> &[Attribute] {
     }
 }
 
-/// Test-only: `#[cfg(test)]`, or `#[test]` with no `#[cfg_attr]` beside it.
+/// Test-only: a `#[cfg]` that needs `test` (`test`, or `all(.., test, ..)`),
+/// or `#[test]` with no `#[cfg_attr]` beside it.
 pub(super) fn skipped(attrs: &[Attribute]) -> bool {
     let cfg_test = attrs.iter().any(|a| {
         a.path().is_ident("cfg")
-            && matches!(&a.meta, syn::Meta::List(l) if l.tokens.to_string() == "test")
+            && matches!(&a.meta, Meta::List(l) if l.parse_args().is_ok_and(|m: Meta| needs_test(&m)))
     });
     let test_fn = attrs.iter().any(|a| a.path().is_ident("test"))
         && !attrs.iter().any(|a| a.path().is_ident("cfg_attr"));
     cfg_test || test_fn
+}
+
+/// Whether cfg predicate `m` holds only under `test`.
+fn needs_test(m: &Meta) -> bool {
+    match m {
+        Meta::Path(p) => p.is_ident("test"),
+        Meta::List(l) if l.path.is_ident("all") => l
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|args| args.iter().any(needs_test)),
+        _ => false,
+    }
+}
+
+/// An expression's attributes; empty for verbatim tokens.
+pub(super) fn expr_attrs(e: &Expr) -> &[Attribute] {
+    macro_rules! attrs {
+        ($($v:ident),*) => {
+            match e {
+                $(Expr::$v(x) => &x.attrs,)*
+                _ => &[],
+            }
+        };
+    }
+    attrs!(
+        Array, Assign, Async, Await, Binary, Block, Break, Call, Cast, Closure, Const, Continue,
+        Field, ForLoop, Group, If, Index, Infer, Let, Lit, Loop, Macro, Match, MethodCall, Paren,
+        Path, Range, RawAddr, Reference, Repeat, Return, Struct, Try, TryBlock, Tuple, Unary,
+        Unsafe, While, Yield
+    )
 }
 
 /// Under a non-test `#[cfg]`, or any `#[cfg_attr]`.
@@ -215,7 +246,7 @@ pub(super) fn has_path_attr(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("path")
             || (a.path().is_ident("cfg_attr")
-                && matches!(&a.meta, syn::Meta::List(l) if names_path(l.tokens.clone())))
+                && matches!(&a.meta, Meta::List(l) if names_path(l.tokens.clone())))
     })
 }
 

@@ -292,7 +292,20 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     fn visit_stmt(&mut self, s: &'ast Stmt) {
         match s {
             Stmt::Local(l) if skipped(&l.attrs) => {}
+            Stmt::Macro(m) if skipped(&m.attrs) => {}
             _ => visit::visit_stmt(self, s),
+        }
+    }
+
+    fn visit_expr(&mut self, e: &'ast syn::Expr) {
+        if !skipped(collect::expr_attrs(e)) {
+            visit::visit_expr(self, e);
+        }
+    }
+
+    fn visit_arm(&mut self, a: &'ast syn::Arm) {
+        if !skipped(&a.attrs) {
+            visit::visit_arm(self, a);
         }
     }
 
