@@ -82,12 +82,16 @@ fn v2_needs_coverage_flag() {
     }
 }
 
-/// Counts beyond `usize::MAX` in JSON read as 0 rather than panicking.
+/// A count of `u64::MAX` in JSON reads without panicking (the largest count
+/// on 64-bit; 0 where `usize` is narrower).
 #[test]
-fn huge_counts_read() {
+fn max_count_read() {
     let s = r#"{"schema_version":2,"target":"/d","kind":"directory","coverage_complete":false,"subdirs_not_entered":18446744073709551615}"#;
     let t = &parse_scan(s.as_bytes()).unwrap().targets[0];
-    assert!(t.subdirs_not_entered > 0);
+    assert_eq!(
+        t.subdirs_not_entered,
+        usize::try_from(u64::MAX).unwrap_or(0)
+    );
 }
 
 /// `parse_jsonl` still skips a malformed summary; `parse_scan` rejects it.
