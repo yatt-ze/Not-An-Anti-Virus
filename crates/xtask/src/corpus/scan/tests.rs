@@ -306,11 +306,15 @@ esac
     #[test]
     fn busy_help_retried() {
         let dir = TempDir::new("scan-busy-help");
-        let navctl = stub(dir.path(), "navctl", false);
+        // Advertises the budget flags, so a swallowed spawn error (no flags)
+        // can't pass for a recovered one.
+        let navctl = dir.path().join("navctl");
+        std::fs::write(&navctl, "#!/bin/sh\necho '--max-files --max-total-bytes'\n").unwrap();
+        std::fs::set_permissions(&navctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         let release = hold_busy(&navctl);
         let args = unlimited_budget_args(&navctl);
         release.join().unwrap();
-        assert!(args.unwrap().is_empty());
+        assert_eq!(args.unwrap()[0], "--max-files");
     }
 
     #[test]
