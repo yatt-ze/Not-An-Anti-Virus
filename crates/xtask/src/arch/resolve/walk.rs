@@ -357,18 +357,14 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
 
     fn visit_macro(&mut self, m: &'ast Macro) {
-        self.visit_path(&m.path);
-        let last = m.path.segments.last().map(|s| s.ident.to_string());
-        let std_root = m.path.segments.len() == 1
-            || m.path
-                .segments
-                .first()
-                .is_some_and(|s| s.ident == "std" || s.ident == "core");
-        if last.as_deref() == Some("include") && std_root {
+        // A bare `include!` names the prelude macro; paths and aliases to
+        // `std::include` resolve to UNSUPPORTED.
+        if m.path.segments.len() == 1 && m.path.segments[0].ident == "include" {
             let line = m.path.segments[0].ident.span().start().line;
             self.diag(self.module.clone(), line);
             return;
         }
+        self.visit_path(&m.path);
         tokens::body(self, m.tokens.clone());
     }
 }

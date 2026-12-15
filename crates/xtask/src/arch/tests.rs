@@ -835,7 +835,7 @@ fn reexport_cycle() {
 }
 
 /// `#[path]` on a `mod`, also inside (nested) `#[cfg_attr]`, and
-/// `include!` are diagnostics.
+/// `include!`, also through a path or alias, are diagnostics.
 #[test]
 fn path_attr() {
     for src in [
@@ -854,6 +854,30 @@ fn path_attr() {
         diags(&[(TARGET, inc)], TARGET),
         ["!unsupported: #[path]/include! crate::engine::target"]
     );
+    let unsupported = "!unsupported: #[path]/include! crate::engine::target";
+    for src in [
+        "fn f() { std::include!(\"x.rs\"); }\n",
+        "use std::include as splice;\n",
+        "use ::r#core::{r#include as splice};\n",
+    ] {
+        assert_eq!(diags(&[(TARGET, src)], TARGET), [unsupported], "{src}");
+    }
+    // The alias and each invocation through it.
+    let alias = "use core::include as splice;\nfn f() { splice!(\"x.rs\"); }\n";
+    assert_eq!(diags(&[(TARGET, alias)], TARGET), [unsupported; 2]);
+    let reexport = [
+        (TARGET, "pub(crate) use std::include as splice;\n"),
+        (
+            "engine/target/x.rs",
+            "fn f() { super::splice!(\"x.rs\"); }\n",
+        ),
+    ];
+    assert_eq!(
+        diags(&reexport, "engine/target/x.rs"),
+        ["!unsupported: #[path]/include! crate::engine::target"]
+    );
+    let other = "use std::println as say;\nfn f() { say!(\"x\"); std::concat!(\"a\"); }\n";
+    assert!(run_on(&[(TARGET, other)]).is_empty());
 }
 
 /// `#[path]` and `include!` in lib.rs, which has no layer, are still
@@ -873,6 +897,10 @@ fn root_unsupported() {
     assert_eq!(
         unlayered("include!(\"other.rs\");\n"),
         [pair("crate", resolve::UNSUPPORTED)]
+    );
+    assert_eq!(
+        unlayered("use std::include as splice;\nsplice!(\"other.rs\");\n"),
+        vec![pair("crate", resolve::UNSUPPORTED); 2]
     );
     assert!(unlayered("pub use engine::context::ScanContext;\npub use rules::*;\n").is_empty());
 }
