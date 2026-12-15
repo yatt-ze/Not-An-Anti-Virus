@@ -132,11 +132,12 @@ fn v2_summary_strict() {
     let no_files =
         r#"{"schema_version":2,"target":"/a","kind":"directory","coverage_complete":true}"#;
     assert!(why(folder_outcome(&format!("{row}\n{no_files}"))).contains("no files"));
-    let volume = r#"{"schema_version":2,"kind":"volume","files":1}"#;
+    let volume =
+        r#"{"schema_version":2,"target":"/a","kind":"volume","coverage_complete":true,"files":1}"#;
     let bad = why(folder_outcome(&format!("{row}\n{volume}")));
     assert_eq!(bad, "invalid target summary");
-    let text = r#"{"schema_version":2,"kind":"directory","files":"1"}"#;
-    assert!(folder_outcome(&format!("{row}\n{text}")).failure.is_some());
+    let text = r#"{"schema_version":2,"target":"/a","kind":"directory","coverage_complete":true,"files":"1"}"#;
+    assert!(why(folder_outcome(&format!("{row}\n{text}"))).contains("summary counts \"1\" files"));
 }
 
 /// A v2 summary must carry a boolean `coverage_complete` and the chunk's
