@@ -291,6 +291,13 @@ fn test_only_code() {
     ] {
         assert!(run_on(&[(TARGET, &skipped)]).is_empty(), "{skipped}");
     }
+    let ctx = "crate::engine::context::ScanContext";
+    for gate in ["#[cfg(test)]", "#[cfg(all(test, unix))]"] {
+        let arg = format!("pub fn f({gate} _ctx: {ctx}) {{}}\n");
+        assert!(run_on(&[("formats/mod.rs", &arg)]).is_empty(), "{arg}");
+    }
+    let arg = format!("pub fn f(_ctx: {ctx}) {{}}\n");
+    assert_eq!(edges(&[("formats/mod.rs", &arg)]).len(), 1, "{arg}");
     for checked in [
         format!("fn f() {{ {call}; }}\n"),
         format!("#[cfg(any(test, unix))] fn g() {{ {call}; }}\n"),

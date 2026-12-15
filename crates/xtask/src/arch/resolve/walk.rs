@@ -144,6 +144,9 @@ impl Walker<'_> {
         let mut frame = generic_frame(&sig.generics);
         for arg in &sig.inputs {
             if let FnArg::Typed(t) = arg {
+                if skipped(&t.attrs) {
+                    continue;
+                }
                 pat_binds(&t.pat, collect::conditional(&t.attrs), &mut frame);
             }
         }
@@ -303,6 +306,16 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
         if !skipped(&a.attrs) {
             visit::visit_arm(self, a);
+        }
+    }
+
+    fn visit_fn_arg(&mut self, a: &'ast FnArg) {
+        let attrs = match a {
+            FnArg::Typed(t) => &t.attrs,
+            FnArg::Receiver(r) => &r.attrs,
+        };
+        if !skipped(attrs) {
+            visit::visit_fn_arg(self, a);
         }
     }
 
