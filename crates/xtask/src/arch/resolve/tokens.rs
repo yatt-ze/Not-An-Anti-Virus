@@ -238,6 +238,9 @@ fn use_tree(
                 if ident_at(toks, i + 1).as_deref() == Some("crate") {
                     path.push("crate".into());
                     i += 2;
+                    if colon2(toks, i) {
+                        i += 2;
+                    }
                 } else {
                     return i + 2; // a metavariable leaf: not a crate path
                 }

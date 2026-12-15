@@ -322,6 +322,23 @@ fn macro_use_group() {
     );
 }
 
+/// `use $crate::..` in a macro body names a crate path, alone or grouped.
+#[test]
+fn dollar_crate_use() {
+    let rule = Layer::Family(String::new()).rule();
+    for body in [
+        "use $crate::rules::beta::Y;",
+        "use $crate::{rules::beta::Y};",
+    ] {
+        let src = format!("macro_rules! m {{ () => {{ {body} }} }}\n");
+        assert_eq!(
+            edges(&[("rules/alpha/x.rs", &src)]),
+            [pair("crate::rules::beta::Y", rule)].into(),
+            "{body}"
+        );
+    }
+}
+
 /// A family reaching another family's item through rules/mod.rs re-exports
 /// is judged by the item reached; a rule id is not.
 #[test]
