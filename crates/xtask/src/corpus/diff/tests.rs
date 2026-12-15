@@ -1,4 +1,5 @@
 use super::*;
+use crate::corpus::parse::TargetCoverage;
 use nav_core::model::{EvidenceConfidence, MatchedSignal, SignalCategory};
 use std::time::SystemTime;
 
@@ -139,7 +140,7 @@ fn completeness_change_is_detected_and_ranked_worse() {
 fn empty_base_fails_the_gate() {
     let r = diff(&[], &[]);
     assert!(!r.passed());
-    assert!(render(&r, false).contains("no files"));
+    assert!(render(&r, false).contains("no file rows"));
 }
 
 #[test]
@@ -187,4 +188,157 @@ fn changes_sorted_worst_first_and_capped() {
     let capped = render(&r, false);
     assert!(capped.contains("more (use --all)"));
     assert!(!render(&r, true).contains("more (use --all)"));
+}
+
+fn tc(target: &str, complete: Option<bool>) -> TargetCoverage {
+    TargetCoverage {
+        target: target.into(),
+        complete,
+        ..Default::default()
+    }
+}
+
+fn depth(target: &str) -> TargetCoverage {
+    TargetCoverage {
+        budget_limits: vec!["max-depth".into()],
+        ..tc(target, Some(false))
+    }
+}
+
+fn scan_of(rows: &[ScanResult], targets: &[TargetCoverage]) -> Scan {
+    Scan {
+        results: rows.to_vec(),
+        targets: targets.to_vec(),
+    }
+}
+
+fn gate(base: &[TargetCoverage], new: &[TargetCoverage]) -> DiffReport {
+    let rows = [clean("/a", 0)];
+    diff_scans(&scan_of(&rows, base), &scan_of(&rows, new))
+}
+
+#[test]
+fn coverage_loss_fails() {
+    let r = gate(&[tc("/d", Some(true))], &[depth("/d")]);
+    assert!(r.changes.is_empty());
+    assert_eq!((r.targets_compared, r.coverage_lost.len()), (1, 1));
+    assert!(!r.passed());
+    assert_eq!(r.exit_code(), ExitCode::from(REGRESSION_EXIT));
+    let text = render(&r, false);
+    assert!(
+        text.contains("targets: 1 compared, 1 lost coverage"),
+        "{text}"
+    );
+    assert!(
+        text.contains("complete -> partial  /d  (max-depth)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn partial_stays_partial() {
+    let mut new = depth("/d");
+    new.unreadable = 4;
+    let r = gate(&[tc("/d", Some(false))], &[new]);
+    assert_eq!(r.targets_compared, 1);
+    assert!(r.coverage_lost.is_empty());
+    assert!(r.passed());
+}
+
+#[test]
+fn coverage_regained() {
+    let r = gate(&[depth("/d")], &[tc("/d", Some(true))]);
+    assert_eq!(r.coverage_regained, 1);
+    assert!(r.passed());
+    assert!(render(&r, false).contains("1 regained"));
+}
+
+#[test]
+fn one_target_of_two_lost() {
+    let base = [tc("/a", Some(true)), tc("/b", Some(true))];
+    let r = gate(&base, &[tc("/a", Some(true)), depth("/b")]);
+    assert_eq!(r.targets_compared, 2);
+    assert_eq!(r.coverage_lost.len(), 1);
+    assert_eq!(r.coverage_lost[0].target, "/b");
+}
+
+#[test]
+fn duplicate_summaries_merge() {
+    let base = [tc("/d", Some(true)), tc("/d", Some(true))];
+    let r = gate(&base, &[tc("/d", Some(true)), depth("/d")]);
+    assert_eq!(r.targets_compared, 1);
+    assert_eq!(r.coverage_lost.len(), 1);
+    assert_eq!(r.coverage_lost[0].causes, ["max-depth"]);
+}
+
+/// A summary-only target (no file rows) is compared; the populated target
+/// keeps `base_files > 0`.
+#[test]
+fn zero_file_target() {
+    let base = [tc("/pop", Some(true)), tc("/empty", Some(true))];
+    let new = [tc("/pop", Some(true)), depth("/empty")];
+    let r = gate(&base, &new);
+    assert_eq!(r.base_files, 1);
+    assert_eq!((r.targets_compared, r.coverage_lost.len()), (2, 1));
+    assert_eq!(r.coverage_lost[0].target, "/empty");
+    assert!(!r.passed());
+}
+
+#[test]
+fn context_is_not_a_cause() {
+    let ctx = |mut t: TargetCoverage| {
+        t.skipped_resources = 2;
+        t.links_and_special_not_followed = 1;
+        t
+    };
+    let r = gate(&[ctx(tc("/d", Some(true)))], &[ctx(tc("/d", Some(true)))]);
+    assert!(r.passed());
+    let r = gate(&[ctx(tc("/d", Some(true)))], &[ctx(depth("/d"))]);
+    assert_eq!(r.coverage_lost.len(), 1);
+    let text = render(&r, false);
+    assert!(
+        text.contains(
+            "(max-depth; context: 2 skipped resources; 1 link or special file not followed)"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn v1_limit_is_a_reason() {
+    let mut new = tc("/d", Some(false));
+    new.budget_limits = vec!["max-files".into()];
+    let r = gate(&[tc("/d", Some(true))], &[new]);
+    assert_eq!(r.coverage_lost.len(), 1);
+    assert!(render(&r, false).contains("(max-files)"));
+}
+
+#[test]
+fn missing_summaries_not_compared() {
+    let r = gate(&[tc("/d", Some(true))], &[]);
+    assert_eq!((r.targets_compared, r.targets_not_compared), (0, 1));
+    assert!(r.passed());
+    let r = gate(&[tc("/d", None)], &[depth("/d")]);
+    assert_eq!((r.targets_compared, r.targets_not_compared), (0, 1));
+    assert!(r.passed());
+    let r = gate(&[], &[]);
+    assert_eq!(r.targets_not_compared, 0);
+    assert!(r.passed());
+}
+
+/// An empty base still fails, with its own wording, and the report still
+/// names a target that lost coverage.
+#[test]
+fn empty_base_lists_loss() {
+    let base = scan_of(&[], &[tc("/d", Some(true))]);
+    let new = scan_of(&[clean("/a", 0)], &[depth("/d")]);
+    let r = diff_scans(&base, &new);
+    assert!(!r.passed());
+    let text = render(&r, false);
+    assert!(
+        text.contains("FAIL: the base scan has no file rows"),
+        "{text}"
+    );
+    assert!(!text.contains("nothing was compared"), "{text}");
+    assert!(text.contains("complete -> partial  /d"), "{text}");
 }

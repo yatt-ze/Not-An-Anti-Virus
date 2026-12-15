@@ -40,3 +40,38 @@ fn rejects_missing_schema_version() {
     let bad = LINE.replace("\"schema_version\":1,", "");
     assert!(parse_jsonl(bad.as_bytes()).is_err());
 }
+
+#[test]
+fn scan_keeps_summaries() {
+    let summary = r#"{"schema_version":2,"target":"/d","kind":"directory","coverage_complete":false,"budget_limits":["max-depth"],"unreadable":["/d/x","/d/y"],"subdirs_not_entered":3,"images_not_mounted":[{"path":"/d/a.dmg"}]}"#;
+    let scan = parse_scan(format!("{LINE}\n{summary}\n").as_bytes()).unwrap();
+    assert_eq!(scan.results.len(), 1);
+    let [t] = &scan.targets[..] else { panic!() };
+    assert_eq!(t.target, "/d");
+    assert_eq!(t.complete, Some(false));
+    assert_eq!(t.budget_limits, ["max-depth"]);
+    assert_eq!((t.unreadable, t.subdirs_not_entered), (2, 3));
+    assert_eq!((t.images_not_mounted, t.mount_gaps), (1, 0));
+}
+
+#[test]
+fn v1_summary_reads_singular_limit() {
+    let v1 = r#"{"schema_version":1,"target":"/d","kind":"directory","coverage_complete":false,"budget_limit":"max-files"}"#;
+    let t = &parse_scan(v1.as_bytes()).unwrap().targets[0];
+    assert_eq!(t.budget_limits, ["max-files"]);
+    let old = r#"{"schema_version":1,"target":"/d","kind":"directory","budget_limit":"max-files"}"#;
+    let t = &parse_scan(old.as_bytes()).unwrap().targets[0];
+    assert_eq!(t.complete, None);
+    assert!(t.budget_limits.is_empty());
+}
+
+/// `parse_jsonl` still skips a malformed summary; `parse_scan` rejects it.
+#[test]
+fn bad_summary_target() {
+    let bad = r#"{"schema_version":2,"target":7,"kind":"directory"}"#;
+    let input = format!("{LINE}\n{bad}\n");
+    assert_eq!(parse_jsonl(input.as_bytes()).unwrap().len(), 1);
+    let err = format!("{:#}", parse_scan(input.as_bytes()).unwrap_err());
+    assert!(err.contains("line 2"), "{err}");
+    assert!(err.contains("target"), "{err}");
+}

@@ -180,7 +180,10 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
         },
     ];
     let summaries = scan(&targets, &plan, o.jobs)?;
-    let report = diff::diff(&parse::load(&base_jsonl)?, &parse::load(&new_jsonl)?);
+    let report = diff::diff_scans(
+        &parse::load_scan(&base_jsonl)?,
+        &parse::load_scan(&new_jsonl)?,
+    );
     let mut text = diff::render(&report, false);
     for (id, why) in &failed {
         text.push_str(&format!("not staged: {id}: {why}\n"));

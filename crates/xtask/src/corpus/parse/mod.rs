@@ -66,6 +66,93 @@ pub fn parse_jsonl(reader: impl BufRead) -> Result<Vec<ScanResult>> {
     Ok(out)
 }
 
+/// Coverage fields of one target summary (§8), read leniently: a missing or
+/// oddly typed field counts as empty. `complete` is `None` when the summary
+/// has no boolean `coverage_complete` (schema v1 or an older build).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetCoverage {
+    /// The summary's `target`, as navctl wrote it (lossy path).
+    pub target: String,
+    pub complete: Option<bool>,
+    /// Budget limit labels, including a v1 summary's singular `budget_limit`.
+    pub budget_limits: Vec<String>,
+    pub unreadable: usize,
+    pub skipped_resources: usize,
+    pub subdirs_not_entered: usize,
+    pub links_and_special_not_followed: usize,
+    pub links_outside_target: usize,
+    pub mount_gaps: usize,
+    pub images_not_mounted: usize,
+}
+
+impl TargetCoverage {
+    /// Reads `summary`; errors if `target` is not a string.
+    fn from_summary(summary: &serde_json::Value) -> Result<Self> {
+        let Some(target) = summary.get("target").and_then(|t| t.as_str()) else {
+            bail!("target summary has no string `target`");
+        };
+        let complete = summary.get("coverage_complete").and_then(|c| c.as_bool());
+        let mut budget_limits: Vec<String> = summary
+            .get("budget_limits")
+            .and_then(|l| l.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str().map(str::to_string))
+            .collect();
+        if complete.is_some() {
+            if let Some(one) = summary.get("budget_limit").and_then(|l| l.as_str()) {
+                budget_limits.push(one.to_string());
+            }
+        }
+        let count = |key: &str| match summary.get(key) {
+            Some(serde_json::Value::Array(a)) => a.len(),
+            Some(v) => v.as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0)),
+            None => 0,
+        };
+        Ok(Self {
+            target: target.to_string(),
+            complete,
+            budget_limits,
+            unreadable: count("unreadable"),
+            skipped_resources: count("skipped_resources"),
+            subdirs_not_entered: count("subdirs_not_entered"),
+            links_and_special_not_followed: count("links_and_special_not_followed"),
+            links_outside_target: count("links_outside_target"),
+            mount_gaps: count("mount_gaps"),
+            images_not_mounted: count("images_not_mounted"),
+        })
+    }
+}
+
+/// A parsed scan: the per-file rows and the target summaries.
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub results: Vec<ScanResult>,
+    pub targets: Vec<TargetCoverage>,
+}
+
+/// Like [`parse_jsonl`], but also keeps each target summary as a
+/// [`TargetCoverage`]; a summary without a string `target` is an error.
+pub fn parse_scan(reader: impl BufRead) -> Result<Scan> {
+    let mut scan = Scan::default();
+    each_line(reader, |n, line| {
+        match line {
+            Line::Row(row) => scan.results.push(*row),
+            Line::Summary(v) => scan
+                .targets
+                .push(TargetCoverage::from_summary(&v).with_context(|| format!("line {n}"))?),
+        }
+        Ok(())
+    })?;
+    Ok(scan)
+}
+
+/// [`parse_scan`] over the file at `path`.
+pub fn load_scan(path: &Path) -> Result<Scan> {
+    let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    parse_scan(std::io::BufReader::new(f)).with_context(|| path.display().to_string())
+}
+
 /// [`parse_jsonl`] over the file at `path`.
 pub fn load(path: &Path) -> Result<Vec<ScanResult>> {
     let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;

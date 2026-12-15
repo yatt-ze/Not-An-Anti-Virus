@@ -19,7 +19,8 @@ pub enum CorpusCommand {
     /// Scan roots with one navctl build into a JSONL file; exit 2 if navctl
     /// failed on a chunk.
     Scan(ScanArgs),
-    /// Diff two JSONL scans; exit 2 on a regression, a missing file or an empty base.
+    /// Diff two JSONL scans; exit 2 on a regression, a missing file, a target that lost coverage or an
+    /// empty base.
     Diff(DiffArgs),
     /// Build base and new navctl, scan both, diff.
     Compare(CompareArgs),
@@ -85,9 +86,9 @@ pub fn run(cmd: CorpusCommand) -> Result<ExitCode> {
             Ok(diff::gate_exit(scan::all_clean(&summaries)))
         }
         CorpusCommand::Diff(a) => {
-            let base = parse::load(&a.base)?;
-            let new = parse::load(&a.new)?;
-            let report = diff::diff(&base, &new);
+            let base = parse::load_scan(&a.base)?;
+            let new = parse::load_scan(&a.new)?;
+            let report = diff::diff_scans(&base, &new);
             print!("{}", diff::render(&report, a.all));
             Ok(report.exit_code())
         }

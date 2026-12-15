@@ -7,6 +7,11 @@ use std::process::ExitCode;
 
 use nav_core::model::{Recommendation, ScanCompleteness, ScanResult};
 
+use super::parse::Scan;
+
+mod coverage;
+pub use coverage::CoverageChange;
+
 const DEFAULT_LIST_CAP: usize = 200;
 
 /// The compared projection of a [`ScanResult`]; ignores timestamps,
@@ -76,6 +81,14 @@ pub struct DiffReport {
     pub rule_rows: Vec<(String, usize, usize)>,
     /// Worst first.
     pub changes: Vec<Change>,
+    /// Targets complete in base and incomplete in new; fails the gate.
+    pub coverage_lost: Vec<CoverageChange>,
+    /// Targets with known coverage on both sides.
+    pub targets_compared: usize,
+    /// Targets incomplete in base and complete in new.
+    pub coverage_regained: usize,
+    /// Targets on one side only, or with no known coverage on a side.
+    pub targets_not_compared: usize,
 }
 
 /// Exit status for a failed gate or nothing scanned; 1 is left for tool
@@ -102,9 +115,12 @@ impl DiffReport {
     }
 
     /// Whether the gate passes: something was scanned, nothing regressed,
-    /// nothing went missing.
+    /// nothing went missing, no target lost coverage.
     pub fn passed(&self) -> bool {
-        self.base_files > 0 && self.regressions() == 0 && self.only_base.is_empty()
+        self.base_files > 0
+            && self.regressions() == 0
+            && self.only_base.is_empty()
+            && self.coverage_lost.is_empty()
     }
 
     /// [`REGRESSION_EXIT`] unless [`passed`](Self::passed).
@@ -235,12 +251,23 @@ pub fn diff(base: &[ScanResult], new: &[ScanResult]) -> DiffReport {
     report
 }
 
+/// [`diff`] of the file rows, plus the target coverage comparison.
+pub fn diff_scans(base: &Scan, new: &Scan) -> DiffReport {
+    let mut report = diff(&base.results, &new.results);
+    let c = coverage::compare(&base.targets, &new.targets);
+    report.targets_compared = c.compared;
+    report.coverage_lost = c.lost;
+    report.coverage_regained = c.regained;
+    report.targets_not_compared = c.not_compared;
+    report
+}
+
 /// Human-readable report; the changed-file list is capped at 200 lines
 /// unless `all`.
 pub fn render(r: &DiffReport, all: bool) -> String {
     let mut s = String::new();
     if r.base_files == 0 {
-        let _ = writeln!(s, "FAIL: the base scan has no files; nothing was compared");
+        let _ = writeln!(s, "FAIL: the base scan has no file rows");
     }
     let _ = writeln!(
         s,
@@ -265,6 +292,14 @@ pub fn render(r: &DiffReport, all: bool) -> String {
         let (b, n) = r.comp_counts[comp_rank(comp)];
         let _ = writeln!(s, "  {:<32} {b} -> {n}", comp.label());
     }
+    let _ = writeln!(
+        s,
+        "\ntargets: {} compared, {} lost coverage, {} regained, {} not compared",
+        r.targets_compared,
+        r.coverage_lost.len(),
+        r.coverage_regained,
+        r.targets_not_compared
+    );
     if !r.rule_rows.is_empty() {
         let _ = writeln!(s, "\nfiles per rule, changed only (base -> new):");
         for (id, b, n) in &r.rule_rows {
@@ -290,6 +325,21 @@ pub fn render(r: &DiffReport, all: bool) -> String {
         if r.only_base.len() > cap {
             let _ = writeln!(s, "  ... {} more (use --all)", r.only_base.len() - cap);
         }
+    }
+    for c in r.coverage_lost.iter().take(cap) {
+        let mut parts = c.causes.clone();
+        if !c.context.is_empty() {
+            parts.push(format!("context: {}", c.context.join("; ")));
+        }
+        let why = if parts.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", parts.join("; "))
+        };
+        let _ = writeln!(s, "  complete -> partial  {}{why}", c.target);
+    }
+    if r.coverage_lost.len() > cap {
+        let _ = writeln!(s, "  ... {} more (use --all)", r.coverage_lost.len() - cap);
     }
     for c in r.changes.iter().take(cap) {
         let base = c

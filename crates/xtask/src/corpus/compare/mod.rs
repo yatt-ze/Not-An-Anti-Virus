@@ -41,7 +41,10 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
     ];
     let summaries = scan::run(&targets, &planned, args.tuning.jobs)?;
 
-    let report = diff::diff(&parse::load(&base_jsonl)?, &parse::load(&new_jsonl)?);
+    let report = diff::diff_scans(
+        &parse::load_scan(&base_jsonl)?,
+        &parse::load_scan(&new_jsonl)?,
+    );
     let (text, code) = finish(&report, &summaries);
     write_report(&out_dir, "diff.txt", &text)?;
     Ok(code)
