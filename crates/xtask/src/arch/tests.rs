@@ -1058,6 +1058,39 @@ fn root_reexports() {
     );
 }
 
+/// rules/mod.rs re-exports by name: a module-level glob there is rejected,
+/// a glob inside one of its fns is not.
+#[test]
+fn rules_globs() {
+    const GLOB: &str = "rules/mod.rs re-exports by name, not by glob";
+    let root = "rules/mod.rs";
+    for (src, target) in [
+        ("pub use beta::*;\n", "beta::*"),
+        ("pub use r#beta::*;\n", "beta::*"),
+        ("use crate::rules::*;\n", "crate::rules::*"),
+        ("#[cfg(unix)]\npub use self::beta::*;\n", "self::beta::*"),
+    ] {
+        let v = run_on(&[(root, src)]);
+        let got: Vec<_> = v.iter().map(|v| (v.target.as_str(), v.rule)).collect();
+        assert_eq!(got, [(target, GLOB)], "{src}");
+    }
+    let local = "fn f() { use std::cmp::*; max(1, 2); }\n";
+    assert!(run_on(&[(root, local)]).is_empty());
+    let user = ("rules/alpha/x.rs", "use crate::rules::BetaRule;\n");
+    let family = Layer::Family(String::new()).rule();
+    assert_eq!(
+        edges(&[(root, "pub use beta::*;\n"), user]),
+        [
+            pair("beta::*", GLOB),
+            pair(
+                "crate::rules::BetaRule via crate::rules::beta::BetaRule",
+                family
+            ),
+        ]
+        .into()
+    );
+}
+
 /// Bundle rules are driven from engine::target only; their ids are free.
 #[test]
 fn bundle_caller() {

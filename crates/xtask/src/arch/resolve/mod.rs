@@ -49,6 +49,7 @@ struct Bind {
 struct Glob {
     path: Vec<String>,
     public: bool,
+    line: usize,
 }
 
 /// One scope's bindings: a module, a block, or a set of parameters.
@@ -205,6 +206,14 @@ impl Crate {
                 )
             })
             .collect()
+    }
+
+    /// Module-level globs of `module`: (path as written, line).
+    pub fn globs(&self, module: &[String]) -> Vec<(Vec<String>, usize)> {
+        let frame = self.mods.get(module);
+        frame
+            .map(|f| f.globs.iter().map(|g| (g.path.clone(), g.line)).collect())
+            .unwrap_or_default()
     }
 
     /// Whether `path` is a module of the crate.

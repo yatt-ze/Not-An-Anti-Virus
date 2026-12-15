@@ -270,7 +270,19 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
         .collect();
     let krate = parse(src)?;
     let mut out = Vec::new();
-    for (rel, _, refs) in krate.refs() {
+    for (rel, module, refs) in krate.refs() {
+        // A glob here would hide which family a rules-root name comes from.
+        if module == ["rules"] {
+            for (path, line) in krate.globs(module) {
+                out.push(Violation {
+                    file: rel.to_path_buf(),
+                    line,
+                    from: Layer::RulesRoot.label(),
+                    target: path.join("::") + "::*",
+                    rule: "rules/mod.rs re-exports by name, not by glob",
+                });
+            }
+        }
         for r in refs {
             let Some(from) = classify(&r.module, &families) else {
                 continue;
