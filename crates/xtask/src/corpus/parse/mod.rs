@@ -35,10 +35,13 @@ pub fn parse_line(line: &str) -> Result<(u64, Line)> {
     Ok((version, Line::Row(Box::new(row))))
 }
 
-/// Calls `f` with the line number and [`parse_line`] result of every line of
-/// `reader` that starts with `{`; other lines are skipped. Errors carry the
-/// line number.
-fn each_line(reader: impl BufRead, mut f: impl FnMut(usize, Line) -> Result<()>) -> Result<()> {
+/// Calls `f` with the line number, schema version and [`parse_line`] content
+/// of every line of `reader` that starts with `{`; other lines are skipped.
+/// Errors carry the line number.
+fn each_line(
+    reader: impl BufRead,
+    mut f: impl FnMut(usize, u64, Line) -> Result<()>,
+) -> Result<()> {
     for (i, line) in reader.lines().enumerate() {
         let n = i + 1;
         let line = line.with_context(|| format!("reading line {n}"))?;
@@ -46,8 +49,8 @@ fn each_line(reader: impl BufRead, mut f: impl FnMut(usize, Line) -> Result<()>)
         if !line.starts_with('{') {
             continue;
         }
-        let (_, parsed) = parse_line(line).with_context(|| format!("line {n}"))?;
-        f(n, parsed)?;
+        let (version, parsed) = parse_line(line).with_context(|| format!("line {n}"))?;
+        f(n, version, parsed)?;
     }
     Ok(())
 }
@@ -57,7 +60,7 @@ fn each_line(reader: impl BufRead, mut f: impl FnMut(usize, Line) -> Result<()>)
 /// schema versions, so an older base build still compares.
 pub fn parse_jsonl(reader: impl BufRead) -> Result<Vec<ScanResult>> {
     let mut out = Vec::new();
-    each_line(reader, |_, line| {
+    each_line(reader, |_, _, line| {
         if let Line::Row(row) = line {
             out.push(*row);
         }
@@ -86,12 +89,16 @@ pub struct TargetCoverage {
 }
 
 impl TargetCoverage {
-    /// Reads `summary`; errors if `target` is not a string.
-    fn from_summary(summary: &serde_json::Value) -> Result<Self> {
+    /// Reads a schema `version` summary; errors if `target` is not a string,
+    /// or from schema v2 if `coverage_complete` is not a boolean.
+    fn from_summary(summary: &serde_json::Value, version: u64) -> Result<Self> {
         let Some(target) = summary.get("target").and_then(|t| t.as_str()) else {
             bail!("target summary has no string `target`");
         };
         let complete = summary.get("coverage_complete").and_then(|c| c.as_bool());
+        if complete.is_none() && version >= 2 {
+            bail!("target summary has no boolean `coverage_complete`");
+        }
         let mut budget_limits: Vec<String> = summary
             .get("budget_limits")
             .and_then(|l| l.as_array())
@@ -135,12 +142,12 @@ pub struct Scan {
 /// [`TargetCoverage`]; a summary without a string `target` is an error.
 pub fn parse_scan(reader: impl BufRead) -> Result<Scan> {
     let mut scan = Scan::default();
-    each_line(reader, |n, line| {
+    each_line(reader, |n, version, line| {
         match line {
             Line::Row(row) => scan.results.push(*row),
-            Line::Summary(v) => scan
-                .targets
-                .push(TargetCoverage::from_summary(&v).with_context(|| format!("line {n}"))?),
+            Line::Summary(v) => scan.targets.push(
+                TargetCoverage::from_summary(&v, version).with_context(|| format!("line {n}"))?,
+            ),
         }
         Ok(())
     })?;

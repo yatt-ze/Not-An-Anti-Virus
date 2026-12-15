@@ -42,13 +42,19 @@ fn merge(group: &[&TargetCoverage]) -> TargetCoverage {
                 out.budget_limits.push(l.clone());
             }
         }
-        out.unreadable += t.unreadable;
-        out.skipped_resources += t.skipped_resources;
-        out.subdirs_not_entered += t.subdirs_not_entered;
-        out.links_and_special_not_followed += t.links_and_special_not_followed;
-        out.links_outside_target += t.links_outside_target;
-        out.mount_gaps += t.mount_gaps;
-        out.images_not_mounted += t.images_not_mounted;
+        out.unreadable = out.unreadable.saturating_add(t.unreadable);
+        out.skipped_resources = out.skipped_resources.saturating_add(t.skipped_resources);
+        out.subdirs_not_entered = out
+            .subdirs_not_entered
+            .saturating_add(t.subdirs_not_entered);
+        out.links_and_special_not_followed = out
+            .links_and_special_not_followed
+            .saturating_add(t.links_and_special_not_followed);
+        out.links_outside_target = out
+            .links_outside_target
+            .saturating_add(t.links_outside_target);
+        out.mount_gaps = out.mount_gaps.saturating_add(t.mount_gaps);
+        out.images_not_mounted = out.images_not_mounted.saturating_add(t.images_not_mounted);
     }
     out.budget_limits.sort();
     out
@@ -117,8 +123,10 @@ fn change(new: &TargetCoverage) -> CoverageChange {
     }
 }
 
-/// Compares targets present with known coverage on both sides; see
-/// [`CoverageReport`]. Only the `complete` flag decides, never the counts.
+/// Compares targets whose base coverage is known; see [`CoverageReport`]. A
+/// target complete in base with no known coverage in new counts as lost
+/// (`"no coverage in new"`). Only the `complete` flag decides, never the
+/// counts.
 pub fn compare(base: &[TargetCoverage], new: &[TargetCoverage]) -> CoverageReport {
     let (b, n) = (by_target(base), by_target(new));
     let mut report = CoverageReport::default();
@@ -128,6 +136,14 @@ pub fn compare(base: &[TargetCoverage], new: &[TargetCoverage]) -> CoverageRepor
     for k in keys {
         let known = |m: &BTreeMap<&str, TargetCoverage>| m.get(k).and_then(|t| t.complete);
         match (known(&b), known(&n)) {
+            (Some(true), None) => {
+                report.compared += 1;
+                report.lost.push(CoverageChange {
+                    target: k.to_string(),
+                    causes: vec!["no coverage in new".into()],
+                    context: vec![],
+                });
+            }
             (Some(was), Some(is)) => {
                 report.compared += 1;
                 if was && !is {

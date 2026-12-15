@@ -315,15 +315,41 @@ fn v1_limit_is_a_reason() {
 
 #[test]
 fn missing_summaries_not_compared() {
-    let r = gate(&[tc("/d", Some(true))], &[]);
+    let r = gate(&[tc("/d", Some(false))], &[]);
     assert_eq!((r.targets_compared, r.targets_not_compared), (0, 1));
     assert!(r.passed());
+    let r = gate(&[], &[depth("/d")]);
+    assert_eq!((r.targets_compared, r.targets_not_compared), (0, 1));
     let r = gate(&[tc("/d", None)], &[depth("/d")]);
     assert_eq!((r.targets_compared, r.targets_not_compared), (0, 1));
     assert!(r.passed());
     let r = gate(&[], &[]);
     assert_eq!(r.targets_not_compared, 0);
     assert!(r.passed());
+    assert!(render(&r, false).contains("targets: no coverage data (no target summaries)"));
+}
+
+/// Complete in base, no summary or no known coverage in new: lost.
+#[test]
+fn coverage_gone_fails() {
+    for new in [vec![], vec![tc("/d", None)]] {
+        let r = gate(&[tc("/d", Some(true))], &new);
+        assert_eq!(r.coverage_lost.len(), 1);
+        assert_eq!(r.coverage_lost[0].causes, ["no coverage in new"]);
+        assert!(!r.passed());
+        assert!(render(&r, false).contains("(no coverage in new)"));
+    }
+}
+
+#[test]
+fn counts_saturate() {
+    let big = |n| TargetCoverage {
+        unreadable: n,
+        ..depth("/d")
+    };
+    let r = gate(&[tc("/d", Some(true))], &[big(usize::MAX), big(5)]);
+    assert_eq!(r.coverage_lost.len(), 1);
+    assert!(render(&r, false).contains(&format!("{} unreadable", usize::MAX)));
 }
 
 /// An empty base still fails, with its own wording, and the report still

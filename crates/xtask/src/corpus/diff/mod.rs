@@ -292,14 +292,18 @@ pub fn render(r: &DiffReport, all: bool) -> String {
         let (b, n) = r.comp_counts[comp_rank(comp)];
         let _ = writeln!(s, "  {:<32} {b} -> {n}", comp.label());
     }
-    let _ = writeln!(
-        s,
-        "\ntargets: {} compared, {} lost coverage, {} regained, {} not compared",
-        r.targets_compared,
-        r.coverage_lost.len(),
-        r.coverage_regained,
-        r.targets_not_compared
-    );
+    if r.targets_compared + r.targets_not_compared + r.coverage_lost.len() == 0 {
+        let _ = writeln!(s, "\ntargets: no coverage data (no target summaries)");
+    } else {
+        let _ = writeln!(
+            s,
+            "\ntargets: {} compared, {} lost coverage, {} regained, {} not compared",
+            r.targets_compared,
+            r.coverage_lost.len(),
+            r.coverage_regained,
+            r.targets_not_compared
+        );
+    }
     if !r.rule_rows.is_empty() {
         let _ = writeln!(s, "\nfiles per rule, changed only (base -> new):");
         for (id, b, n) in &r.rule_rows {

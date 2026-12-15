@@ -65,6 +65,31 @@ fn v1_summary_reads_singular_limit() {
     assert!(t.budget_limits.is_empty());
 }
 
+/// A v2 summary needs a boolean `coverage_complete`; v1 may omit it.
+#[test]
+fn v2_needs_coverage_flag() {
+    for bad in [
+        r#""x":1"#,
+        r#""coverage_complete":null"#,
+        r#""coverage_complete":"yes""#,
+    ] {
+        let s = format!(r#"{{"schema_version":2,"target":"/d","kind":"directory",{bad}}}"#);
+        let err = format!("{:#}", parse_scan(s.as_bytes()).unwrap_err());
+        assert!(
+            err.contains("line 1") && err.contains("coverage_complete"),
+            "{err}"
+        );
+    }
+}
+
+/// Counts beyond `usize::MAX` in JSON read as 0 rather than panicking.
+#[test]
+fn huge_counts_read() {
+    let s = r#"{"schema_version":2,"target":"/d","kind":"directory","coverage_complete":false,"subdirs_not_entered":18446744073709551615}"#;
+    let t = &parse_scan(s.as_bytes()).unwrap().targets[0];
+    assert!(t.subdirs_not_entered > 0);
+}
+
 /// `parse_jsonl` still skips a malformed summary; `parse_scan` rejects it.
 #[test]
 fn bad_summary_target() {

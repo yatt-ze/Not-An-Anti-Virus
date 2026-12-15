@@ -19,8 +19,8 @@ pub enum CorpusCommand {
     /// Scan roots with one navctl build into a JSONL file; exit 2 if navctl
     /// failed on a chunk.
     Scan(ScanArgs),
-    /// Diff two JSONL scans; exit 2 on a regression, a missing file, a target that lost coverage or an
-    /// empty base.
+    /// Diff two JSONL scans; exit 2 on a regression, a missing file, lost
+    /// target coverage or an empty base.
     Diff(DiffArgs),
     /// Build base and new navctl, scan both, diff.
     Compare(CompareArgs),
