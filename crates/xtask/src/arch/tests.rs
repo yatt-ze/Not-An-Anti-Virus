@@ -630,12 +630,14 @@ fn scopes() {
     assert_eq!(reached(&files, TARGET, 1), [PICK.to_string()].into());
     assert!(reached(&files, TARGET, 2).is_empty());
     assert_eq!(reached(&files, TARGET, 3), [PICK.to_string()].into());
-    let generic = "use crate::rules::alpha::X;\nfn f<X>(x: X) {}\nfn g(x: X) {}\n";
-    let files = [(TARGET, generic)];
+    // A generic occupies TYPE only, so it hides a braced struct, not a unit one.
+    let named = ("rules/alpha/mod.rs", "pub struct Named {}\n");
+    let generic = "use crate::rules::alpha::Named;\nfn f<Named>(x: Named) {}\nfn g(x: Named) {}\n";
+    let files = [named, (TARGET, generic)];
     assert!(reached(&files, TARGET, 2).is_empty());
     assert_eq!(
         reached(&files, TARGET, 3),
-        ["crate::rules::alpha::X".to_string()].into()
+        ["crate::rules::alpha::Named".to_string()].into()
     );
     let late = "fn f() {\n    pick();\n    use crate::rules::default_ruleset as pick;\n}\n";
     assert_eq!(
@@ -916,7 +918,26 @@ fn hidden_picks() {
             direct(),
         ),
     ];
-    for (src, want) in cases {
+    let params = [
+        (
+            format!("{glob}fn f(#[cfg(test)] pick: fn()) {{ pick(); }}\n"),
+            fwd(),
+        ),
+        (
+            format!("{glob}fn f(#[cfg_attr(unix, cfg(any()))] pick: fn()) {{ pick(); }}\n"),
+            fwd(),
+        ),
+        (
+            format!("{glob}fn f(pick: fn()) {{ pick(); }}\n"),
+            BTreeSet::new(),
+        ),
+        (
+            format!("{glob}fn f() {{ let g = |pick: fn()| pick(); }}\n"),
+            BTreeSet::new(),
+        ),
+        (format!("{glob}fn f<pick>() {{ pick(); }}\n"), fwd()),
+    ];
+    for (src, want) in cases.into_iter().chain(params) {
         assert_eq!(edges(&[SCAN_PICK, (TARGET, &src)]), want, "{src}");
     }
 }

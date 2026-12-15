@@ -6,7 +6,7 @@ mod collect;
 mod tokens;
 mod walk;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
@@ -57,13 +57,11 @@ struct Glob {
 pub struct Frame {
     named: BTreeMap<String, Vec<Bind>>,
     globs: Vec<Glob>,
-    /// Generic and closure/fn parameters: hide single-segment names only.
-    locals: BTreeSet<String>,
 }
 
 impl Frame {
     fn is_empty(&self) -> bool {
-        self.named.is_empty() && self.globs.is_empty() && self.locals.is_empty()
+        self.named.is_empty() && self.globs.is_empty()
     }
 }
 
@@ -221,8 +219,7 @@ impl Crate {
         self.mods.contains_key(path)
     }
 
-    /// Resolves `segs` as written in `scope`; parameters shadow only a
-    /// one-segment path.
+    /// Resolves `segs` as written in `scope`.
     fn resolve(&self, scope: Scope, segs: &[String], st: &mut State) -> Vec<Res> {
         let Some(first) = segs.first() else {
             return Vec::new();
@@ -251,7 +248,7 @@ impl Crate {
             }
             "Self" | "::" => vec![external()],
             name => {
-                let found = self.lookup_scope(scope, name, segs.len() == 1, st);
+                let found = self.lookup_scope(scope, name, st);
                 if found.is_empty() {
                     vec![external()]
                 } else {
@@ -297,7 +294,7 @@ impl Crate {
     /// First segment `n` looked up through the scope's frames, innermost
     /// first. Unconditional bindings hide outer and glob candidates in the
     /// namespaces they occupy.
-    fn lookup_scope(&self, scope: Scope, n: &str, single: bool, st: &mut State) -> Vec<Res> {
+    fn lookup_scope(&self, scope: Scope, n: &str, st: &mut State) -> Vec<Res> {
         let mut out = Vec::new();
         let mut blocked = 0u8;
         let module_frame = self.mods.get(scope.module);
@@ -309,9 +306,6 @@ impl Crate {
             .map(|(i, f)| (Some(i), f))
             .chain(module_frame.map(|f| (None, f)));
         for (local, frame) in frames {
-            if single && frame.locals.contains(n) {
-                return out;
-            }
             let inner = Scope {
                 module: scope.module,
                 locals: local.map_or(&[][..], |i| &scope.locals[..=i]),

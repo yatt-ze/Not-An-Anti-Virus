@@ -1,7 +1,5 @@
 //! Walks one file's syntax, resolving every path in scope.
 
-use std::collections::BTreeSet;
-
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{
@@ -10,7 +8,7 @@ use syn::{
 };
 
 use super::collect::{self, item_attrs, skipped};
-use super::{tokens, Crate, End, Frame, Ref, Res, Scope, State, UNSUPPORTED};
+use super::{tokens, Crate, End, Frame, Kind, Ref, Res, Scope, State, TYPE, UNSUPPORTED, VALUE};
 
 /// How a path was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,13 +140,10 @@ impl Walker<'_> {
     }
 
     fn fn_item(&mut self, sig: &Signature, body: Option<&Block>) {
-        let mut frame = Frame {
-            locals: generic_names(&sig.generics),
-            ..Frame::default()
-        };
+        let mut frame = generic_frame(&sig.generics);
         for arg in &sig.inputs {
             if let FnArg::Typed(t) = arg {
-                pat_idents(&t.pat, &mut frame.locals);
+                pat_binds(&t.pat, collect::conditional(&t.attrs), &mut frame);
             }
         }
         self.scoped(frame, |w| {
@@ -160,33 +155,40 @@ impl Walker<'_> {
     }
 }
 
-fn generic_names(g: &Generics) -> BTreeSet<String> {
-    g.params
-        .iter()
-        .filter_map(|p| match p {
-            GenericParam::Type(t) => Some(t.ident.unraw().to_string()),
-            GenericParam::Const(c) => Some(c.ident.unraw().to_string()),
-            GenericParam::Lifetime(_) => None,
-        })
-        .collect()
+/// Generic parameters as local bindings: types in TYPE, consts in VALUE.
+fn generic_frame(g: &Generics) -> Frame {
+    let mut f = Frame::default();
+    for p in &g.params {
+        let (id, attrs, ns) = match p {
+            GenericParam::Type(t) => (&t.ident, &t.attrs, TYPE),
+            GenericParam::Const(c) => (&c.ident, &c.attrs, VALUE),
+            GenericParam::Lifetime(_) => continue,
+        };
+        let cond = collect::conditional(attrs);
+        f.bind(id.unraw().to_string(), Kind::Item(ns), cond, false);
+    }
+    f
 }
 
-fn pat_idents(p: &Pat, out: &mut BTreeSet<String>) {
+/// Binds the names pattern `p` introduces as VALUE locals; `cond` when the
+/// parameter is under `#[cfg]`/`#[cfg_attr]`.
+fn pat_binds(p: &Pat, cond: bool, out: &mut Frame) {
     match p {
         Pat::Ident(i) => {
-            out.insert(i.ident.unraw().to_string());
+            let cond = cond || collect::conditional(&i.attrs);
+            out.bind(i.ident.unraw().to_string(), Kind::Item(VALUE), cond, false);
             if let Some((_, sub)) = &i.subpat {
-                pat_idents(sub, out);
+                pat_binds(sub, cond, out);
             }
         }
-        Pat::Or(o) => o.cases.iter().for_each(|c| pat_idents(c, out)),
-        Pat::Paren(x) => pat_idents(&x.pat, out),
-        Pat::Reference(x) => pat_idents(&x.pat, out),
-        Pat::Slice(x) => x.elems.iter().for_each(|c| pat_idents(c, out)),
-        Pat::Struct(x) => x.fields.iter().for_each(|f| pat_idents(&f.pat, out)),
-        Pat::Tuple(x) => x.elems.iter().for_each(|c| pat_idents(c, out)),
-        Pat::TupleStruct(x) => x.elems.iter().for_each(|c| pat_idents(c, out)),
-        Pat::Type(x) => pat_idents(&x.pat, out),
+        Pat::Or(o) => o.cases.iter().for_each(|c| pat_binds(c, cond, out)),
+        Pat::Paren(x) => pat_binds(&x.pat, cond, out),
+        Pat::Reference(x) => pat_binds(&x.pat, cond, out),
+        Pat::Slice(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
+        Pat::Struct(x) => x.fields.iter().for_each(|f| pat_binds(&f.pat, cond, out)),
+        Pat::Tuple(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
+        Pat::TupleStruct(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
+        Pat::Type(x) => pat_binds(&x.pat, cond || collect::conditional(&x.attrs), out),
         _ => {}
     }
 }
@@ -222,10 +224,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
                     && self.module == ["engine", "context"]
                     && self.nested == 0;
                 let saved = std::mem::replace(&mut self.cache_struct, cache);
-                let frame = Frame {
-                    locals: generic_names(&i.generics),
-                    ..Frame::default()
-                };
+                let frame = generic_frame(&i.generics);
                 self.scoped(frame, |w| visit::visit_item(w, item));
                 self.cache_struct = saved;
                 return;
@@ -238,10 +237,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             Item::Impl(i) => Some(&i.generics),
             _ => None,
         };
-        let frame = Frame {
-            locals: generics.map(generic_names).unwrap_or_default(),
-            ..Frame::default()
-        };
+        let frame = generics.map(generic_frame).unwrap_or_default();
         self.scoped(frame, |w| visit::visit_item(w, item));
     }
 
@@ -323,7 +319,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
         let mut frame = Frame::default();
         c.inputs
             .iter()
-            .for_each(|p| pat_idents(p, &mut frame.locals));
+            .for_each(|p| pat_binds(p, false, &mut frame));
         self.scoped(frame, |w| visit::visit_expr_closure(w, c));
     }
 

@@ -52,10 +52,9 @@ impl Frame {
             self.named.entry(n).or_default().extend(b);
         }
         self.globs.extend(other.globs);
-        self.locals.extend(other.locals);
     }
 
-    fn bind(&mut self, name: String, kind: Kind, cond: bool, public: bool) {
+    pub(super) fn bind(&mut self, name: String, kind: Kind, cond: bool, public: bool) {
         self.named
             .entry(name)
             .or_default()
@@ -228,7 +227,7 @@ pub(super) fn expr_attrs(e: &Expr) -> &[Attribute] {
 }
 
 /// Under a non-test `#[cfg]`, or any `#[cfg_attr]`.
-fn conditional(attrs: &[Attribute]) -> bool {
+pub(super) fn conditional(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
