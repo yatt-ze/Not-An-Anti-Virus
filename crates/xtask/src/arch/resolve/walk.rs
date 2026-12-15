@@ -97,13 +97,12 @@ impl Walker<'_> {
         if frame.is_empty() {
             return f(self);
         }
-        self.locals.push(frame);
-        f(self);
-        self.locals.pop();
+        self.scoped_always(frame, f);
     }
 
     /// Runs `f` with `frame` pushed, even if it binds nothing.
-    pub(super) fn scoped_always(&mut self, frame: Frame, f: impl FnOnce(&mut Self)) {
+    pub(super) fn scoped_always(&mut self, mut frame: Frame, f: impl FnOnce(&mut Self)) {
+        self.krate.number(&mut frame);
         self.locals.push(frame);
         f(self);
         self.locals.pop();
@@ -125,7 +124,9 @@ impl Walker<'_> {
             }
             self.module.pop();
         } else {
-            let saved = std::mem::replace(&mut self.locals, vec![collect::frame(items.iter())]);
+            let mut frame = collect::frame(items.iter());
+            self.krate.number(&mut frame);
+            let saved = std::mem::replace(&mut self.locals, vec![frame]);
             for item in items {
                 self.visit_item(item);
             }

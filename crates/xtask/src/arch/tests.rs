@@ -1036,19 +1036,17 @@ fn many_globs() {
     ]
     .map(|m| format!("use std::{m}::*;\n"))
     .concat();
+    let globs =
+        format!("{std}use crate::engine::scan::*;\nuse crate::model::*;\nuse crate::formats::*;\n");
     let calls: String = (0..40).map(|i| format!("    name{i}();\n")).collect();
-    let src = format!(
-        "{std}use crate::engine::scan::*;\nuse crate::model::*;\nuse crate::formats::*;\n\
-         fn f() {{\n{calls}    pick();\n    x();\n    b();\n}}\n"
-    );
-    assert_eq!(
-        edges(&[SCAN_PICK, (TARGET, &src)]),
-        [pair(
-            "crate::engine::scan::pick via crate::rules::default_ruleset",
-            PICKS
-        )]
-        .into()
-    );
+    let want = BTreeSet::from([pair(
+        "crate::engine::scan::pick via crate::rules::default_ruleset",
+        PICKS,
+    )]);
+    let module = format!("{globs}fn f() {{\n{calls}    pick();\n    x();\n    b();\n}}\n");
+    assert_eq!(edges(&[SCAN_PICK, (TARGET, &module)]), want);
+    let block = format!("fn f() {{\n{globs}{calls}    pick();\n    x();\n    b();\n}}\n");
+    assert_eq!(edges(&[SCAN_PICK, (TARGET, &block)]), want);
 }
 
 /// A glob sees only bindings visible to the importer: engine::scan's

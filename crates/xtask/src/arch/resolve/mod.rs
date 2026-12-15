@@ -59,6 +59,8 @@ struct Glob {
 /// One scope's bindings: a module, a block, or a set of parameters.
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
+    /// Unique per block frame (0 for module frames): keys its glob cache.
+    id: usize,
     named: BTreeMap<String, Vec<Bind>>,
     globs: Vec<Glob>,
 }
@@ -124,12 +126,13 @@ pub struct Crate {
     /// Extern-prelude names for the crate itself (`extern crate self as x;`
     /// in lib.rs): `x::..` and `::x::..` name the root from any module.
     extern_self: BTreeSet<String>,
-    /// Modules each module-level glob imports, keyed (module, glob index).
+    /// Modules each glob imports, keyed (frame key, glob index).
     glob_cache: RefCell<BTreeMap<(Segs, usize), Vec<Segs>>>,
-    /// Module-level globs being resolved, outermost first.
+    /// Globs being resolved, outermost first.
     glob_stack: RefCell<Vec<(Segs, usize)>>,
     /// Lowest `glob_stack` index a lookup ran into since it was last reset.
     glob_low: Cell<usize>,
+    next_frame: Cell<usize>,
     files: Vec<(PathBuf, Vec<String>, syn::File)>,
 }
 
@@ -145,7 +148,6 @@ struct Scope<'a> {
 struct State {
     named: Vec<(Vec<String>, String)>,
     globs: Vec<(Vec<String>, String)>,
-    busy: Vec<(Vec<String>, usize)>,
     depth: usize,
 }
 
@@ -159,6 +161,7 @@ impl Crate {
             glob_cache: RefCell::new(BTreeMap::new()),
             glob_stack: RefCell::new(Vec::new()),
             glob_low: Cell::new(usize::MAX),
+            next_frame: Cell::new(1),
             files: Vec::new(),
         };
         let mut exported = Vec::new();
@@ -232,6 +235,12 @@ impl Crate {
         frame
             .map(|f| f.globs.iter().map(|g| (g.path.clone(), g.line)).collect())
             .unwrap_or_default()
+    }
+
+    /// Gives a block frame its own glob-cache key.
+    fn number(&self, frame: &mut Frame) {
+        frame.id = self.next_frame.get();
+        self.next_frame.set(frame.id + 1);
     }
 
     /// Whether `path` is a module of the crate.
@@ -340,7 +349,7 @@ impl Crate {
                 module: scope.module,
                 locals: local.map_or(&[][..], |i| &scope.locals[..=i]),
             };
-            let key = frame_key(scope.module, local);
+            let key = frame_key(scope.module, local.map(|_| frame.id));
             let mut here = 0u8;
             for b in frame.named.get(n).into_iter().flatten() {
                 let found = match (&b.kind, local) {
@@ -372,7 +381,7 @@ impl Crate {
             blocked |= here;
             let importer = scope.module;
             for (gi, g) in frame.globs.iter().enumerate() {
-                for q in self.glob_modules(inner, &key, gi, g, st) {
+                for q in self.glob_modules(inner, &key, gi, g) {
                     let sub = self.glob_lookup(&q, n, vec![q.clone()], importer, st);
                     out.extend(sub.into_iter().filter(|r| visible_ns(r.ns, blocked)));
                 }
@@ -382,14 +391,7 @@ impl Crate {
     }
 
     /// Modules glob `g` (index `gi` of the frame keyed `key`) imports.
-    fn glob_modules(
-        &self,
-        scope: Scope,
-        key: &[String],
-        gi: usize,
-        g: &Glob,
-        st: &mut State,
-    ) -> Vec<Vec<String>> {
+    fn glob_modules(&self, scope: Scope, key: &[String], gi: usize, g: &Glob) -> Vec<Vec<String>> {
         let k = (key.to_vec(), gi);
         let modules = |found: Vec<Res>| -> Vec<Vec<String>> {
             found
@@ -398,16 +400,7 @@ impl Crate {
                 .filter_map(|r| r.hops.last().cloned())
                 .collect()
         };
-        if !scope.locals.is_empty() {
-            if st.busy.contains(&k) {
-                return Vec::new();
-            }
-            st.busy.push(k);
-            let found = self.resolve(scope, &g.path, st);
-            st.busy.pop();
-            return modules(found);
-        }
-        // A module frame's glob targets are fixed, so each is resolved once. A
+        // A frame's glob targets are fixed, so each is resolved once. A
         // glob already being resolved reads as empty; a result that read one
         // started before it is incomplete and is not cached.
         if let Some(done) = self.glob_cache.borrow().get(&k) {
@@ -530,7 +523,7 @@ impl Crate {
             if !sees(g.public) {
                 continue;
             }
-            let qs = self.glob_modules(scope, p, gi, g, st);
+            let qs = self.glob_modules(scope, p, gi, g);
             opaque |= qs.is_empty();
             for q in qs {
                 let mut via = hops.clone();
@@ -591,7 +584,7 @@ fn child(module: &[String], n: &str) -> Vec<String> {
     p
 }
 
-/// Cycle-guard key of a module frame, or of local frame `i` inside it.
+/// Key of a module frame, or of block frame `id` inside it.
 fn frame_key(module: &[String], local: Option<usize>) -> Vec<String> {
     let mut k = module.to_vec();
     if let Some(i) = local {
