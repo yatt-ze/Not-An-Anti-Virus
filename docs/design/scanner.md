@@ -111,7 +111,7 @@ Design principles: `--json` everywhere for scriptability, versioned via a top-le
 
 An invalid command line (an unknown flag, a bad value, a missing argument or subcommand) exits 4 in `navctl` and `navd`, with the argument parser's plain-text message on stderr, even with `--json`; it never borrows a verdict code. `--help` and the top-level `--version` exit 0 (#594).
 
-A readable target with no files to inspect (an empty directory) exits 3 in `navctl scan`, `navctl rules test` and `navd scan-once`: nothing was checked, which is not a tool failure (§11.8).
+A readable target with no files to inspect (an empty directory) exits 3 in `navctl scan`, `navctl rules test` and `navd scan-once`: nothing was checked, which is not a tool failure (§11.8). With `--json`, `scan` still prints its target summary (`files: 0`) and `rules test` its envelope (empty `results`); `coverage_complete` tells a fully walked empty directory from one cut short (#600).
 
 A closed stdout (`navctl scan dir | head -1`) stops output, not the scan: writes after the first failure are dropped, the scan runs to the end (so a mounted disk image is still detached), and the exit code is the one the scan would have returned, never a panic (#160).
 

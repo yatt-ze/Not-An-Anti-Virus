@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.125 (2026-12-15):** §8: `navctl rules test --json` on an empty directory prints its envelope with empty `results`, as `scan --json` prints its summary (#600). It printed nothing unless a budget stop, unreadable directory or mount gap added a note, so a script had to treat empty stdout from a readable directory as a special case. The exit code stays 3, and `coverage_complete` tells a fully walked empty directory from one cut short.
+
+---
+
 **Changelog from v1.124 (2026-12-14):** §11.1b: `benign compare` and `benign prepare` re-hash each cached download against the manifest before staging or unpacking it (#590). `fetch` already reported a corrupt cache entry, but the VM scripts carry on past its exit 2 so that `compare` can account for missing items, and the staging steps only checked that the file existed, so the wrong bytes were scanned as the item. A corrupt entry is now left out and fails the comparison even when both builds agree. Vendor drift is unchanged.
 
 ---

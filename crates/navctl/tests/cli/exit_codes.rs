@@ -148,8 +148,8 @@ fn max_total_bytes_flag_sets_the_byte_budget() {
     assert!(String::from_utf8_lossy(&cut.stdout).contains("max-total-bytes"));
 }
 
-/// A budget that admits no file is partial coverage (exit 3, with the
-/// budget warning), not "no files found" (exit 4).
+/// A budget that admits no file exits 3 like an empty directory, but with
+/// the budget warning and `coverage_complete: false`, not "no files to scan".
 #[test]
 fn a_budget_that_admits_no_file_is_indeterminate() {
     let dir = TempDir::new("max-files-0");
@@ -163,8 +163,23 @@ fn a_budget_that_admits_no_file_is_indeterminate() {
             "{cmd:?}: {stdout}"
         );
     }
-    let json = navctl(&["rules", "test", "--json", "--max-files", "0"], dir.path());
-    assert!(String::from_utf8_lossy(&json.stdout).contains("\"coverage_complete\": false"));
+    let out = navctl(&["rules", "test", "--json", "--max-files", "0"], dir.path());
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("max-files"), "{err}");
+    assert!(!err.contains("no files to scan under"), "{err}");
+    let env = envelope(&out);
+    assert_eq!(env["coverage_complete"], false);
+    assert_eq!(env["budget_limits"], serde_json::json!(["max-files"]));
+}
+
+/// The `rules test --json` envelope on stdout, with no `results`.
+fn envelope(out: &Output) -> serde_json::Value {
+    let env: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+    assert_eq!(env["schema_version"], nav_core::SCAN_JSON_SCHEMA_VERSION);
+    assert_eq!(env["kind"], "directory");
+    assert_eq!(env["results"], serde_json::json!([]));
+    env
 }
 
 /// #159: a subdirectory skipped without `--recursive` is named on stdout,
@@ -277,6 +292,12 @@ fn empty_dir_indeterminate() {
     let lines = json_lines(&out);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["files"], 0);
+    // #600: so does `rules test --json`, with complete coverage.
+    let env = envelope(&navctl(&["rules", "test", "--json"], dir.path()));
+    assert_eq!(env["coverage_complete"], true);
+    assert_eq!(env["budget_limits"], serde_json::json!([]));
+    let human = navctl(&["rules", "test"], dir.path());
+    assert!(!String::from_utf8_lossy(&human.stdout).contains("\"schema_version\""));
 }
 
 fn navctl_args(args: &[&str]) -> Output {
