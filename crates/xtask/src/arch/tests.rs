@@ -856,6 +856,27 @@ fn path_attr() {
     );
 }
 
+/// `#[path]` and `include!` in lib.rs, which has no layer, are still
+/// reported; its ordinary facade re-exports pass.
+#[test]
+fn root_unsupported() {
+    let unlayered = |src| -> Vec<(String, &'static str)> {
+        run_on(&[("lib.rs", src)])
+            .into_iter()
+            .map(|v| (v.target, v.rule))
+            .collect()
+    };
+    assert_eq!(
+        unlayered("#[path = \"other.rs\"]\npub mod model;\n"),
+        [pair("crate::model", resolve::UNSUPPORTED)]
+    );
+    assert_eq!(
+        unlayered("include!(\"other.rs\");\n"),
+        [pair("crate", resolve::UNSUPPORTED)]
+    );
+    assert!(unlayered("pub use engine::context::ScanContext;\npub use rules::*;\n").is_empty());
+}
+
 /// A file that fails to parse is an error naming it, not a pass.
 #[test]
 fn parse_failure() {

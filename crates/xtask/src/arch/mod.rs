@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
+use resolve::{End, UNSUPPORTED};
 
 /// Known layering exceptions: (from file or module, target path prefix,
 /// reason); targets omit the leading `crate`. Empty is the goal; every
@@ -285,6 +286,20 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
         }
         for r in refs {
             let Some(from) = classify(&r.module, &families) else {
+                // No layer (lib.rs, test_support): only structural diagnostics.
+                let unsupported = r.res.iter().filter(|x| x.end == End::Diag(UNSUPPORTED));
+                for res in unsupported {
+                    out.push(Violation {
+                        file: rel.to_path_buf(),
+                        line: r.line,
+                        from: "unlayered".into(),
+                        target: match res.hops.last() {
+                            Some(h) if !h.is_empty() => display(h),
+                            _ => "crate".into(),
+                        },
+                        rule: UNSUPPORTED,
+                    });
+                }
                 continue;
             };
             for res in &r.res {
