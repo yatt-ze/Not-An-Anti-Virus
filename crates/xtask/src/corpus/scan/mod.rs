@@ -389,7 +389,7 @@ pub(crate) fn chunk_outcome(
             Some("no target summary".to_string())
         }
         None => None,
-        Some(s) => summary_problem(version, &s, rows),
+        Some(s) => summary_problem(version, &s, rows, target),
     };
     match problem {
         Some(why) => failed(why),
@@ -400,14 +400,32 @@ pub(crate) fn chunk_outcome(
     }
 }
 
-/// Why a target summary of schema `version` is invalid for `rows` rows. A
-/// v1 summary may omit `files`; later ones need a known `kind` and `files`.
-fn summary_problem(version: u64, summary: &serde_json::Value, rows: u64) -> Option<String> {
+/// Why a target summary of schema `version` is invalid for `rows` rows of
+/// chunk `target`. A v1 summary may omit `files`, `coverage_complete` and
+/// `target`; later ones need a known `kind`, a boolean `coverage_complete`,
+/// a string `target` and `files`. A `target` present must be the chunk path
+/// as navctl writes it (lossy, as given).
+fn summary_problem(
+    version: u64,
+    summary: &serde_json::Value,
+    rows: u64,
+    target: &Path,
+) -> Option<String> {
     let files = summary.get("files");
+    let named = summary.get("target");
     if version >= SUMMARY_SINCE {
         let kind = summary.get("kind").and_then(|k| k.as_str());
-        if !matches!(kind, Some("directory" | "bundle" | "disk-image")) {
+        let complete = summary.get("coverage_complete").and_then(|c| c.as_bool());
+        if !matches!(kind, Some("directory" | "bundle" | "disk-image"))
+            || complete.is_none()
+            || !named.is_some_and(|t| t.is_string())
+        {
             return Some("invalid target summary".into());
+        }
+    }
+    if let Some(t) = named.and_then(|t| t.as_str()) {
+        if t != target.to_string_lossy() {
+            return Some(format!("summary names target {t}, not the chunk"));
         }
     }
     match files {

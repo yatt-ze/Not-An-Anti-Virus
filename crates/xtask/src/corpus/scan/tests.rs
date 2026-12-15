@@ -99,7 +99,8 @@ fn missing_summary_accepted() {
     assert_eq!(outcome(Some(0), &format!("{ROW}\n{old}\n")), ok(1));
 }
 
-const SUMMARY_2: &str = r#"{"schema_version":2,"kind":"directory","files":1}"#;
+const SUMMARY_2: &str =
+    r#"{"schema_version":2,"target":"/a","kind":"directory","coverage_complete":true,"files":1}"#;
 
 #[test]
 fn v2_folder_needs_summary() {
@@ -120,20 +121,45 @@ fn v2_file_row_ok() {
 fn v2_summary_ok() {
     let s = format!("{}\n{SUMMARY_2}\n", row_v2());
     assert_eq!(folder_outcome(&s), ok(1));
-    let empty = r#"{"schema_version":2,"kind":"bundle","files":0}"#;
+    let empty =
+        r#"{"schema_version":2,"target":"/a","kind":"bundle","coverage_complete":true,"files":0}"#;
     assert_eq!(folder_outcome(empty), ok(0));
 }
 
 #[test]
 fn v2_summary_strict() {
     let row = row_v2();
-    let no_files = r#"{"schema_version":2,"kind":"directory"}"#;
+    let no_files =
+        r#"{"schema_version":2,"target":"/a","kind":"directory","coverage_complete":true}"#;
     assert!(why(folder_outcome(&format!("{row}\n{no_files}"))).contains("no files"));
-    let volume = r#"{"schema_version":2,"kind":"volume","files":1}"#;
+    let volume =
+        r#"{"schema_version":2,"target":"/a","kind":"volume","coverage_complete":true,"files":1}"#;
     let bad = why(folder_outcome(&format!("{row}\n{volume}")));
     assert_eq!(bad, "invalid target summary");
-    let text = r#"{"schema_version":2,"kind":"directory","files":"1"}"#;
-    assert!(folder_outcome(&format!("{row}\n{text}")).failure.is_some());
+    let text = r#"{"schema_version":2,"target":"/a","kind":"directory","coverage_complete":true,"files":"1"}"#;
+    assert!(why(folder_outcome(&format!("{row}\n{text}"))).contains("summary counts \"1\" files"));
+}
+
+/// A v2 summary must carry a boolean `coverage_complete` and the chunk's
+/// own `target` (#591, #613).
+#[test]
+fn v2_summary_coverage_target() {
+    let row = row_v2();
+    for bad in [
+        r#""x":1"#,
+        r#""coverage_complete":null"#,
+        r#""coverage_complete":"yes""#,
+    ] {
+        let s =
+            format!(r#"{{"schema_version":2,"target":"/a","kind":"directory",{bad},"files":1}}"#);
+        let why = why(folder_outcome(&format!("{row}\n{s}")));
+        assert_eq!(why, "invalid target summary", "{bad}");
+    }
+    let other = SUMMARY_2.replace("\"/a\"", "\"/other\"");
+    let why = why(folder_outcome(&format!("{row}\n{other}")));
+    assert_eq!(why, "summary names target /other, not the chunk");
+    let none = SUMMARY_2.replace(r#""target":"/a","#, "");
+    assert!(folder_outcome(&format!("{row}\n{none}")).failure.is_some());
 }
 
 #[test]
@@ -155,7 +181,7 @@ fn bad_rows_fail() {
 fn member_row_needs_summary() {
     let member = row_v2().replace("\"/a\"", "\"/a!x\"");
     assert_eq!(why(outcome(Some(0), &member)), "no target summary");
-    let summary = r#"{"schema_version":2,"kind":"disk-image","files":1}"#;
+    let summary = r#"{"schema_version":2,"target":"/a","kind":"disk-image","coverage_complete":true,"files":1}"#;
     assert_eq!(outcome(Some(0), &format!("{member}\n{summary}")), ok(1));
 }
 
@@ -202,13 +228,17 @@ mod stub {
     /// v2 row and no summary. `thin*`: a v2 object missing `ScanResult`
     /// fields. `newer*`: a row of an unsupported schema version. `utf8*`: a
     /// row, then an invalid byte. `image*`: a v2 `image!m` member row and no
-    /// summary. `huge*`: a row whose timestamp overflows `SystemTime`.
+    /// summary. `named*`: a v2 row and summary, naming `/other` (partial) when
+    /// `fail_bad`. `huge*`: a row whose timestamp overflows `SystemTime`.
     fn stub(dir: &Path, name: &str, fail_bad: bool) -> PathBuf {
         let bad = if fail_bad { "exit 4" } else { "row; exit 0" };
+        let named = if fail_bad { "other" } else { "$last" };
+        let complete = !fail_bad;
         let script = format!(
             r#"#!/bin/sh
 if [ "$2" = --help ]; then echo usage; exit 0; fi
 for last; do :; done
+row_v2() {{ row | sed 's/"schema_version":1/"schema_version":2/'; }}
 row() {{
   printf '%s\n' '{{"schema_version":1,"path":"'"$last"'","score":0,"confidence":"low","completeness":"complete","signals":[],"recommendation":"no-action","engine_version":"x","evaluated_at":0}}'
 }}
@@ -227,6 +257,7 @@ case "$(basename "$last")" in
   newer*) row | sed 's/"schema_version":1/"schema_version":99/'; exit 0;;
   utf8*) row; printf '\377\n'; exit 0;;
   image*) row | sed -e 's/"schema_version":1/"schema_version":2/' -e 's/","score/!m","score/'; exit 0;;
+  named*) row_v2; printf '%s\n' '{{"schema_version":2,"target":"'"{named}"'","kind":"directory","coverage_complete":{complete},"files":1}}'; exit 0;;
   huge*) row | sed 's/"evaluated_at":0/"evaluated_at":18446744073709551615/'; exit 0;;
 esac
 "#
@@ -342,6 +373,23 @@ esac
         assert_eq!(sink.summary.files, 1);
         assert!(sink.summary.failed_paths.is_empty());
         assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 1);
+    }
+
+    /// A summary naming another target fails its chunk even when the rows
+    /// agree, so a coverage loss cannot hide behind a mismatched target (#613).
+    #[test]
+    fn wrong_summary_target() {
+        let s = run_pair(false, true, &["named1"]);
+        assert!(s[0].failed_paths.is_empty());
+        assert_eq!(s[1].failed_paths, [PathBuf::from("/corpus/named1")]);
+        let rows = parse::parse_jsonl(ROW.as_bytes()).unwrap();
+        assert!(diff::diff(&rows, &rows).passed());
+        let (text, code) = crate::corpus::compare::finish(&diff::diff(&rows, &rows), &s);
+        assert_eq!(code, ExitCode::from(2));
+        assert!(
+            text.contains("navctl (new) failed on /corpus/named1\n"),
+            "{text}"
+        );
     }
 
     #[test]

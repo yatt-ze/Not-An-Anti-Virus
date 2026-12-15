@@ -59,3 +59,26 @@ fn clean_passes() {
     assert_eq!(code, ExitCode::SUCCESS);
     assert!(!text.contains("failed on"), "{text}");
 }
+
+/// A coverage loss alone fails the gate, with the rows identical.
+#[test]
+fn coverage_loss_fails() {
+    let rows = vec![file("/a", Recommendation::NoAction)];
+    let target = |complete| parse::TargetCoverage {
+        target: "/d".into(),
+        complete: Some(complete),
+        ..Default::default()
+    };
+    let base = parse::Scan {
+        results: rows.clone(),
+        targets: vec![target(true)],
+    };
+    let new = parse::Scan {
+        results: rows,
+        targets: vec![target(false)],
+    };
+    let report = diff::diff_scans(&base, &new);
+    let (text, code) = finish(&report, &[summary(&[]), summary(&[])]);
+    assert_eq!(code, ExitCode::from(2));
+    assert!(text.contains("complete -> partial  /d"), "{text}");
+}

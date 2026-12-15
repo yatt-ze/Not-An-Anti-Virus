@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.126 (2026-12-15):** §11.1, §11.12: the corpus diff gate also fails when a target loses coverage (#591). It compared per-file rows only and dropped each target summary, so a new build that stopped short of a directory, bundle or disk image (a depth or file budget hit, unreadable paths) passed whenever the rows it did report agreed. Summaries are now keyed by `target`; one that was `coverage_complete` in base and is not in new exits 2, with the budget limits and unreadable or unmounted counts as the reason. Partial in both, and partial to complete, do not fail. A target complete in base with no summary, or no `coverage_complete`, in new counts as lost; one whose base coverage is unknown (older output, schema v1) is not compared. Each chunk's summary must also name that chunk and, from schema v2, carry `coverage_complete` (#613). Applies to `corpus compare`, `corpus diff` and `benign vm compare`; `malware compare` rolls up file completeness only and is unchanged.
+
+---
+
 **Changelog from v1.125 (2026-12-15):** §8: `navctl rules test --json` on an empty directory prints its envelope with empty `results`, as `scan --json` prints its summary (#600). It printed nothing unless a budget stop, unreadable directory or mount gap added a note, so a script had to treat empty stdout from a readable directory as a special case. The exit code stays 3, and `coverage_complete` tells a fully walked empty directory from one cut short.
 
 ---
