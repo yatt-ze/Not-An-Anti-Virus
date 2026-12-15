@@ -148,8 +148,8 @@ fn max_total_bytes_flag_sets_the_byte_budget() {
     assert!(String::from_utf8_lossy(&cut.stdout).contains("max-total-bytes"));
 }
 
-/// A budget that admits no file is partial coverage (exit 3, with the
-/// budget warning), not "no files found" (exit 4).
+/// A budget that admits no file exits 3 like an empty directory, but with
+/// the budget warning and `coverage_complete: false`, not "no files to scan".
 #[test]
 fn a_budget_that_admits_no_file_is_indeterminate() {
     let dir = TempDir::new("max-files-0");
