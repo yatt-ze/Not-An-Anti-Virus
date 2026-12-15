@@ -143,7 +143,8 @@ pub struct Scan {
 }
 
 /// Like [`parse_jsonl`], but also keeps each target summary as a
-/// [`TargetCoverage`]; a summary without a string `target` is an error.
+/// [`TargetCoverage`]. A v2+ summary without a string `target` or boolean
+/// `coverage_complete` is an error; a targetless v1 summary is skipped.
 pub fn parse_scan(reader: impl BufRead) -> Result<Scan> {
     let mut scan = Scan::default();
     each_line(reader, |n, version, line| {

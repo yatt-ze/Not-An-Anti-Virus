@@ -81,13 +81,16 @@ pub struct DiffReport {
     pub rule_rows: Vec<(String, usize, usize)>,
     /// Worst first.
     pub changes: Vec<Change>,
-    /// Targets complete in base and incomplete in new; fails the gate.
+    /// Targets complete in base and incomplete, unknown or absent in new;
+    /// fails the gate.
     pub coverage_lost: Vec<CoverageChange>,
-    /// Targets with known coverage on both sides.
+    /// Targets with known coverage on both sides, plus targets complete in
+    /// base with none known in new.
     pub targets_compared: usize,
     /// Targets incomplete in base and complete in new.
     pub coverage_regained: usize,
-    /// Targets on one side only, or with no known coverage on a side.
+    /// Targets with no known coverage in base, or partial in base and
+    /// unknown in new.
     pub targets_not_compared: usize,
 }
 
