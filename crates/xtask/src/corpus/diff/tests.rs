@@ -368,3 +368,23 @@ fn empty_base_lists_loss() {
     assert!(!text.contains("nothing was compared"), "{text}");
     assert!(text.contains("complete -> partial  /d"), "{text}");
 }
+
+/// A targetless v1 summary (accepted by the chunk check) is skipped, not an
+/// error: legacy rows still compare, and a complete base target still fails
+/// when new only has that legacy summary.
+#[test]
+fn legacy_summary_skipped() {
+    use crate::corpus::parse::parse_scan;
+    let row = r#"{"schema_version":1,"path":"/d/a","score":0,"confidence":"low","completeness":"complete","signals":[],"recommendation":"no-action","engine_version":"x","evaluated_at":0}"#;
+    let v1 = r#"{"schema_version":1,"kind":"directory","files":1}"#;
+    let legacy = parse_scan(format!("{row}\n{v1}\n").as_bytes()).unwrap();
+    assert!(legacy.targets.is_empty());
+    assert!(diff_scans(&legacy, &legacy).passed());
+
+    let row2 = row.replace("\"schema_version\":1", "\"schema_version\":2");
+    let v2 = r#"{"schema_version":2,"target":"/d","kind":"directory","files":1,"coverage_complete":true}"#;
+    let base = parse_scan(format!("{row2}\n{v2}\n").as_bytes()).unwrap();
+    let r = diff_scans(&base, &legacy);
+    assert_eq!(r.coverage_lost.len(), 1);
+    assert!(!r.passed());
+}

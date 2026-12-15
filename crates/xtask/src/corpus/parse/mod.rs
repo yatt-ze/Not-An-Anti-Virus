@@ -89,10 +89,14 @@ pub struct TargetCoverage {
 }
 
 impl TargetCoverage {
-    /// Reads a schema `version` summary; errors if `target` is not a string,
-    /// or from schema v2 if `coverage_complete` is not a boolean.
-    fn from_summary(summary: &serde_json::Value, version: u64) -> Result<Self> {
+    /// Reads a schema `version` summary. From schema v2, errors if `target`
+    /// is not a string or `coverage_complete` not a boolean; a v1 summary
+    /// without a string `target` is `None` (not comparable).
+    fn from_summary(summary: &serde_json::Value, version: u64) -> Result<Option<Self>> {
         let Some(target) = summary.get("target").and_then(|t| t.as_str()) else {
+            if version < 2 {
+                return Ok(None);
+            }
             bail!("target summary has no string `target`");
         };
         let complete = summary.get("coverage_complete").and_then(|c| c.as_bool());
@@ -116,7 +120,7 @@ impl TargetCoverage {
             Some(v) => v.as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0)),
             None => 0,
         };
-        Ok(Self {
+        Ok(Some(Self {
             target: target.to_string(),
             complete,
             budget_limits,
@@ -127,7 +131,7 @@ impl TargetCoverage {
             links_outside_target: count("links_outside_target"),
             mount_gaps: count("mount_gaps"),
             images_not_mounted: count("images_not_mounted"),
-        })
+        }))
     }
 }
 
@@ -145,7 +149,7 @@ pub fn parse_scan(reader: impl BufRead) -> Result<Scan> {
     each_line(reader, |n, version, line| {
         match line {
             Line::Row(row) => scan.results.push(*row),
-            Line::Summary(v) => scan.targets.push(
+            Line::Summary(v) => scan.targets.extend(
                 TargetCoverage::from_summary(&v, version).with_context(|| format!("line {n}"))?,
             ),
         }
