@@ -282,10 +282,13 @@ fn use_tree(
     }
 }
 
+/// Steps over `as name` or `as $name` at `i`.
 fn skip_rename(toks: &[TokenTree], i: usize) -> usize {
-    if ident_at(toks, i).as_deref() == Some("as") {
-        i + 2
-    } else {
+    if ident_at(toks, i).as_deref() != Some("as") {
         i
+    } else if punct(toks.get(i + 1), '$') {
+        i + 3
+    } else {
+        i + 2
     }
 }

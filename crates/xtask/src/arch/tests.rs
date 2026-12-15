@@ -322,6 +322,18 @@ fn macro_use_group() {
     );
 }
 
+/// `as $name` in a macro body's use group is a rename, not another leaf.
+#[test]
+fn dollar_rename() {
+    let src = "macro_rules! m { () => { use crate::rules::beta::{Y as $x, Thing}; } }\n";
+    let file = "rules/beta/z.rs";
+    let got: Vec<_> = found_in(&[(file, src)], file)
+        .into_iter()
+        .map(|f| f.last)
+        .collect();
+    assert_eq!(got, ["crate::rules::beta::Y", "crate::rules::beta::Thing"]);
+}
+
 /// `use $crate::..` in a macro body names a crate path, alone or grouped.
 #[test]
 fn dollar_crate_use() {
