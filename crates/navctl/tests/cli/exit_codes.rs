@@ -297,9 +297,7 @@ fn empty_dir_indeterminate() {
     assert_eq!(env["coverage_complete"], true);
     assert_eq!(env["budget_limits"], serde_json::json!([]));
     let human = navctl(&["rules", "test"], dir.path());
-    assert!(!String::from_utf8_lossy(&human.stdout)
-        .trim_start()
-        .starts_with('{'));
+    assert!(!String::from_utf8_lossy(&human.stdout).contains("\"schema_version\""));
 }
 
 fn navctl_args(args: &[&str]) -> Output {
