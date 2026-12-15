@@ -1328,6 +1328,11 @@ fn allowlist() {
     assert_eq!(check(dir.path(), &[]).unwrap().len(), 1);
     assert_eq!(check(dir.path(), &other).unwrap().len(), 1);
     assert!(check(dir.path(), &list).unwrap().is_empty());
+    let made = fixture(&[(TARGET, "use crate::rules::generated;\n")]);
+    let list = [("engine::target", "rules::generated", "made by a macro")];
+    assert_eq!(check(made.path(), &[]).unwrap().len(), 1);
+    assert_eq!(check(made.path(), &other).unwrap().len(), 1);
+    assert!(check(made.path(), &list).unwrap().is_empty());
 }
 
 /// The real nav-core tree has no violations beyond the allowlist.

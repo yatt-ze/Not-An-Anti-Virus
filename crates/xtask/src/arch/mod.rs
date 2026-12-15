@@ -20,8 +20,9 @@ use anyhow::{Context, Result};
 use resolve::{End, UNSUPPORTED};
 
 /// Known layering exceptions: (from file or module, target path prefix,
-/// reason); targets omit the leading `crate`. Empty is the goal; every
-/// entry needs a reason.
+/// reason); targets omit the leading `crate`. An entry also silences a
+/// diagnostic at its target (an item a macro generates). Empty is the
+/// goal; every entry needs a reason.
 const ALLOWED: &[(&str, &str, &str)] = &[];
 
 /// A layer of §2.1.
@@ -289,6 +290,10 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
                 // No layer (lib.rs, test_support): only structural diagnostics.
                 let unsupported = r.res.iter().filter(|x| x.end == End::Diag(UNSUPPORTED));
                 for res in unsupported {
+                    let at = res.hops.last().map_or(&[][..], |h| h);
+                    if allowed(rel, &r.module, at, list) {
+                        continue;
+                    }
                     out.push(Violation {
                         file: rel.to_path_buf(),
                         line: r.line,
@@ -334,7 +339,8 @@ fn judge(
     };
     let (written, tn) = (res.hops.first()?, res.hops.last()?);
     if let resolve::End::Diag(msg) = res.end {
-        return Some(violation(display(tn), msg));
+        // An item a generating macro makes can only be allowlisted.
+        return (!allowed(rel, &r.module, tn, list)).then(|| violation(display(tn), msg));
     }
     let via = |hop: &[String]| match hop == written.as_slice() {
         true => display(written),
