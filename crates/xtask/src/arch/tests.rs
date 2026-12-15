@@ -942,6 +942,28 @@ fn hidden_picks() {
     }
 }
 
+/// lib.rs's `extern crate self as nav;` puts `nav` in the extern prelude:
+/// `nav::` and `::nav::` name the crate root from any module.
+#[test]
+fn extern_prelude() {
+    let lib = ("lib.rs", "extern crate self as nav;\n");
+    for src in [
+        "fn f() { nav::rules::default_ruleset(); }\n",
+        "fn f() { ::nav::rules::default_ruleset(); }\n",
+        "use ::nav::rules::default_ruleset;\n",
+    ] {
+        assert_eq!(
+            edges(&[lib, (TARGET, src)]),
+            [pair(PICK, PICKS)].into(),
+            "{src}"
+        );
+        assert!(run_on(&[(TARGET, src)]).is_empty(), "{src}");
+    }
+    let external = "fn f() { ::std::mem::drop(1); ::other::rules::default_ruleset(); \
+                    other::rules::default_ruleset(); }\n";
+    assert!(run_on(&[lib, (TARGET, external)]).is_empty());
+}
+
 /// A glob sees only bindings visible to the importer: engine::scan's
 /// private alias doesn't reach engine::target, so `pick` is the other glob's.
 #[test]

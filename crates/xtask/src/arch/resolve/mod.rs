@@ -6,7 +6,7 @@ mod collect;
 mod tokens;
 mod walk;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
@@ -117,6 +117,9 @@ pub struct Ref {
 /// A parsed nav-core: every module's bindings, and each file's syntax.
 pub struct Crate {
     mods: BTreeMap<Vec<String>, Frame>,
+    /// Extern-prelude names for the crate itself (`extern crate self as x;`
+    /// in lib.rs): `x::..` and `::x::..` name the root from any module.
+    extern_self: BTreeSet<String>,
     files: Vec<(PathBuf, Vec<String>, syn::File)>,
 }
 
@@ -142,6 +145,7 @@ impl Crate {
     pub fn load(files: Vec<(PathBuf, Vec<String>, String)>) -> Result<Crate> {
         let mut krate = Crate {
             mods: BTreeMap::new(),
+            extern_self: BTreeSet::new(),
             files: Vec::new(),
         };
         let mut exported = Vec::new();
@@ -156,6 +160,9 @@ impl Crate {
                 )
             })?;
             collect::module(&mut krate.mods, &module, &file.items, &mut exported);
+            if module.is_empty() {
+                krate.extern_self.extend(collect::extern_self(&file.items));
+            }
             krate.files.push((rel, module, file));
         }
         krate.link(exported);
@@ -246,9 +253,19 @@ impl Crate {
                     vec![Res::diag(vec![scope.module.to_vec()], None, UNRESOLVED)]
                 }
             }
-            "Self" | "::" => vec![external()],
+            "Self" => vec![external()],
+            "::" => match rest.split_first() {
+                Some((n, more)) if self.extern_self.contains(n) => {
+                    rest = more;
+                    vec![module_res(Vec::new())]
+                }
+                _ => vec![external()],
+            },
             name => {
-                let found = self.lookup_scope(scope, name, st);
+                let mut found = self.lookup_scope(scope, name, st);
+                if self.extern_self.contains(name) {
+                    found.push(module_res(Vec::new()));
+                }
                 if found.is_empty() {
                     vec![external()]
                 } else {

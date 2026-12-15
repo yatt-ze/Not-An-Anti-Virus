@@ -62,6 +62,19 @@ impl Frame {
     }
 }
 
+/// Names `extern crate self as x;` gives the crate root among `items`.
+pub(super) fn extern_self(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::ExternCrate(e) if e.ident == "self" && !skipped(&e.attrs) => {
+                e.rename.as_ref().map(|(_, r)| ident(r))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The bindings `items` make in one scope; test-only items are skipped.
 pub(super) fn frame<'a>(items: impl Iterator<Item = &'a Item>) -> Frame {
     let mut f = Frame::default();
