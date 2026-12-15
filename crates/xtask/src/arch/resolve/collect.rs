@@ -1,0 +1,296 @@
+//! Bindings a list of items makes, and the attribute and `use`-tree
+//! readers the walk shares.
+
+use std::collections::BTreeMap;
+
+use proc_macro2::{TokenStream, TokenTree};
+use syn::ext::IdentExt;
+use syn::{Attribute, Fields, ForeignItem, Item, UseTree, Visibility};
+
+use super::{Bind, Frame, Glob, Kind, MACRO, TYPE, VALUE};
+
+/// Binds module `module`'s `items` into `mods`, and each inline `mod`'s
+/// items under its own path. `#[macro_export]` macros go to `exported` as
+/// (name, path).
+pub(super) fn module(
+    mods: &mut BTreeMap<Vec<String>, Frame>,
+    module: &[String],
+    items: &[Item],
+    exported: &mut Vec<(String, Vec<String>)>,
+) {
+    let frame = frame(items.iter());
+    mods.entry(module.to_vec()).or_default().merge(frame);
+    for item in items {
+        match item {
+            Item::Mod(m) if !skipped(&m.attrs) => {
+                if let Some((_, inner)) = &m.content {
+                    let mut path = module.to_vec();
+                    path.push(m.ident.unraw().to_string());
+                    self::module(mods, &path, inner, exported);
+                }
+            }
+            Item::Macro(m) if !skipped(&m.attrs) => {
+                if let Some(id) = &m.ident {
+                    if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) {
+                        let name = id.unraw().to_string();
+                        let mut path = vec!["crate".to_string()];
+                        path.extend(module.iter().cloned());
+                        path.push(name.clone());
+                        exported.push((name, path));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Frame {
+    fn merge(&mut self, other: Frame) {
+        for (n, b) in other.named {
+            self.named.entry(n).or_default().extend(b);
+        }
+        self.globs.extend(other.globs);
+        self.locals.extend(other.locals);
+    }
+
+    fn bind(&mut self, name: String, kind: Kind, cond: bool, public: bool) {
+        self.named
+            .entry(name)
+            .or_default()
+            .push(Bind { kind, cond, public });
+    }
+}
+
+/// The bindings `items` make in one scope; test-only items are skipped.
+pub(super) fn frame<'a>(items: impl Iterator<Item = &'a Item>) -> Frame {
+    let mut f = Frame::default();
+    for item in items {
+        let attrs = item_attrs(item);
+        if skipped(attrs) {
+            continue;
+        }
+        let cond = conditional(attrs);
+        let (name, ns) = match item {
+            Item::Const(i) => (&i.ident, VALUE),
+            Item::Static(i) => (&i.ident, VALUE),
+            Item::Fn(i) => (&i.sig.ident, VALUE),
+            Item::Struct(i) => {
+                let ns = match i.fields {
+                    Fields::Named(_) => TYPE,
+                    _ => TYPE | VALUE,
+                };
+                (&i.ident, ns)
+            }
+            Item::Enum(i) => (&i.ident, TYPE),
+            Item::Union(i) => (&i.ident, TYPE),
+            Item::Trait(i) => (&i.ident, TYPE),
+            Item::TraitAlias(i) => (&i.ident, TYPE),
+            Item::Type(i) => (&i.ident, TYPE),
+            Item::Macro(i) => match &i.ident {
+                Some(id) => (id, MACRO),
+                None => continue,
+            },
+            Item::Mod(i) => {
+                f.bind(ident(&i.ident), Kind::Module, cond, public(&i.vis));
+                continue;
+            }
+            Item::ExternCrate(i) => {
+                let name = i.rename.as_ref().map_or(&i.ident, |(_, r)| r);
+                let path = if i.ident == "self" {
+                    vec!["crate".to_string()]
+                } else {
+                    vec!["::".to_string(), ident(&i.ident)]
+                };
+                f.bind(ident(name), Kind::Use(path), cond, public(&i.vis));
+                continue;
+            }
+            Item::Use(u) => {
+                let vis = public(&u.vis);
+                for leaf in leaves(&u.tree, u.leading_colon.is_some()) {
+                    match leaf.bind {
+                        _ if leaf.glob => f.globs.push(Glob {
+                            path: leaf.path,
+                            public: vis,
+                        }),
+                        Some(name) => f.bind(name, Kind::Use(leaf.path), cond, vis),
+                        None => {}
+                    }
+                }
+                continue;
+            }
+            Item::ForeignMod(m) => {
+                for fi in &m.items {
+                    let (id, ns) = match fi {
+                        ForeignItem::Fn(x) if !skipped(&x.attrs) => (&x.sig.ident, VALUE),
+                        ForeignItem::Static(x) if !skipped(&x.attrs) => (&x.ident, VALUE),
+                        ForeignItem::Type(x) if !skipped(&x.attrs) => (&x.ident, TYPE),
+                        _ => continue,
+                    };
+                    f.bind(ident(id), Kind::Item(ns), cond, true);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        f.bind(ident(name), Kind::Item(ns), cond, item_public(item));
+    }
+    f
+}
+
+fn ident(id: &syn::Ident) -> String {
+    id.unraw().to_string()
+}
+
+fn public(vis: &Visibility) -> bool {
+    !matches!(vis, Visibility::Inherited)
+}
+
+fn item_public(item: &Item) -> bool {
+    match item {
+        Item::Const(i) => public(&i.vis),
+        Item::Static(i) => public(&i.vis),
+        Item::Fn(i) => public(&i.vis),
+        Item::Struct(i) => public(&i.vis),
+        Item::Enum(i) => public(&i.vis),
+        Item::Union(i) => public(&i.vis),
+        Item::Trait(i) => public(&i.vis),
+        Item::TraitAlias(i) => public(&i.vis),
+        Item::Type(i) => public(&i.vis),
+        // `#[macro_export]` aside, a macro is visible only textually.
+        _ => false,
+    }
+}
+
+/// An item's attributes; empty for verbatim tokens.
+pub(super) fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(i) => &i.attrs,
+        Item::Enum(i) => &i.attrs,
+        Item::ExternCrate(i) => &i.attrs,
+        Item::Fn(i) => &i.attrs,
+        Item::ForeignMod(i) => &i.attrs,
+        Item::Impl(i) => &i.attrs,
+        Item::Macro(i) => &i.attrs,
+        Item::Mod(i) => &i.attrs,
+        Item::Static(i) => &i.attrs,
+        Item::Struct(i) => &i.attrs,
+        Item::Trait(i) => &i.attrs,
+        Item::TraitAlias(i) => &i.attrs,
+        Item::Type(i) => &i.attrs,
+        Item::Union(i) => &i.attrs,
+        Item::Use(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// Test-only: `#[cfg(test)]`, or `#[test]` with no `#[cfg_attr]` beside it.
+pub(super) fn skipped(attrs: &[Attribute]) -> bool {
+    let cfg_test = attrs.iter().any(|a| {
+        a.path().is_ident("cfg")
+            && matches!(&a.meta, syn::Meta::List(l) if l.tokens.to_string() == "test")
+    });
+    let test_fn = attrs.iter().any(|a| a.path().is_ident("test"))
+        && !attrs.iter().any(|a| a.path().is_ident("cfg_attr"));
+    cfg_test || test_fn
+}
+
+/// Under a non-test `#[cfg]`, or any `#[cfg_attr]`.
+fn conditional(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+}
+
+/// `#[path]` on a `mod`, directly or anywhere inside a `#[cfg_attr]`.
+pub(super) fn has_path_attr(attrs: &[Attribute]) -> bool {
+    fn names_path(ts: TokenStream) -> bool {
+        ts.into_iter().any(|t| match t {
+            TokenTree::Ident(i) => i == "path",
+            TokenTree::Group(g) => names_path(g.stream()),
+            _ => false,
+        })
+    }
+    attrs.iter().any(|a| {
+        a.path().is_ident("path")
+            || (a.path().is_ident("cfg_attr")
+                && matches!(&a.meta, syn::Meta::List(l) if names_path(l.tokens.clone())))
+    })
+}
+
+/// One leaf of a `use` tree.
+pub(super) struct Leaf {
+    /// The path it names, as written; `["::", ..]` for a leading `::`.
+    pub path: Vec<String>,
+    /// The name it binds; `None` for `_` and globs.
+    pub bind: Option<String>,
+    pub glob: bool,
+    pub line: usize,
+}
+
+/// Every leaf of `tree`; `rooted` for a leading `::`.
+pub(super) fn leaves(tree: &UseTree, rooted: bool) -> Vec<Leaf> {
+    let mut out = Vec::new();
+    let prefix = if rooted {
+        vec!["::".to_string()]
+    } else {
+        Vec::new()
+    };
+    walk_tree(tree, &prefix, &mut out);
+    out
+}
+
+fn walk_tree(tree: &UseTree, prefix: &[String], out: &mut Vec<Leaf>) {
+    let with = |id: &syn::Ident| {
+        let mut p = prefix.to_vec();
+        p.push(ident(id));
+        p
+    };
+    match tree {
+        UseTree::Path(p) => walk_tree(&p.tree, &with(&p.ident), out),
+        UseTree::Name(n) => {
+            let line = n.ident.span().start().line;
+            if n.ident == "self" && !prefix.is_empty() {
+                let bind = prefix.last().cloned();
+                out.push(Leaf {
+                    path: prefix.to_vec(),
+                    bind,
+                    glob: false,
+                    line,
+                });
+            } else {
+                out.push(Leaf {
+                    path: with(&n.ident),
+                    bind: Some(ident(&n.ident)),
+                    glob: false,
+                    line,
+                });
+            }
+        }
+        UseTree::Rename(r) => {
+            let path = if r.ident == "self" && !prefix.is_empty() {
+                prefix.to_vec()
+            } else {
+                with(&r.ident)
+            };
+            let bind = (r.rename != "_").then(|| ident(&r.rename));
+            out.push(Leaf {
+                path,
+                bind,
+                glob: false,
+                line: r.ident.span().start().line,
+            });
+        }
+        UseTree::Glob(g) => out.push(Leaf {
+            path: prefix.to_vec(),
+            bind: None,
+            glob: true,
+            line: g.star_token.spans[0].start().line,
+        }),
+        UseTree::Group(g) => {
+            for t in &g.items {
+                walk_tree(t, prefix, out);
+            }
+        }
+    }
+}

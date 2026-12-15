@@ -1,0 +1,335 @@
+//! Walks one file's syntax, resolving every path in scope.
+
+use std::collections::BTreeSet;
+
+use syn::ext::IdentExt;
+use syn::visit::{self, Visit};
+use syn::{
+    Block, ExprClosure, ExprPath, FnArg, GenericParam, Generics, ImplItem, ImplItemFn, Item,
+    ItemMod, ItemUse, Macro, Pat, Path, Signature, Stmt, TraitItem, TraitItemFn, TypePath,
+};
+
+use super::collect::{self, item_attrs, skipped};
+use super::{tokens, Crate, End, Frame, Ref, Res, Scope, State, UNSUPPORTED};
+
+/// How a path was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Code,
+    /// A macro body parsed as code.
+    Macro,
+    /// A macro body read token by token.
+    Tokens,
+}
+
+pub(super) struct Walker<'c> {
+    krate: &'c Crate,
+    module: Vec<String>,
+    locals: Vec<Frame>,
+    refs: Vec<Ref>,
+    pub(super) route: Route,
+    /// `Some(n)`: the next path is a qualified path's first `n` segments.
+    qself: Option<usize>,
+}
+
+/// Every resolved path in `file`, module `module`.
+pub(super) fn file(krate: &Crate, module: &[String], file: &syn::File) -> Vec<Ref> {
+    let mut w = Walker {
+        krate,
+        module: module.to_vec(),
+        locals: Vec::new(),
+        refs: Vec::new(),
+        route: Route::Code,
+        qself: None,
+    };
+    for item in &file.items {
+        w.visit_item(item);
+    }
+    w.refs
+}
+
+impl Walker<'_> {
+    /// Resolves `segs` (written at `line`) in the current scope and records it.
+    pub(super) fn record(&mut self, segs: &[String], line: usize) {
+        let res = self.resolve(segs);
+        if !res.is_empty() {
+            self.refs.push(Ref {
+                line,
+                module: self.module.clone(),
+                res,
+                route: self.route,
+            });
+        }
+    }
+
+    /// `segs` resolved in the current scope, minus results with no crate edge.
+    fn resolve(&self, segs: &[String]) -> Vec<Res> {
+        let scope = Scope {
+            module: &self.module,
+            locals: &self.locals,
+        };
+        let mut st = State::default();
+        let mut res = self.krate.resolve(scope, segs, &mut st);
+        res.retain(|r| r.end != End::Local && !r.hops.is_empty());
+        res
+    }
+
+    fn diag(&mut self, path: Vec<String>, line: usize) {
+        self.refs.push(Ref {
+            line,
+            module: self.module.clone(),
+            res: vec![Res::diag(vec![path], None, UNSUPPORTED)],
+            route: self.route,
+        });
+    }
+
+    /// Runs `f` with `frame` pushed, unless it binds nothing.
+    pub(super) fn scoped(&mut self, frame: Frame, f: impl FnOnce(&mut Self)) {
+        if frame.is_empty() {
+            return f(self);
+        }
+        self.locals.push(frame);
+        f(self);
+        self.locals.pop();
+    }
+
+    /// Runs `f` with `frame` pushed, even if it binds nothing.
+    pub(super) fn scoped_always(&mut self, frame: Frame, f: impl FnOnce(&mut Self)) {
+        self.locals.push(frame);
+        f(self);
+        self.locals.pop();
+    }
+
+    fn module_item(&mut self, m: &ItemMod) {
+        if collect::has_path_attr(&m.attrs) {
+            let mut path = self.module.clone();
+            path.push(m.ident.unraw().to_string());
+            return self.diag(path, m.ident.span().start().line);
+        }
+        let Some((_, items)) = &m.content else {
+            return;
+        };
+        if self.locals.is_empty() {
+            self.module.push(m.ident.unraw().to_string());
+            for item in items {
+                self.visit_item(item);
+            }
+            self.module.pop();
+        } else {
+            let saved = std::mem::replace(&mut self.locals, vec![collect::frame(items.iter())]);
+            for item in items {
+                self.visit_item(item);
+            }
+            self.locals = saved;
+        }
+    }
+
+    fn use_item(&mut self, u: &ItemUse) {
+        for leaf in collect::leaves(&u.tree, u.leading_colon.is_some()) {
+            self.record(&leaf.path, leaf.line);
+        }
+    }
+
+    fn fn_item(&mut self, sig: &Signature, body: Option<&Block>) {
+        let mut frame = Frame {
+            locals: generic_names(&sig.generics),
+            ..Frame::default()
+        };
+        for arg in &sig.inputs {
+            if let FnArg::Typed(t) = arg {
+                pat_idents(&t.pat, &mut frame.locals);
+            }
+        }
+        self.scoped(frame, |w| {
+            w.visit_signature(sig);
+            if let Some(b) = body {
+                w.visit_block(b);
+            }
+        });
+    }
+}
+
+fn generic_names(g: &Generics) -> BTreeSet<String> {
+    g.params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::Type(t) => Some(t.ident.unraw().to_string()),
+            GenericParam::Const(c) => Some(c.ident.unraw().to_string()),
+            GenericParam::Lifetime(_) => None,
+        })
+        .collect()
+}
+
+fn pat_idents(p: &Pat, out: &mut BTreeSet<String>) {
+    match p {
+        Pat::Ident(i) => {
+            out.insert(i.ident.unraw().to_string());
+            if let Some((_, sub)) = &i.subpat {
+                pat_idents(sub, out);
+            }
+        }
+        Pat::Or(o) => o.cases.iter().for_each(|c| pat_idents(c, out)),
+        Pat::Paren(x) => pat_idents(&x.pat, out),
+        Pat::Reference(x) => pat_idents(&x.pat, out),
+        Pat::Slice(x) => x.elems.iter().for_each(|c| pat_idents(c, out)),
+        Pat::Struct(x) => x.fields.iter().for_each(|f| pat_idents(&f.pat, out)),
+        Pat::Tuple(x) => x.elems.iter().for_each(|c| pat_idents(c, out)),
+        Pat::TupleStruct(x) => x.elems.iter().for_each(|c| pat_idents(c, out)),
+        Pat::Type(x) => pat_idents(&x.pat, out),
+        _ => {}
+    }
+}
+
+fn segments(p: &Path, take: usize) -> Vec<String> {
+    let mut segs: Vec<String> = Vec::new();
+    if p.leading_colon.is_some() {
+        segs.push("::".into());
+    }
+    segs.extend(
+        p.segments
+            .iter()
+            .take(take)
+            .map(|s| s.ident.unraw().to_string()),
+    );
+    segs
+}
+
+impl<'ast> Visit<'ast> for Walker<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if skipped(item_attrs(item)) {
+            return;
+        }
+        let generics = match item {
+            Item::Mod(m) => return self.module_item(m),
+            Item::Use(u) => return self.use_item(u),
+            Item::Macro(m) if m.ident.is_some() && m.mac.path.is_ident("macro_rules") => {
+                return tokens::macro_rules(self, m.mac.tokens.clone());
+            }
+            Item::Fn(f) => return self.fn_item(&f.sig, Some(&f.block)),
+            Item::Struct(i) => Some(&i.generics),
+            Item::Enum(i) => Some(&i.generics),
+            Item::Union(i) => Some(&i.generics),
+            Item::Trait(i) => Some(&i.generics),
+            Item::TraitAlias(i) => Some(&i.generics),
+            Item::Type(i) => Some(&i.generics),
+            Item::Impl(i) => Some(&i.generics),
+            _ => None,
+        };
+        let frame = Frame {
+            locals: generics.map(generic_names).unwrap_or_default(),
+            ..Frame::default()
+        };
+        self.scoped(frame, |w| visit::visit_item(w, item));
+    }
+
+    fn visit_impl_item(&mut self, i: &'ast ImplItem) {
+        let attrs = match i {
+            ImplItem::Const(x) => &x.attrs,
+            ImplItem::Fn(x) => &x.attrs,
+            ImplItem::Type(x) => &x.attrs,
+            ImplItem::Macro(x) => &x.attrs,
+            _ => return,
+        };
+        if !skipped(attrs) {
+            visit::visit_impl_item(self, i);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast ImplItemFn) {
+        self.fn_item(&f.sig, Some(&f.block));
+    }
+
+    fn visit_trait_item(&mut self, i: &'ast TraitItem) {
+        let attrs = match i {
+            TraitItem::Const(x) => &x.attrs,
+            TraitItem::Fn(x) => &x.attrs,
+            TraitItem::Type(x) => &x.attrs,
+            TraitItem::Macro(x) => &x.attrs,
+            _ => return,
+        };
+        if !skipped(attrs) {
+            visit::visit_trait_item(self, i);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, f: &'ast TraitItemFn) {
+        self.fn_item(&f.sig, f.default.as_ref());
+    }
+
+    fn visit_field(&mut self, f: &'ast syn::Field) {
+        if !skipped(&f.attrs) {
+            visit::visit_field(self, f);
+        }
+    }
+
+    fn visit_stmt(&mut self, s: &'ast Stmt) {
+        match s {
+            Stmt::Local(l) if skipped(&l.attrs) => {}
+            _ => visit::visit_stmt(self, s),
+        }
+    }
+
+    fn visit_block(&mut self, b: &'ast Block) {
+        let frame = collect::frame(b.stmts.iter().filter_map(|s| match s {
+            Stmt::Item(i) => Some(i),
+            _ => None,
+        }));
+        self.scoped(frame, |w| visit::visit_block(w, b));
+    }
+
+    fn visit_expr_closure(&mut self, c: &'ast ExprClosure) {
+        let mut frame = Frame::default();
+        c.inputs
+            .iter()
+            .for_each(|p| pat_idents(p, &mut frame.locals));
+        self.scoped(frame, |w| visit::visit_expr_closure(w, c));
+    }
+
+    fn visit_expr_path(&mut self, e: &'ast ExprPath) {
+        if let Some(q) = &e.qself {
+            self.visit_type(&q.ty);
+            self.qself = Some(q.position);
+        }
+        self.visit_path(&e.path);
+    }
+
+    fn visit_type_path(&mut self, t: &'ast TypePath) {
+        if let Some(q) = &t.qself {
+            self.visit_type(&q.ty);
+            self.qself = Some(q.position);
+        }
+        self.visit_path(&t.path);
+    }
+
+    fn visit_path(&mut self, p: &'ast Path) {
+        let take = self.qself.take().unwrap_or(p.segments.len());
+        if take > 0 {
+            let line = p
+                .segments
+                .first()
+                .map_or(0, |s| s.ident.span().start().line);
+            self.record(&segments(p, take), line);
+        }
+        visit::visit_path(self, p);
+    }
+
+    fn visit_vis_restricted(&mut self, _: &'ast syn::VisRestricted) {}
+
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    fn visit_macro(&mut self, m: &'ast Macro) {
+        self.visit_path(&m.path);
+        let last = m.path.segments.last().map(|s| s.ident.to_string());
+        let std_root = m.path.segments.len() == 1
+            || m.path
+                .segments
+                .first()
+                .is_some_and(|s| s.ident == "std" || s.ident == "core");
+        if last.as_deref() == Some("include") && std_root {
+            let line = m.path.segments[0].ident.span().start().line;
+            self.diag(self.module.clone(), line);
+            return;
+        }
+        tokens::body(self, m.tokens.clone());
+    }
+}

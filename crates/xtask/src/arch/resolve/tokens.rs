@@ -1,0 +1,284 @@
+//! Macro bodies: parsed as code when they parse, read token by token
+//! otherwise. Nothing is expanded.
+
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use syn::ext::IdentExt;
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
+use syn::visit::Visit;
+use syn::{Block, Expr, Stmt, Token};
+
+use super::collect;
+use super::walk::{Route, Walker};
+
+/// A `macro_rules!` body: each arm's transcriber is a macro body. A body
+/// not shaped as arms is read token by token.
+pub(super) fn macro_rules(w: &mut Walker, ts: TokenStream) {
+    let toks: Vec<TokenTree> = ts.clone().into_iter().collect();
+    let mut bodies = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let arm = (
+            toks.get(i),
+            toks.get(i + 1),
+            toks.get(i + 2),
+            toks.get(i + 3),
+        );
+        match arm {
+            (
+                Some(TokenTree::Group(_)),
+                Some(TokenTree::Punct(eq)),
+                Some(TokenTree::Punct(gt)),
+                Some(TokenTree::Group(body)),
+            ) if eq.as_char() == '=' && gt.as_char() == '>' => {
+                bodies.push(body.stream());
+                i += 4;
+                if matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ';') {
+                    i += 1;
+                }
+            }
+            _ => return scan(w, ts),
+        }
+    }
+    for b in bodies {
+        body(w, b);
+    }
+}
+
+/// A macro body: comma-separated expressions, statements, or items, walked
+/// as code in their own scope; else read token by token.
+pub(super) fn body(w: &mut Walker, ts: TokenStream) {
+    let saved = w.route;
+    if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(ts.clone()) {
+        w.route = Route::Macro;
+        exprs.iter().for_each(|e| w.visit_expr(e));
+    } else if let Ok(stmts) = Block::parse_within.parse2(ts.clone()) {
+        w.route = Route::Macro;
+        let frame = collect::frame(stmts.iter().filter_map(|s| match s {
+            Stmt::Item(i) => Some(i),
+            _ => None,
+        }));
+        w.scoped_always(frame, |w| stmts.iter().for_each(|s| w.visit_stmt(s)));
+    } else if let Ok(file) = syn::parse2::<syn::File>(ts.clone()) {
+        w.route = Route::Macro;
+        let frame = collect::frame(file.items.iter());
+        w.scoped_always(frame, |w| file.items.iter().for_each(|i| w.visit_item(i)));
+    } else {
+        w.route = Route::Tokens;
+        scan(w, ts);
+    }
+    w.route = saved;
+}
+
+const KEYWORDS: &[&str] = &[
+    "as",
+    "async",
+    "await",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "fn",
+    "for",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "type",
+    "unsafe",
+    "use",
+    "where",
+    "while",
+    "abstract",
+    "become",
+    "box",
+    "do",
+    "final",
+    "macro",
+    "override",
+    "priv",
+    "typeof",
+    "unsized",
+    "virtual",
+    "yield",
+    "try",
+    "macro_rules",
+];
+
+fn punct(t: Option<&TokenTree>, c: char) -> bool {
+    matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c)
+}
+
+/// `::` at `i`.
+fn colon2(toks: &[TokenTree], i: usize) -> bool {
+    matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint)
+        && punct(toks.get(i + 1), ':')
+}
+
+fn ident_at(toks: &[TokenTree], i: usize) -> Option<String> {
+    match toks.get(i) {
+        Some(TokenTree::Ident(id)) => Some(id.unraw().to_string()),
+        _ => None,
+    }
+}
+
+/// Whether the token before `i` makes an identifier there not a path start:
+/// `::`, `.`, `$` or `'`.
+fn blocked(toks: &[TokenTree], i: usize) -> bool {
+    i > 0
+        && (punct(toks.get(i - 1), '.')
+            || punct(toks.get(i - 1), '$')
+            || punct(toks.get(i - 1), '\'')
+            || (i > 1 && colon2(toks, i - 2)))
+}
+
+fn line(t: &TokenTree) -> usize {
+    t.span().start().line
+}
+
+/// Reads `ts` token by token: `use` trees (`$var` leaves skipped), `a::b`
+/// and `$crate::` paths, and bare identifiers bound in the enclosing scope.
+fn scan(w: &mut Walker, ts: TokenStream) {
+    let toks: Vec<TokenTree> = ts.into_iter().collect();
+    let mut i = 0;
+    while i < toks.len() {
+        if let TokenTree::Group(g) = &toks[i] {
+            scan(w, g.stream());
+            i += 1;
+            continue;
+        }
+        let dollar_crate = punct(toks.get(i), '$')
+            && ident_at(&toks, i + 1).as_deref() == Some("crate")
+            && colon2(&toks, i + 2);
+        if dollar_crate {
+            let at = line(&toks[i]);
+            let mut segs = vec!["crate".to_string()];
+            i = path_rest(&toks, i + 2, &mut segs);
+            w.record(&segs, at);
+            continue;
+        }
+        let Some(id) = ident_at(&toks, i) else {
+            i += 1;
+            continue;
+        };
+        if blocked(&toks, i) {
+            i += 1;
+            continue;
+        }
+        let at = line(&toks[i]);
+        if id == "use" {
+            let mut leaves = Vec::new();
+            i = use_tree(&toks, i + 1, &[], &mut leaves);
+            for segs in leaves {
+                w.record(&segs, at);
+            }
+            continue;
+        }
+        let mut segs = vec![id.clone()];
+        i = path_rest(&toks, i + 1, &mut segs);
+        if segs.len() > 1 || !KEYWORDS.contains(&id.as_str()) {
+            w.record(&segs, at);
+        }
+    }
+}
+
+/// Appends `:: ident` segments from `i`; returns the index after them.
+fn path_rest(toks: &[TokenTree], mut i: usize, segs: &mut Vec<String>) -> usize {
+    while colon2(toks, i) {
+        match ident_at(toks, i + 2) {
+            Some(id) => {
+                segs.push(id);
+                i += 3;
+            }
+            None => break,
+        }
+    }
+    i
+}
+
+/// Reads one use tree from `i` under `prefix`, pushing each leaf's path;
+/// returns the index after it.
+fn use_tree(
+    toks: &[TokenTree],
+    mut i: usize,
+    prefix: &[String],
+    out: &mut Vec<Vec<String>>,
+) -> usize {
+    let mut path = prefix.to_vec();
+    if path.is_empty() && colon2(toks, i) {
+        return i + 2; // `use ::x`: outside the crate
+    }
+    loop {
+        match toks.get(i) {
+            Some(TokenTree::Punct(p)) if p.as_char() == '$' => {
+                if ident_at(toks, i + 1).as_deref() == Some("crate") {
+                    path.push("crate".into());
+                    i += 2;
+                } else {
+                    return i + 2; // a metavariable leaf: not a crate path
+                }
+            }
+            Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
+                out.push(path);
+                return i + 1;
+            }
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                let mut j = 0;
+                while j < inner.len() {
+                    if punct(inner.get(j), ',') {
+                        j += 1;
+                        continue;
+                    }
+                    let next = use_tree(&inner, j, &path, out);
+                    j = next.max(j + 1);
+                }
+                return i + 1;
+            }
+            Some(TokenTree::Ident(id)) => {
+                let id = id.unraw().to_string();
+                if id == "self" && path.len() == prefix.len() && !prefix.is_empty() {
+                    out.push(path);
+                    return skip_rename(toks, i + 1);
+                }
+                path.push(id);
+                i += 1;
+                if colon2(toks, i) {
+                    i += 2;
+                    continue;
+                }
+                out.push(path);
+                return skip_rename(toks, i);
+            }
+            _ => return i,
+        }
+    }
+}
+
+fn skip_rename(toks: &[TokenTree], i: usize) -> usize {
+    if ident_at(toks, i).as_deref() == Some("as") {
+        i + 2
+    } else {
+        i
+    }
+}

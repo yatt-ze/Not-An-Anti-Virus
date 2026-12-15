@@ -1,6 +1,7 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::paths::{blank_literals, extract, resolve};
+use super::resolve::{End, Route};
 use super::*;
 use crate::test_util::TempDir;
 
@@ -8,47 +9,191 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
-fn found(src: &str) -> Vec<String> {
-    extract(src).iter().map(|p| p.segments.join("::")).collect()
-}
+/// Stub items every fixture gets, appended to any test text for the same
+/// file, so the paths the tests name resolve.
+const BASE: &[(&str, &str)] = &[
+    (
+        "lib.rs",
+        "pub mod engine;\npub mod formats;\npub mod model;\npub mod rules;\n",
+    ),
+    (
+        "model/mod.rs",
+        "pub struct A;\npub struct ScanResult;\npub struct Own;\npub struct Twice;\npub fn x() {}\n",
+    ),
+    ("formats/mod.rs", "pub fn b() {}\n"),
+    ("formats/zip/mod.rs", "pub fn open() {}\n"),
+    ("engine/mod.rs", ""),
+    (
+        "engine/context/mod.rs",
+        "pub struct C;\npub struct ScanContext;\n",
+    ),
+    ("engine/evaluate/mod.rs", "pub trait Rule {}\n"),
+    ("engine/process/mod.rs", "pub fn run() {}\n"),
+    ("engine/scan/mod.rs", "pub fn f() {}\n"),
+    ("engine/target/mod.rs", "pub struct T;\n"),
+    ("engine/presentation/mod.rs", ""),
+    (
+        "rules/mod.rs",
+        "pub fn default_ruleset() {}\npub fn embedded_content_ruleset() {}\n\
+         pub const UNINSPECTED_CONTAINER_ID: &str = \"\";\n",
+    ),
+    ("rules/helpers/mod.rs", "pub fn h() {}\n"),
+    ("rules/helpers/sip.rs", "pub fn sip_protected() {}\n"),
+    ("rules/helpers/text_scan.rs", "pub struct Hits;\n"),
+    ("rules/helpers/zip_inspection.rs", "pub struct ZipInspection;\n"),
+    ("rules/helpers/stream.rs", "pub struct SharedStream;\n"),
+    ("rules/helpers/apple_anchor.rs", "pub enum AnchorCheck {}\n"),
+    (
+        "rules/alpha/mod.rs",
+        "pub struct A;\npub struct X;\npub fn y() {}\n",
+    ),
+    (
+        "rules/beta/mod.rs",
+        "pub struct Y;\npub struct Thing;\npub struct BetaRule;\n\
+         pub const BETA_ID: &str = \"\";\npub const BETA_WEIGHT: u8 = 0;\n",
+    ),
+    (
+        "rules/bundle/mod.rs",
+        "pub struct Finding;\npub struct MemberFacts;\npub fn findings() {}\n\
+         pub const BUNDLE_ID: &str = \"\";\npub const WEIGHT: u8 = 0;\n",
+    ),
+];
 
-/// Builds a fake `src/` with the given (relative path, content) files and
-/// checks it; `rules/` gets two families and `helpers`.
-fn run_on(files: &[(&str, &str)]) -> Vec<String> {
+/// A fake `src/`: each (path, text) in `files`, then that file's stub from
+/// `BASE`, so test text keeps its line numbers.
+fn fixture(files: &[(&str, &str)]) -> TempDir {
     let dir = TempDir::new("arch");
-    let mut all = vec![
-        ("rules/mod.rs", ""),
-        ("rules/helpers/mod.rs", ""),
-        ("rules/alpha/mod.rs", ""),
-        ("rules/beta/mod.rs", ""),
-    ];
-    all.extend_from_slice(files);
+    let mut all: BTreeMap<&str, String> = BTreeMap::new();
+    for (rel, text) in files.iter().chain(BASE) {
+        all.entry(rel).or_default().push_str(text);
+    }
     for (rel, text) in all {
         let p = dir.path().join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    check(dir.path(), &[])
-        .unwrap()
-        .iter()
-        .map(|v| v.to_string())
+    dir
+}
+
+fn run_on(files: &[(&str, &str)]) -> Vec<Violation> {
+    check(fixture(files).path(), &[]).unwrap()
+}
+
+/// The (target, rule) pairs of the violations in `files`.
+fn edges(files: &[(&str, &str)]) -> BTreeSet<(String, &'static str)> {
+    run_on(files)
+        .into_iter()
+        .map(|v| (v.target, v.rule))
         .collect()
 }
 
-/// Nested and multi-line brace trees expand to one path per leaf.
+fn pair(target: &str, rule: &'static str) -> (String, &'static str) {
+    (target.to_string(), rule)
+}
+
+/// One resolution of a path in a fixture file.
+#[derive(Debug)]
+struct Found {
+    line: usize,
+    module: String,
+    route: Route,
+    /// First hop, then last hop; a diagnostic's last is `!msg crate::..`.
+    first: String,
+    last: String,
+}
+
+/// Every resolution of every path in `file` of the fixture `files`.
+fn found_in(files: &[(&str, &str)], file: &str) -> Vec<Found> {
+    let dir = fixture(files);
+    let krate = parse(dir.path()).unwrap();
+    let mut out = Vec::new();
+    for (rel, _, refs) in krate.refs() {
+        if rel != Path::new(file) {
+            continue;
+        }
+        for r in refs {
+            for res in r.res {
+                let last = display(res.hops.last().unwrap());
+                out.push(Found {
+                    line: r.line,
+                    module: r.module.join("::"),
+                    route: r.route,
+                    first: display(&res.hops[0]),
+                    last: match res.end {
+                        End::Diag(msg) => format!("!{msg} {last}"),
+                        _ => last,
+                    },
+                });
+            }
+        }
+    }
+    out
+}
+
+/// First hops of the paths in `file`, in order.
+fn firsts(files: &[(&str, &str)], file: &str) -> Vec<String> {
+    found_in(files, file).into_iter().map(|f| f.first).collect()
+}
+
+/// Last hops reached from line `line` of `file`; no diagnostic anywhere
+/// in the file.
+fn reached(files: &[(&str, &str)], file: &str, line: usize) -> BTreeSet<String> {
+    let found = found_in(files, file);
+    let diags: Vec<_> = found.iter().filter(|f| f.last.starts_with('!')).collect();
+    assert!(diags.is_empty(), "{diags:?}");
+    found
+        .into_iter()
+        .filter(|f| f.line == line)
+        .map(|f| f.last)
+        .collect()
+}
+
+/// Diagnostics in `file`.
+fn diags(files: &[(&str, &str)], file: &str) -> Vec<String> {
+    found_in(files, file)
+        .into_iter()
+        .filter(|f| f.last.starts_with('!'))
+        .map(|f| f.last)
+        .collect()
+}
+
+const PICK: &str = "crate::rules::default_ruleset";
+const TARGET: &str = "engine/target/mod.rs";
+/// engine::scan forwarding the default ruleset as `pick`.
+const SCAN_PICK: (&str, &str) = (
+    "engine/scan/mod.rs",
+    "pub(crate) use crate::rules::default_ruleset as pick;\n",
+);
+
+/// Nested and multi-line brace trees give one path per leaf.
 #[test]
 fn brace_expansion() {
     let src = "use crate::{engine::{context::ScanContext, evaluate}, rules::helpers::sip};\n\
-               use crate::a::{\n    b,\n    c::{d, self},\n};\n";
+               use crate::model::{\n    A,\n    m::{d, self},\n};\n";
+    let files = [(TARGET, src), ("model/m.rs", "pub fn d() {}\n")];
     assert_eq!(
-        found(src),
+        firsts(&files, TARGET),
         [
             "crate::engine::context::ScanContext",
             "crate::engine::evaluate",
             "crate::rules::helpers::sip",
-            "crate::a::b",
-            "crate::a::c::d",
-            "crate::a::c",
+            "crate::model::A",
+            "crate::model::m::d",
+            "crate::model::m",
+        ]
+    );
+}
+
+/// A raw identifier `r#name` reads as `name`.
+#[test]
+fn raw_idents() {
+    let src = "use crate::r#rules::{r#beta::Y, helpers};\nfn f() { crate::r#model::r#x(); }\n";
+    assert_eq!(
+        firsts(&[(TARGET, src)], TARGET),
+        [
+            "crate::rules::beta::Y",
+            "crate::rules::helpers",
+            "crate::model::x"
         ]
     );
 }
@@ -56,39 +201,46 @@ fn brace_expansion() {
 /// Globs, renames and the line of each leaf.
 #[test]
 fn glob_and_alias() {
-    let got = extract("use crate::a::*;\n\nuse super::b as c;\n");
-    assert_eq!(got[0].segments, s(&["crate", "a"]));
-    assert_eq!(got[1].segments, s(&["super", "b"]));
-    assert_eq!((got[0].line, got[1].line), (1, 3));
+    let src = "use crate::model::*;\n\nuse super::scan as c;\n";
+    let got: Vec<_> = found_in(&[(TARGET, src)], TARGET)
+        .into_iter()
+        .map(|f| (f.line, f.first))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, "crate::model".to_string()),
+            (3, "crate::engine::scan".to_string())
+        ]
+    );
 }
 
 /// Comments, doc links and strings never count.
 #[test]
 fn skips_noise() {
-    let src = "/// See [`crate::rules::entropy`].\n//! crate::a\n// crate::b\n\
+    let src = "//! crate::a\n/// See [`crate::rules::entropy`].\nfn f() {\n// crate::b\n\
                /* crate::c /* nested crate::d */ */\n\
                let s = \"crate::e \\\" crate::f\";\n\
                let r = r#\"crate::g\"#; let b = br#\" \" crate::h \"#;\n\
-               let q = '\"'; let l: &'static str = \"\"; crate::real::path();\n";
-    assert_eq!(found(src), ["crate::real::path"]);
-    assert_eq!(blank_literals("a\n// x\nb").lines().count(), 3);
+               let q = '\"'; crate::model::x();\n}\n";
+    assert_eq!(firsts(&[(TARGET, src)], TARGET), ["crate::model::x"]);
 }
 
-/// Visibility tokens are not paths, and `self.x` is not a path.
+/// Visibility paths are not references, nor is a field access.
 #[test]
 fn visibility_tokens() {
-    let src = "pub(crate) fn f() {}\npub(super) struct S;\npub(self) use x;\nself.field;\n\
-               pub(in crate::a) fn g() {}\n";
-    assert_eq!(found(src), Vec::<String>::new());
+    let src = "pub(crate) fn f() {}\npub(super) const S: u8 = 0;\npub(self) use x;\n\
+               pub(in crate::engine) fn g() {}\nfn h(v: u8) { v.field; }\n";
+    assert_eq!(firsts(&[(TARGET, src)], TARGET), Vec::<String>::new());
 }
 
-/// Inline paths in code count, once per path.
+/// Paths in code count, once per path.
 #[test]
 fn inline_paths() {
-    let src =
-        "let x: Option<crate::rules::helpers::text_scan::Hits> = crate::formats::zip::open();";
+    let src = "fn f() { let x: Option<crate::rules::helpers::text_scan::Hits> = \
+               crate::formats::zip::open(); }\n";
     assert_eq!(
-        found(src),
+        firsts(&[(TARGET, src)], TARGET),
         [
             "crate::rules::helpers::text_scan::Hits",
             "crate::formats::zip::open"
@@ -99,43 +251,103 @@ fn inline_paths() {
 /// Inline `#[cfg(test)] mod` blocks are not production code.
 #[test]
 fn skips_test_mod() {
-    let src =
-        "use crate::a;\n#[cfg(test)]\nmod tests {\n use super::*; use crate::b; }\nuse crate::c;\n";
-    assert_eq!(found(src), ["crate::a", "crate::c"]);
+    let src = "use crate::model::A;\n#[cfg(test)]\nmod tests {\n use super::*; use crate::b; }\n\
+               use crate::model::Own;\n";
+    assert_eq!(
+        firsts(&[(TARGET, src)], TARGET),
+        ["crate::model::A", "crate::model::Own"]
+    );
 }
 
-/// Any `#[cfg(test)]` item is skipped: a `use`, an `fn`, `mod x;`.
+/// `#[cfg(test)]` items and `#[test]` fns are skipped; a `#[test]` beside
+/// a `#[cfg_attr]` is not.
 #[test]
 fn skips_test_items() {
     let src = "#[cfg(test)]\nuse crate::a;\n#[cfg(test)] fn t() { crate::b::f(); }\n\
-               #[cfg(test)] mod tests;\nuse crate::c;\n";
-    assert_eq!(found(src), ["crate::c"]);
+               #[cfg(test)] mod tests;\n#[test] fn u() { crate::c::f(); }\n\
+               #[cfg_attr(unix, ignore)] #[test] fn v() { crate::model::x(); }\n\
+               use crate::model::Own;\n";
+    assert_eq!(
+        firsts(&[(TARGET, src)], TARGET),
+        ["crate::model::x", "crate::model::Own"]
+    );
 }
 
-/// A token `use_tree` can't read (a macro's `$a`) doesn't stall the scan.
+/// A macro's `$a` use-tree leaf is skipped, and the rest of the group read.
 #[test]
 fn macro_use_group() {
-    let src = "macro_rules! m { () => { use crate::x::{$a, y}; } }\nuse crate::z;\n";
-    assert_eq!(found(src), ["crate::x::a", "crate::x::y", "crate::z"]);
+    let src = "macro_rules! m { () => { use crate::model::{$a, A}; } }\nuse crate::model::Own;\n";
+    let got: Vec<_> = found_in(&[(TARGET, src)], TARGET)
+        .into_iter()
+        .map(|f| (f.first, f.route))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("crate::model::A".to_string(), Route::Tokens),
+            ("crate::model::Own".to_string(), Route::Code)
+        ]
+    );
 }
 
-/// A family reaching another family's rule type through a rules/mod.rs
-/// re-export is a cross-family edge; a re-exported id is not.
+/// A family reaching another family's item through rules/mod.rs re-exports
+/// is judged by the item reached; a rule id is not.
 #[test]
 fn reexported_rule_type() {
-    let root = ("rules/mod.rs", "pub use beta::{BetaRule, BETA_ID};\n");
-    let v = run_on(&[root, ("rules/alpha/x.rs", "use crate::rules::BetaRule;\n")]);
-    assert_eq!(v.len(), 1);
-    assert!(run_on(&[root, ("rules/alpha/x.rs", "use crate::rules::BETA_ID;\n")]).is_empty());
-    assert!(run_on(&[
-        root,
-        ("engine/scan/mod.rs", "use crate::rules::BetaRule;\n")
-    ])
-    .is_empty());
+    let rule = Layer::Family(String::new()).rule();
+    let chained = (
+        "rules/mod.rs",
+        "pub use beta::{BetaRule, BETA_ID, BETA_WEIGHT};\npub use self::BetaRule as RenamedRule;\n\
+         pub use self::BETA_ID as RENAMED_ID;\n",
+    );
+    let via = |t: &str, n: &str| {
+        pair(
+            &format!("crate::rules::{t} via crate::rules::beta::{n}"),
+            rule,
+        )
+    };
+    for (file, src, want) in [
+        (
+            "rules/alpha/x.rs",
+            "use crate::rules::RenamedRule;\n",
+            Some(via("RenamedRule", "BetaRule")),
+        ),
+        (
+            "rules/alpha/x.rs",
+            "fn f() { crate::rules::BetaRule::evaluate; }\n",
+            Some(via("BetaRule::evaluate", "BetaRule::evaluate")),
+        ),
+        (
+            "rules/alpha/x.rs",
+            "fn f() { crate::rules::RenamedRule::WEIGHT; }\n",
+            Some(via("RenamedRule::WEIGHT", "BetaRule::WEIGHT")),
+        ),
+        (
+            "rules/alpha/x.rs",
+            "use crate::rules::BETA_WEIGHT;\n",
+            Some(via("BETA_WEIGHT", "BETA_WEIGHT")),
+        ),
+        (
+            "rules/beta/x.rs",
+            "fn f() { crate::rules::RenamedRule::evaluate; }\n",
+            None,
+        ),
+        ("rules/beta/x.rs", "use crate::rules::RenamedRule;\n", None),
+        ("rules/alpha/x.rs", "use crate::rules::BETA_ID;\n", None),
+        ("rules/alpha/x.rs", "use crate::rules::RENAMED_ID;\n", None),
+        (
+            "engine/scan/mod.rs",
+            "use crate::rules::RenamedRule;\n",
+            None,
+        ),
+    ] {
+        let got = edges(&[chained, (file, src)]);
+        assert_eq!(got, want.into_iter().collect(), "{file}: {src}");
+    }
 }
 
 /// `foo/mod.rs` is module `foo`, so `super` leaves it; `foo/bar.rs` is
-/// `foo::bar`. Repeated `super` climbs further; too far is `None`.
+/// `foo::bar`. Repeated `super` climbs further; past the root is a diagnostic.
 #[test]
 fn super_self() {
     assert_eq!(
@@ -146,24 +358,22 @@ fn super_self() {
         module_of(Path::new("rules/text/x.rs")),
         s(&["rules", "text", "x"])
     );
-    let m = s(&["rules", "text"]);
+    assert!(module_of(Path::new("lib.rs")).is_empty());
+    let file = "rules/alpha/x.rs";
+    let src = "use super::y;\nuse super::super::beta::Y;\nuse self::inner::z;\n\
+               mod inner { pub fn z() {} }\n";
     assert_eq!(
-        resolve(&m, &s(&["super", "beta"])),
-        Some(s(&["rules", "beta"]))
+        firsts(&[(file, src)], file),
+        [
+            "crate::rules::alpha::y",
+            "crate::rules::beta::Y",
+            "crate::rules::alpha::x::inner::z"
+        ]
     );
+    let far = "use super::super::super::super::q;\n";
     assert_eq!(
-        resolve(&m, &s(&["super", "super", "engine"])),
-        Some(s(&["engine"]))
-    );
-    assert_eq!(
-        resolve(&m, &s(&["self", "x"])),
-        Some(s(&["rules", "text", "x"]))
-    );
-    assert_eq!(resolve(&m, &s(&["super", "super", "super"])), None);
-    let leaf = s(&["rules", "text", "x"]);
-    assert_eq!(
-        resolve(&leaf, &s(&["super", "y"])),
-        Some(s(&["rules", "text", "y"]))
+        diags(&[(file, far)], file),
+        ["!re-export does not resolve crate::rules::alpha::x"]
     );
 }
 
@@ -172,16 +382,18 @@ fn super_self() {
 fn super_evasion() {
     let v = run_on(&[("rules/alpha/x.rs", "use super::super::beta::Thing;\n")]);
     assert_eq!(v.len(), 1, "{v:?}");
-    assert!(v[0].contains("rules/alpha/x.rs:1: family alpha -> crate::rules::beta::Thing"));
+    assert!(v[0]
+        .to_string()
+        .contains("rules/alpha/x.rs:1: family alpha -> crate::rules::beta::Thing"));
 }
 
 /// model: nothing else.
 #[test]
 fn model_layer() {
-    assert!(run_on(&[("model/mod.rs", "use crate::model::x;\n")]).is_empty());
+    assert!(run_on(&[("model/mod.rs", "use crate::model::A as B;\n")]).is_empty());
     assert_eq!(
-        run_on(&[("model/mod.rs", "use crate::formats::x;\n")]).len(),
-        1
+        edges(&[("model/mod.rs", "use crate::formats::b;\n")]),
+        [pair("crate::formats::b", Layer::Model.rule())].into()
     );
 }
 
@@ -190,12 +402,15 @@ fn model_layer() {
 fn formats_layer() {
     let ok = "use crate::model::A;\nuse crate::formats::b;\n";
     assert!(run_on(&[("formats/zip/mod.rs", ok)]).is_empty());
-    let v = run_on(&[(
-        "formats/zip/mod.rs",
-        "use crate::engine::context::ScanContext;\n",
-    )]);
-    assert_eq!(v.len(), 1);
-    assert!(v[0].contains("formats -> crate::engine::context::ScanContext"));
+    let bad = "use crate::engine::context::ScanContext;\n";
+    assert_eq!(
+        edges(&[("formats/zip/mod.rs", bad)]),
+        [pair(
+            "crate::engine::context::ScanContext",
+            Layer::Formats.rule()
+        )]
+        .into()
+    );
 }
 
 /// rule API: helpers yes, rest of engine and families no.
@@ -203,50 +418,51 @@ fn formats_layer() {
 fn rule_api_layer() {
     let ok = "use crate::{model::A, rules::helpers::sip, engine::process};\n";
     assert!(run_on(&[("engine/context/mod.rs", ok)]).is_empty());
+    let rule = Layer::RuleApi.rule();
     assert_eq!(
-        run_on(&[("engine/evaluate/mod.rs", "use crate::engine::scan::f;\n")]).len(),
-        1
+        edges(&[("engine/evaluate/mod.rs", "use crate::engine::scan::f;\n")]),
+        [pair("crate::engine::scan::f", rule)].into()
     );
     assert_eq!(
-        run_on(&[("engine/process/mod.rs", "use crate::rules::alpha::X;\n")]).len(),
-        1
+        edges(&[("engine/process/mod.rs", "use crate::rules::alpha::X;\n")]),
+        [pair("crate::rules::alpha::X", rule)].into()
     );
 }
 
 /// helpers: no family, no rules root, no rest of engine.
 #[test]
 fn helpers_layer() {
-    let ok = "use crate::engine::context::C;\nuse super::other;\n";
-    assert!(run_on(&[("rules/helpers/sip.rs", ok)]).is_empty());
-    assert_eq!(
-        run_on(&[("rules/helpers/sip.rs", "use crate::rules::alpha::X;\n")]).len(),
-        1
-    );
-    assert_eq!(
-        run_on(&[(
-            "rules/helpers/sip.rs",
-            "use crate::rules::default_ruleset;\n"
-        )])
-        .len(),
-        1
-    );
-    assert_eq!(
-        run_on(&[("rules/helpers/sip.rs", "use crate::engine::target::T;\n")]).len(),
-        1
-    );
+    let file = "rules/helpers/sip.rs";
+    let ok = "use crate::engine::context::C;\nuse super::h;\n";
+    assert!(run_on(&[(file, ok)]).is_empty());
+    let rule = Layer::Helpers.rule();
+    for (src, target) in [
+        ("use crate::rules::alpha::X;\n", "crate::rules::alpha::X"),
+        ("use crate::rules::default_ruleset;\n", PICK),
+        (
+            "use crate::engine::target::T;\n",
+            "crate::engine::target::T",
+        ),
+    ] {
+        assert_eq!(edges(&[(file, src)]), [pair(target, rule)].into(), "{src}");
+    }
 }
 
 /// family: itself, helpers and rules root yes; another family no.
 #[test]
 fn family_layer() {
+    let file = "rules/alpha/x.rs";
     let ok = "use crate::rules::alpha::y;\nuse crate::rules::helpers::h;\n\
-              use crate::rules::embedded_content_ruleset;\nuse super::y;\n";
-    assert!(run_on(&[("rules/alpha/x.rs", ok)]).is_empty());
-    let v = run_on(&[("rules/alpha/x.rs", "use crate::rules::beta::Y;\n")]);
-    assert_eq!(v.len(), 1);
+              use crate::rules::embedded_content_ruleset;\nuse super::A;\n";
+    assert!(run_on(&[(file, ok)]).is_empty());
+    let rule = Layer::Family(String::new()).rule();
     assert_eq!(
-        run_on(&[("rules/alpha/x.rs", "use crate::engine::scan::f;\n")]).len(),
-        1
+        edges(&[(file, "use crate::rules::beta::Y;\n")]),
+        [pair("crate::rules::beta::Y", rule)].into()
+    );
+    assert_eq!(
+        edges(&[(file, "use crate::engine::scan::f;\n")]),
+        [pair("crate::engine::scan::f", rule)].into()
     );
 }
 
@@ -256,8 +472,8 @@ fn rules_root_layer() {
     let ok = "use crate::engine::evaluate::Rule;\nuse crate::rules::alpha::A;\n";
     assert!(run_on(&[("rules/mod.rs", ok)]).is_empty());
     assert_eq!(
-        run_on(&[("rules/mod.rs", "use crate::engine::target::T;\n")]).len(),
-        1
+        edges(&[("rules/mod.rs", "use crate::engine::target::T;\n")]),
+        [pair("crate::engine::target::T", Layer::RulesRoot.rule())].into()
     );
 }
 
@@ -266,15 +482,229 @@ fn rules_root_layer() {
 fn engine_layer() {
     let ok = "use crate::rules::default_ruleset;\nuse crate::engine::context::C;\n\
               use crate::rules::bundle::Finding;\n";
-    assert!(run_on(&[("engine/target/mod.rs", ok), ("rules/bundle/mod.rs", "")]).is_empty());
+    assert!(run_on(&[(TARGET, ok)]).is_empty());
+    let rule = Layer::Engine.rule();
+    let scan = "engine/scan/mod.rs";
     assert_eq!(
-        run_on(&[("engine/scan/mod.rs", "use crate::rules::alpha::A;\n")]).len(),
-        1
+        edges(&[(scan, "use crate::rules::alpha::A;\n")]),
+        [pair("crate::rules::alpha::A", rule)].into()
     );
     assert_eq!(
-        run_on(&[("engine/scan/mod.rs", "use crate::rules::helpers::h;\n")]).len(),
-        1
+        edges(&[(scan, "use crate::rules::helpers::h;\n")]),
+        [pair("crate::rules::helpers::h", rule)].into()
     );
+}
+
+/// A shadowing item or generic hides an import in its scope only; a use
+/// binds before its use site; inline modules and `extern crate self` resolve.
+#[test]
+fn scopes() {
+    let shadow = "use crate::rules::default_ruleset;\n\
+                  fn f() { struct default_ruleset; default_ruleset; }\nfn g() { default_ruleset(); }\n";
+    let files = [(TARGET, shadow)];
+    assert_eq!(reached(&files, TARGET, 1), [PICK.to_string()].into());
+    assert!(reached(&files, TARGET, 2).is_empty());
+    assert_eq!(reached(&files, TARGET, 3), [PICK.to_string()].into());
+    let generic = "use crate::rules::alpha::X;\nfn f<X>(x: X) {}\nfn g(x: X) {}\n";
+    let files = [(TARGET, generic)];
+    assert!(reached(&files, TARGET, 2).is_empty());
+    assert_eq!(
+        reached(&files, TARGET, 3),
+        ["crate::rules::alpha::X".to_string()].into()
+    );
+    let late = "fn f() {\n    pick();\n    use crate::rules::default_ruleset as pick;\n}\n";
+    assert_eq!(
+        reached(&[(TARGET, late)], TARGET, 2),
+        [PICK.to_string()].into()
+    );
+    let inner = "mod inner {\n    use crate::rules::default_ruleset;\n    pub fn f() { default_ruleset(); }\n}\n";
+    let found = found_in(&[(TARGET, inner)], TARGET);
+    assert!(
+        found
+            .iter()
+            .any(|f| f.line == 3 && f.last == PICK && f.module == "engine::target::inner"),
+        "{found:?}"
+    );
+    let me = "extern crate self as me;\nfn f() { me::rules::default_ruleset(); }\n";
+    assert_eq!(
+        reached(&[(TARGET, me)], TARGET, 2),
+        [PICK.to_string()].into()
+    );
+    let block = "fn f() { use crate::rules::helpers::sip::sip_protected;\nsip_protected(); }\n";
+    let file = "engine/process/mod.rs";
+    assert_eq!(
+        reached(&[(file, block)], file, 2),
+        ["crate::rules::helpers::sip::sip_protected".to_string()].into()
+    );
+}
+
+/// A glob brings in a module's items and re-exports, followed; two globs
+/// naming one item are both kept; a private binding reaches only into its
+/// module's descendants; a parent and child globbing each other resolve.
+#[test]
+fn globs() {
+    let call = "use crate::engine::scan::*;\nfn f() {\n    pick();\n}\n";
+    let found = found_in(&[SCAN_PICK, (TARGET, call)], TARGET);
+    assert!(
+        found
+            .iter()
+            .any(|f| f.line == 3 && f.first == "crate::engine::scan::pick" && f.last == PICK),
+        "{found:?}"
+    );
+    let two =
+        "use crate::engine::scan::*;\nuse crate::engine::presentation::*;\nfn f() { pick(); }\n";
+    let other = ("engine/presentation/mod.rs", "pub fn pick() {}\n");
+    assert_eq!(
+        reached(&[SCAN_PICK, other, (TARGET, two)], TARGET, 3),
+        [PICK, "crate::engine::presentation::pick"]
+            .map(String::from)
+            .into()
+    );
+    let private = (
+        "engine/scan/mod.rs",
+        "use crate::rules::default_ruleset as pick;\n",
+    );
+    assert_eq!(
+        reached(&[private, other, (TARGET, two)], TARGET, 3),
+        ["crate::engine::presentation::pick".to_string()].into()
+    );
+    let child = ("engine/scan/kid.rs", "use super::*;\nfn g() { pick(); }\n");
+    assert_eq!(
+        reached(&[private, child], "engine/scan/kid.rs", 2),
+        [PICK.to_string()].into()
+    );
+    let parent = (
+        "rules/alpha/mod.rs",
+        "mod kid;\nuse kid::*;\npub fn top() { leaf(); }\n",
+    );
+    let kid = (
+        "rules/alpha/kid.rs",
+        "use super::*;\npub fn leaf() { top(); unknown(); }\n",
+    );
+    assert_eq!(
+        reached(&[parent, kid], "rules/alpha/mod.rs", 3),
+        ["crate::rules::alpha::kid::leaf".to_string()].into()
+    );
+    assert_eq!(
+        reached(&[parent, kid], "rules/alpha/kid.rs", 2),
+        ["crate::rules::alpha::top".to_string()].into()
+    );
+}
+
+/// A conditional binding adds a candidate and hides nothing.
+#[test]
+fn cfg_bindings() {
+    let used = "#[cfg(target_os = \"linux\")] use crate::rules::default_ruleset;\n\
+                fn f() { default_ruleset(); }\n";
+    assert_eq!(
+        reached(&[(TARGET, used)], TARGET, 2),
+        [PICK.to_string()].into()
+    );
+    let glob = "use crate::engine::scan::*;\n";
+    for (local, want) in [
+        ("#[cfg(target_os = \"linux\")] fn pick() {}\n", true),
+        (
+            "#[cfg_attr(target_os = \"macos\", cfg(any()))] fn pick() {}\n",
+            true,
+        ),
+        (
+            "#[cfg_attr(unix, cfg_attr(unix, cfg(any())))] fn pick() {}\n",
+            true,
+        ),
+        ("type pick = ();\n", true),
+        ("macro_rules! pick { () => {} }\n", true),
+        ("fn pick() {}\n", false),
+    ] {
+        let src = format!("{glob}{local}fn f() {{ pick(); }}\n");
+        let got = reached(&[SCAN_PICK, (TARGET, &src)], TARGET, 3);
+        assert_eq!(got.contains(PICK), want, "{local}{got:?}");
+    }
+}
+
+/// Macro bodies: parsed as code where they parse, read token by token
+/// where they don't; a parsed body's local item shadows.
+#[test]
+fn macro_bodies() {
+    let route = |files: &[(&str, &str)], line| -> Vec<Route> {
+        found_in(files, TARGET)
+            .into_iter()
+            .filter(|f| f.line == line && f.last == PICK)
+            .map(|f| f.route)
+            .collect()
+    };
+    let parsed = "macro_rules! m {\n    () => { crate::rules::default_ruleset() };\n}\n";
+    assert_eq!(route(&[(TARGET, parsed)], 2), [Route::Macro]);
+    let call = "fn f() {\n    m!(@ crate::rules::default_ruleset);\n}\n";
+    assert_eq!(route(&[(TARGET, call)], 2), [Route::Tokens]);
+    let dollar = "macro_rules! m {\n    () => { $crate::rules::default_ruleset() };\n}\n";
+    assert_eq!(route(&[(TARGET, dollar)], 2), [Route::Tokens]);
+    let glob = "use crate::engine::scan::*;\n";
+    let fallback = format!("{glob}macro_rules! m {{ ($x:expr) => {{ consume($x, pick()) }} }}\n");
+    assert_eq!(route(&[SCAN_PICK, (TARGET, &fallback)], 2), [Route::Tokens]);
+    let local = format!("{glob}macro_rules! m {{ () => {{{{ fn pick() {{}} pick() }}}} }}\n");
+    assert!(reached(&[SCAN_PICK, (TARGET, &local)], TARGET, 2).is_empty());
+}
+
+/// A crate path to a missing item is a diagnostic; a crate re-export of
+/// std is not.
+#[test]
+fn missing_item() {
+    let missing = "use crate::rules::nothing;\n";
+    assert_eq!(
+        diags(&[(TARGET, missing)], TARGET),
+        ["!re-export does not resolve crate::rules::nothing"]
+    );
+    let std_reexport = ("model/mod.rs", "pub use std::fmt::Debug;\n");
+    let use_it = "fn f() { crate::model::Debug::fmt; }\n";
+    assert_eq!(
+        found_in(&[std_reexport, (TARGET, use_it)], TARGET)
+            .into_iter()
+            .map(|f| f.last)
+            .collect::<Vec<_>>(),
+        ["crate::model::Debug::fmt"]
+    );
+}
+
+/// Named re-exports in a cycle are a diagnostic at each.
+#[test]
+fn reexport_cycle() {
+    let cycle = "pub use self::b as a;\npub use self::a as b;\n";
+    assert_eq!(
+        diags(&[("rules/mod.rs", cycle)], "rules/mod.rs"),
+        [
+            "!re-export does not resolve crate::rules::b",
+            "!re-export does not resolve crate::rules::a"
+        ]
+    );
+}
+
+/// `#[path]` on a `mod`, also inside (nested) `#[cfg_attr]`, and
+/// `include!` are diagnostics.
+#[test]
+fn path_attr() {
+    for src in [
+        "#[path = \"other.rs\"]\nmod x;\n",
+        "#[cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
+        "#[cfg_attr(unix, cfg_attr(all(), path = \"other.rs\"))]\nmod x;\n",
+    ] {
+        assert_eq!(
+            diags(&[(TARGET, src)], TARGET),
+            ["!unsupported: #[path]/include! crate::engine::target::x"],
+            "{src}"
+        );
+    }
+    let inc = "fn f() { include!(\"x.rs\"); }\n";
+    assert_eq!(
+        diags(&[(TARGET, inc)], TARGET),
+        ["!unsupported: #[path]/include! crate::engine::target"]
+    );
+}
+
+/// A file that fails to parse is an error naming it, not a pass.
+#[test]
+fn parse_failure() {
+    let err = check(fixture(&[(TARGET, "fn f( {\n")]).path(), &[]).unwrap_err();
+    assert!(err.to_string().contains("engine/target/mod.rs:1"), "{err}");
 }
 
 /// Test files and lib.rs are exempt as sources.
@@ -292,21 +722,16 @@ fn exempt_sources() {
         ("formats/x/oracle_tests.rs", bad)
     ])
     .is_empty());
-    assert_eq!(run_on(&[("formats/tests/x.rs", bad)]).len(), 1);
+    assert_eq!(
+        edges(&[("formats/tests/x.rs", bad)]),
+        [pair("crate::engine::scan::f", Layer::Formats.rule())].into()
+    );
 }
 
 /// An allowlist entry silences exactly its edge.
 #[test]
 fn allowlist() {
-    let dir = TempDir::new("arch-allow");
-    for (rel, text) in [
-        ("rules/mod.rs", ""),
-        ("rules/helpers/mod.rs", "use crate::engine::scan::f;\n"),
-    ] {
-        let p = dir.path().join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
+    let dir = fixture(&[("rules/helpers/mod.rs", "use crate::engine::scan::f;\n")]);
     let list = [("rules::helpers", "engine::scan", "test")];
     let other = [("rules::helpers", "engine::target", "test")];
     assert_eq!(check(dir.path(), &[]).unwrap().len(), 1);

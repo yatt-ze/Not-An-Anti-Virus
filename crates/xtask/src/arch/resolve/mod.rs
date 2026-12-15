@@ -1,0 +1,534 @@
+//! Name resolution for `cargo xtask arch`: parses nav-core with `syn` and
+//! resolves every path a module names to the crate items it reaches,
+//! following `use` re-exports and globs (§2.1).
+
+mod collect;
+mod tokens;
+mod walk;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Result};
+
+pub use walk::Route;
+
+/// Namespaces a binding occupies.
+pub const TYPE: u8 = 1;
+pub const VALUE: u8 = 2;
+pub const MACRO: u8 = 4;
+
+/// Diagnostic for a crate path that doesn't resolve to one item.
+pub const UNRESOLVED: &str = "re-export does not resolve";
+/// Diagnostic for `#[path]` modules and `include!`.
+pub const UNSUPPORTED: &str = "unsupported: #[path]/include!";
+
+/// Longest re-export chain followed before it counts as unresolved.
+const MAX_HOPS: usize = 16;
+
+/// What a name is bound to in one scope.
+#[derive(Clone, Debug)]
+enum Kind {
+    /// An item defined here, with its namespaces.
+    Item(u8),
+    /// A module item (`mod x;` or a source file): child module `x`.
+    Module,
+    /// A `use` leaf or `extern crate`: the path as written.
+    Use(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+struct Bind {
+    kind: Kind,
+    /// Under `#[cfg]`/`#[cfg_attr]`: adds a candidate, shadows nothing.
+    cond: bool,
+    public: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Glob {
+    path: Vec<String>,
+    public: bool,
+}
+
+/// One scope's bindings: a module, a block, or a set of parameters.
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    named: BTreeMap<String, Vec<Bind>>,
+    globs: Vec<Glob>,
+    /// Generic and closure/fn parameters: hide single-segment names only.
+    locals: BTreeSet<String>,
+}
+
+impl Frame {
+    fn is_empty(&self) -> bool {
+        self.named.is_empty() && self.globs.is_empty() && self.locals.is_empty()
+    }
+}
+
+/// Where a resolution ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Module,
+    Item,
+    /// Outside the crate (std, a dependency, an unresolved bare name).
+    External,
+    /// A block-local item or parameter: no crate edge.
+    Local,
+    Diag(&'static str),
+}
+
+/// One way a path resolves. `hops[0]` is the path as written, resolved
+/// through the referencing scope; each later hop is a re-export followed;
+/// the last is the defining item. Segments after a hop's binding (a module
+/// member, an associated item) are on every hop. Hops are crate-relative.
+#[derive(Clone, Debug)]
+pub struct Res {
+    pub hops: Vec<Vec<String>>,
+    pub end: End,
+    ns: u8,
+}
+
+impl Res {
+    fn diag(mut hops: Vec<Vec<String>>, n: Option<&str>, msg: &'static str) -> Res {
+        if let (Some(last), Some(n)) = (hops.last_mut(), n) {
+            last.push(n.to_string());
+        }
+        Res {
+            hops,
+            end: End::Diag(msg),
+            ns: 0,
+        }
+    }
+}
+
+/// A path in a source module and what it resolves to.
+#[derive(Clone, Debug)]
+pub struct Ref {
+    pub line: usize,
+    /// Module the path occurs in (an inline `mod` included).
+    pub module: Vec<String>,
+    pub res: Vec<Res>,
+    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
+    pub route: Route,
+}
+
+/// A parsed nav-core: every module's bindings, and each file's syntax.
+pub struct Crate {
+    mods: BTreeMap<Vec<String>, Frame>,
+    files: Vec<(PathBuf, Vec<String>, syn::File)>,
+}
+
+/// Resolution scope: a module and the block/parameter frames inside it.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    module: &'a [String],
+    locals: &'a [Frame],
+}
+
+/// Cycle and depth guards for one top-level resolution.
+#[derive(Default)]
+struct State {
+    named: Vec<(Vec<String>, String)>,
+    globs: Vec<(Vec<String>, String)>,
+    busy: Vec<(Vec<String>, usize)>,
+    depth: usize,
+}
+
+impl Crate {
+    /// Parses `files` (path under `src`, module path, source text). A file
+    /// that fails to parse is an error naming it.
+    pub fn load(files: Vec<(PathBuf, Vec<String>, String)>) -> Result<Crate> {
+        let mut krate = Crate {
+            mods: BTreeMap::new(),
+            files: Vec::new(),
+        };
+        let mut exported = Vec::new();
+        for (rel, module, text) in files {
+            let file = syn::parse_file(&text).map_err(|e| {
+                let at = e.span().start();
+                anyhow!(
+                    "crates/nav-core/src/{}:{}:{}: {e}",
+                    rel.display(),
+                    at.line,
+                    at.column + 1
+                )
+            })?;
+            collect::module(&mut krate.mods, &module, &file.items, &mut exported);
+            krate.files.push((rel, module, file));
+        }
+        krate.link(exported);
+        Ok(krate)
+    }
+
+    /// Adds missing ancestor modules, binds each child module in its parent,
+    /// and binds `#[macro_export]` macros at the crate root.
+    fn link(&mut self, exported: Vec<(String, Vec<String>)>) {
+        let paths: Vec<Vec<String>> = self.mods.keys().cloned().collect();
+        self.mods.entry(Vec::new()).or_default();
+        for path in paths {
+            for len in 1..=path.len() {
+                let (parent, name) = (&path[..len - 1], &path[len - 1]);
+                self.mods.entry(path[..len].to_vec()).or_default();
+                let frame = self.mods.entry(parent.to_vec()).or_default();
+                let binds = frame.named.entry(name.clone()).or_default();
+                if !binds.iter().any(|b| matches!(b.kind, Kind::Module)) {
+                    binds.push(Bind {
+                        kind: Kind::Module,
+                        cond: false,
+                        public: true,
+                    });
+                }
+            }
+        }
+        let root = self.mods.entry(Vec::new()).or_default();
+        for (name, path) in exported {
+            root.named.entry(name).or_default().push(Bind {
+                kind: Kind::Use(path),
+                cond: false,
+                public: true,
+            });
+        }
+    }
+
+    /// Every resolved path in each parsed file: (file, module, refs).
+    pub fn refs(&self) -> Vec<(&Path, &[String], Vec<Ref>)> {
+        self.files
+            .iter()
+            .map(|(rel, module, file)| {
+                (
+                    rel.as_path(),
+                    module.as_slice(),
+                    walk::file(self, module, file),
+                )
+            })
+            .collect()
+    }
+
+    /// Resolves `segs` as written in `scope`; parameters shadow only a
+    /// one-segment path.
+    fn resolve(&self, scope: Scope, segs: &[String], st: &mut State) -> Vec<Res> {
+        let Some(first) = segs.first() else {
+            return Vec::new();
+        };
+        st.depth += 1;
+        if st.depth > 64 {
+            st.depth -= 1;
+            return vec![Res::diag(vec![scope.module.to_vec()], None, UNRESOLVED)];
+        }
+        let mut rest = &segs[1..];
+        let starts = match first.as_str() {
+            "crate" | "$crate" => vec![module_res(Vec::new())],
+            "self" => vec![module_res(scope.module.to_vec())],
+            "super" => {
+                let mut base = scope.module.to_vec();
+                let mut ok = base.pop().is_some();
+                while ok && rest.first().is_some_and(|s| s == "super") {
+                    ok = base.pop().is_some();
+                    rest = &rest[1..];
+                }
+                if ok {
+                    vec![module_res(base)]
+                } else {
+                    vec![Res::diag(vec![scope.module.to_vec()], None, UNRESOLVED)]
+                }
+            }
+            "Self" | "::" => vec![external()],
+            name => {
+                let found = self.lookup_scope(scope, name, segs.len() == 1, st);
+                if found.is_empty() {
+                    vec![external()]
+                } else {
+                    found
+                }
+            }
+        };
+        let out = starts
+            .into_iter()
+            .flat_map(|r| self.walk(r, rest, st))
+            .collect();
+        st.depth -= 1;
+        out
+    }
+
+    /// Follows the remaining segments of a path from `res`.
+    fn walk(&self, mut res: Res, rest: &[String], st: &mut State) -> Vec<Res> {
+        let Some((n, more)) = rest.split_first() else {
+            return vec![res];
+        };
+        match res.end {
+            End::Module => {
+                let module = res.hops.last().cloned().unwrap_or_default();
+                let earlier = res.hops.len().saturating_sub(1);
+                self.lookup_module(&module, n, res.hops, None, false, st)
+                    .into_iter()
+                    .flat_map(|mut r| {
+                        r.hops[..earlier].iter_mut().for_each(|h| h.push(n.clone()));
+                        self.walk(r, more, st)
+                    })
+                    .collect()
+            }
+            End::Item | End::External => {
+                for hop in &mut res.hops {
+                    hop.extend(rest.iter().cloned());
+                }
+                vec![res]
+            }
+            _ => vec![res],
+        }
+    }
+
+    /// First segment `n` looked up through the scope's frames, innermost
+    /// first. Unconditional bindings hide outer and glob candidates in the
+    /// namespaces they occupy.
+    fn lookup_scope(&self, scope: Scope, n: &str, single: bool, st: &mut State) -> Vec<Res> {
+        let mut out = Vec::new();
+        let mut blocked = 0u8;
+        let module_frame = self.mods.get(scope.module);
+        let frames = scope
+            .locals
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, f)| (Some(i), f))
+            .chain(module_frame.map(|f| (None, f)));
+        for (local, frame) in frames {
+            if single && frame.locals.contains(n) {
+                return out;
+            }
+            let inner = Scope {
+                module: scope.module,
+                locals: local.map_or(&[][..], |i| &scope.locals[..=i]),
+            };
+            let key = frame_key(scope.module, local);
+            let mut here = 0u8;
+            for b in frame.named.get(n).into_iter().flatten() {
+                let found = match (&b.kind, local) {
+                    (Kind::Item(ns), Some(_)) => vec![local_res(*ns)],
+                    (Kind::Module, Some(_)) => vec![local_res(TYPE)],
+                    (Kind::Item(ns), None) => vec![Res {
+                        hops: vec![child(scope.module, n)],
+                        end: End::Item,
+                        ns: *ns,
+                    }],
+                    (Kind::Module, None) => vec![module_res(child(scope.module, n))],
+                    (Kind::Use(path), _) => {
+                        let k = (key.clone(), n.to_string());
+                        if st.named.contains(&k) {
+                            continue;
+                        }
+                        st.named.push(k);
+                        let r = self.resolve(inner, path, st);
+                        st.named.pop();
+                        r
+                    }
+                };
+                let ns = found.iter().fold(0, |a, r| a | r.ns);
+                out.extend(found.into_iter().filter(|r| visible_ns(r.ns, blocked)));
+                if !b.cond {
+                    here |= ns;
+                }
+            }
+            blocked |= here;
+            let importer = scope.module;
+            for (gi, g) in frame.globs.iter().enumerate() {
+                for q in self.glob_modules(inner, &key, gi, g, st) {
+                    let sub = self.glob_lookup(&q, n, vec![q.clone()], importer, st);
+                    out.extend(sub.into_iter().filter(|r| visible_ns(r.ns, blocked)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Modules glob `g` (index `gi` of the frame keyed `key`) imports.
+    fn glob_modules(
+        &self,
+        scope: Scope,
+        key: &[String],
+        gi: usize,
+        g: &Glob,
+        st: &mut State,
+    ) -> Vec<Vec<String>> {
+        let k = (key.to_vec(), gi);
+        if st.busy.contains(&k) {
+            return Vec::new();
+        }
+        st.busy.push(k);
+        let found = self.resolve(scope, &g.path, st);
+        st.busy.pop();
+        found
+            .into_iter()
+            .filter(|r| r.end == End::Module)
+            .filter_map(|r| r.hops.last().cloned())
+            .collect()
+    }
+
+    /// `n` through a glob of module `q`, for `importer`: nothing if absent.
+    fn glob_lookup(
+        &self,
+        q: &[String],
+        n: &str,
+        hops: Vec<Vec<String>>,
+        importer: &[String],
+        st: &mut State,
+    ) -> Vec<Res> {
+        let k = (q.to_vec(), n.to_string());
+        if st.globs.contains(&k) {
+            return Vec::new();
+        }
+        st.globs.push(k);
+        let out = self.lookup_module(q, n, hops, Some(importer), true, st);
+        st.globs.pop();
+        out
+    }
+
+    /// `n` in module `p`, reached with `hops` (whose last is `p`). `importer`
+    /// is set for a glob lookup, which sees only bindings visible to it, and
+    /// `optional` makes a missing name nothing rather than a diagnostic.
+    fn lookup_module(
+        &self,
+        p: &[String],
+        n: &str,
+        mut hops: Vec<Vec<String>>,
+        importer: Option<&[String]>,
+        optional: bool,
+        st: &mut State,
+    ) -> Vec<Res> {
+        let Some(frame) = self.mods.get(p) else {
+            return if optional {
+                Vec::new()
+            } else {
+                vec![Res::diag(hops, Some(n), UNRESOLVED)]
+            };
+        };
+        if hops.len() > MAX_HOPS {
+            return vec![Res::diag(hops, Some(n), UNRESOLVED)];
+        }
+        let sees = |public: bool| public || importer.is_none_or(|i| i.starts_with(p));
+        if let Some(last) = hops.last_mut() {
+            last.push(n.to_string());
+        }
+        let mut out = Vec::new();
+        let mut blocked = 0u8;
+        for b in frame.named.get(n).into_iter().flatten() {
+            if !sees(b.public) {
+                continue;
+            }
+            let found = match &b.kind {
+                Kind::Item(ns) => vec![Res {
+                    hops: hops.clone(),
+                    end: End::Item,
+                    ns: *ns,
+                }],
+                Kind::Module => vec![Res {
+                    hops: hops.clone(),
+                    end: End::Module,
+                    ns: TYPE,
+                }],
+                Kind::Use(path) => {
+                    let k = (p.to_vec(), n.to_string());
+                    if st.named.contains(&k) && importer.is_some() {
+                        continue; // a glob back into a re-export being followed
+                    } else if st.named.contains(&k) {
+                        vec![Res::diag(hops.clone(), None, UNRESOLVED)]
+                    } else {
+                        st.named.push(k);
+                        let scope = Scope {
+                            module: p,
+                            locals: &[],
+                        };
+                        let r = self.resolve(scope, path, st);
+                        st.named.pop();
+                        r.into_iter()
+                            .map(|r| Res {
+                                hops: hops.iter().cloned().chain(r.hops).collect(),
+                                ..r
+                            })
+                            .collect()
+                    }
+                }
+            };
+            if !b.cond {
+                blocked |= found.iter().fold(0, |a, r| a | r.ns);
+            }
+            out.extend(found);
+        }
+        let mut opaque = false;
+        let scope = Scope {
+            module: p,
+            locals: &[],
+        };
+        for (gi, g) in frame.globs.iter().enumerate() {
+            if !sees(g.public) {
+                continue;
+            }
+            let qs = self.glob_modules(scope, p, gi, g, st);
+            opaque |= qs.is_empty();
+            for q in qs {
+                let mut via = hops.clone();
+                via.push(q.clone());
+                let sub = self.glob_lookup(&q, n, via, p, st);
+                out.extend(sub.into_iter().filter(|r| visible_ns(r.ns, blocked)));
+            }
+        }
+        if out.is_empty() && !optional {
+            out.push(Res {
+                hops,
+                end: if opaque {
+                    End::External
+                } else {
+                    End::Diag(UNRESOLVED)
+                },
+                ns: 0,
+            });
+        }
+        out
+    }
+}
+
+/// A result with namespaces `ns` survives `blocked` unless every namespace it
+/// occupies is hidden; one occupying none (external, diagnostic) survives.
+fn visible_ns(ns: u8, blocked: u8) -> bool {
+    ns == 0 || ns & !blocked != 0
+}
+
+fn module_res(path: Vec<String>) -> Res {
+    Res {
+        hops: vec![path],
+        end: End::Module,
+        ns: TYPE,
+    }
+}
+
+/// A path that leaves the crate (or names nothing in it).
+fn external() -> Res {
+    Res {
+        hops: Vec::new(),
+        end: End::External,
+        ns: 0,
+    }
+}
+
+fn local_res(ns: u8) -> Res {
+    Res {
+        hops: Vec::new(),
+        end: End::Local,
+        ns,
+    }
+}
+
+fn child(module: &[String], n: &str) -> Vec<String> {
+    let mut p = module.to_vec();
+    p.push(n.to_string());
+    p
+}
+
+/// Cycle-guard key of a module frame, or of local frame `i` inside it.
+fn frame_key(module: &[String], local: Option<usize>) -> Vec<String> {
+    let mut k = module.to_vec();
+    if let Some(i) = local {
+        k.push(format!("#{i}"));
+    }
+    k
+}

@@ -1,11 +1,17 @@
-//! `cargo xtask arch`: checks `nav-core`'s module layering against §2.1 by
-//! scanning its sources for `crate::`/`super::`/`self::` paths (#560).
+//! `cargo xtask arch`: checks `nav-core`'s module layering against §2.1
+//! (#560, #593) by resolving every path in non-test code with `syn`.
+//! Checked: use trees in every form (alias, group, `self`, glob, `_`, raw
+//! idents), items and inline modules, block-scoped items and uses, generic
+//! and parameter shadowing, `extern crate self`, precise-capture bounds,
+//! re-exports followed through any module, and macro bodies (parsed as code,
+//! else read token by token). Not checked: macro expansion, method calls,
+//! data flow through wrapper functions. `#[path]` and `include!` are rejected.
 
-mod paths;
+mod resolve;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -117,8 +123,12 @@ impl fmt::Display for Violation {
     }
 }
 
-/// Module path of `rel` (a file under `src/`): `a/mod.rs` is `a`, `a/b.rs` is `a::b`.
+/// Module path of `rel` (a file under `src/`): `a/mod.rs` is `a`, `a/b.rs` is
+/// `a::b`, `lib.rs` is the crate root.
 fn module_of(rel: &Path) -> Vec<String> {
+    if rel == Path::new("lib.rs") {
+        return Vec::new();
+    }
     let mut m: Vec<String> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -137,23 +147,28 @@ fn is_test_file(rel: &Path) -> bool {
     name == "tests.rs" || name == "tests_support.rs" || name.ends_with("_tests.rs")
 }
 
-/// Types `rules/mod.rs` re-exports from a family (`pub use entropy::HighEntropyRule`),
-/// mapped to that family. Ids and rulesets are not types, so they stay rules/mod.rs's.
-fn reexported_types(src: &Path, families: &BTreeSet<String>) -> Result<BTreeMap<String, String>> {
-    let path = src.join("rules/mod.rs");
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let is_type = |n: &str| {
-        n.starts_with(|c: char| c.is_ascii_uppercase()) && n.chars().any(|c| c.is_lowercase())
-    };
-    Ok(paths::all_paths(&text)
-        .into_iter()
-        .filter_map(|p| {
-            let (first, last) = (p.segments.first()?, p.segments.last()?);
-            (p.segments.len() > 1 && families.contains(first) && is_type(last))
-                .then(|| (last.clone(), first.clone()))
-        })
-        .collect())
+/// Rule id constants (`LAUNCHD_PERSISTENCE_ID`): any layer may key on them.
+fn is_rule_id(name: &str) -> bool {
+    name.ends_with("_ID")
+}
+
+/// The family a resolved path reaches into (`rules::entropy::HighEntropyRule::evaluate`),
+/// unless it ends at a rule id, which any family may key on.
+fn reached_family(resolved: &[String], families: &BTreeSet<String>) -> Option<String> {
+    match resolved {
+        [r, f, rest @ ..] if r == "rules" && families.contains(f) => {
+            (!rest.last().is_some_and(|l| is_rule_id(l))).then(|| f.clone())
+        }
+        _ => None,
+    }
+}
+
+fn display(target: &[String]) -> String {
+    if target.is_empty() {
+        "crate::*".into()
+    } else {
+        format!("crate::{}", target.join("::"))
+    }
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -179,6 +194,24 @@ fn allowed(rel: &Path, module: &[String], target: &[String], list: &[(&str, &str
         .any(|(from, to, _)| (*from == file || prefix(&module, from)) && prefix(&target, to))
 }
 
+/// Parses every non-test file under `src`.
+fn parse(src: &Path) -> Result<resolve::Crate> {
+    let mut files = Vec::new();
+    rust_files(src, &mut files)?;
+    let mut sources = Vec::new();
+    for path in files {
+        let rel = path.strip_prefix(src)?.to_path_buf();
+        if is_test_file(&rel) {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let module = module_of(&rel);
+        sources.push((rel, module, text));
+    }
+    resolve::Crate::load(sources)
+}
+
 /// Checks every non-test file under `src` (nav-core's `src/`), minus `list`.
 pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> {
     let families: BTreeSet<String> = std::fs::read_dir(src.join("rules"))
@@ -188,48 +221,58 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n != "helpers")
         .collect();
-    let reexports = reexported_types(src, &families)?;
-    let mut files = Vec::new();
-    rust_files(src, &mut files)?;
+    let krate = parse(src)?;
     let mut out = Vec::new();
-    for path in files {
-        let rel = path.strip_prefix(src)?.to_path_buf();
-        let module = module_of(&rel);
-        let Some(from) = classify(&module, &families) else {
-            continue;
-        };
-        if is_test_file(&rel) {
-            continue;
-        }
-        let text =
-            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        for p in paths::extract(&text) {
-            let Some(target) = paths::resolve(&module, &p.segments) else {
+    for (rel, _, refs) in krate.refs() {
+        for r in refs {
+            let Some(from) = classify(&r.module, &families) else {
                 continue;
             };
-            let Some(mut to) = classify(&target, &families) else {
-                continue;
-            };
-            if let (Layer::Family(_), Layer::RulesRoot) = (&from, &to) {
-                if let Some(f) = target.get(1).and_then(|n| reexports.get(n)) {
-                    to = Layer::Family(f.clone());
+            for res in &r.res {
+                if let Some(v) = judge(rel, &r, res, &from, &families, list) {
+                    out.push(v);
                 }
             }
-            if from.may_use(&to) || allowed(&rel, &module, &target, list) {
-                continue;
-            }
-            out.push(Violation {
-                file: rel.clone(),
-                line: p.line,
-                from: from.label(),
-                target: format!("crate::{}", target.join("::")),
-                rule: from.rule(),
-            });
         }
     }
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// The violation `res` (one resolution of `r`, in module `r.module`) makes,
+/// if any.
+fn judge(
+    rel: &Path,
+    r: &resolve::Ref,
+    res: &resolve::Res,
+    from: &Layer,
+    families: &BTreeSet<String>,
+    list: &[(&str, &str, &str)],
+) -> Option<Violation> {
+    let violation = |target: String, rule| Violation {
+        file: rel.to_path_buf(),
+        line: r.line,
+        from: from.label(),
+        target,
+        rule,
+    };
+    let (t0, tn) = (res.hops.first()?, res.hops.last()?);
+    if let resolve::End::Diag(msg) = res.end {
+        return Some(violation(display(tn), msg));
+    }
+    let mut to = classify(t0, families)?;
+    let mut target = display(t0);
+    if let (Layer::Family(_), Layer::RulesRoot) = (from, &to) {
+        if let Some(f) = reached_family(tn, families) {
+            to = Layer::Family(f);
+            target = format!("{target} via {}", display(tn));
+        }
+    }
+    if from.may_use(&to) || allowed(rel, &r.module, t0, list) {
+        return None;
+    }
+    Some(violation(target, from.rule()))
 }
 
 /// Runs the check over the workspace's `nav-core`; prints violations.
