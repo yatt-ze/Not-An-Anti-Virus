@@ -987,7 +987,13 @@ fn hidden_picks() {
         ),
         (format!("{glob}fn f<pick>() {{ pick(); }}\n"), fwd()),
     ];
-    for (src, want) in cases.into_iter().chain(params) {
+    // A glob whose path needs another glob still being resolved.
+    let chained = [
+        "use crate::engine as e;\nuse e::*;\nuse scan::*;\nfn check() { pick(); }\n",
+        "use crate::engine as e;\nuse scan::*;\nuse e::*;\nfn check() { pick(); }\n",
+    ]
+    .map(|src| (src.to_string(), fwd()));
+    for (src, want) in cases.into_iter().chain(params).chain(chained) {
         assert_eq!(edges(&[SCAN_PICK, (TARGET, &src)]), want, "{src}");
     }
 }

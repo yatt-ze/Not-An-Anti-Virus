@@ -6,7 +6,7 @@ mod collect;
 mod tokens;
 mod walk;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -126,6 +126,10 @@ pub struct Crate {
     extern_self: BTreeSet<String>,
     /// Modules each module-level glob imports, keyed (module, glob index).
     glob_cache: RefCell<BTreeMap<(Segs, usize), Vec<Segs>>>,
+    /// Module-level globs being resolved, outermost first.
+    glob_stack: RefCell<Vec<(Segs, usize)>>,
+    /// Lowest `glob_stack` index a lookup ran into since it was last reset.
+    glob_low: Cell<usize>,
     files: Vec<(PathBuf, Vec<String>, syn::File)>,
 }
 
@@ -153,6 +157,8 @@ impl Crate {
             mods: BTreeMap::new(),
             extern_self: BTreeSet::new(),
             glob_cache: RefCell::new(BTreeMap::new()),
+            glob_stack: RefCell::new(Vec::new()),
+            glob_low: Cell::new(usize::MAX),
             files: Vec::new(),
         };
         let mut exported = Vec::new();
@@ -401,14 +407,27 @@ impl Crate {
             st.busy.pop();
             return modules(found);
         }
-        // A module frame's glob targets are fixed: resolve each once, with an
-        // empty entry standing for "in progress" to cut cycles.
+        // A module frame's glob targets are fixed, so each is resolved once. A
+        // glob already being resolved reads as empty; a result that read one
+        // started before it is incomplete and is not cached.
         if let Some(done) = self.glob_cache.borrow().get(&k) {
             return done.clone();
         }
-        self.glob_cache.borrow_mut().insert(k.clone(), Vec::new());
+        let busy = self.glob_stack.borrow().iter().position(|b| *b == k);
+        if let Some(at) = busy {
+            self.glob_low.set(self.glob_low.get().min(at));
+            return Vec::new();
+        }
+        let depth = self.glob_stack.borrow().len();
+        let outer_low = self.glob_low.replace(usize::MAX);
+        self.glob_stack.borrow_mut().push(k.clone());
         let found = modules(self.resolve(scope, &g.path, &mut State::default()));
-        self.glob_cache.borrow_mut().insert(k, found.clone());
+        self.glob_stack.borrow_mut().pop();
+        let low = self.glob_low.get();
+        self.glob_low.set(outer_low.min(low));
+        if low >= depth {
+            self.glob_cache.borrow_mut().insert(k, found.clone());
+        }
         found
     }
 
