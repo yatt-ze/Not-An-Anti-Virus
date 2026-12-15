@@ -21,7 +21,8 @@ pub struct CoverageReport {
     pub compared: usize,
     pub lost: Vec<CoverageChange>,
     pub regained: usize,
-    /// Targets present on one side only, or without a known verdict on a side.
+    /// Targets with no known coverage in base, or partial in base and
+    /// unknown in new.
     pub not_compared: usize,
 }
 
