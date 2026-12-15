@@ -35,11 +35,10 @@ pub fn parse_line(line: &str) -> Result<(u64, Line)> {
     Ok((version, Line::Row(Box::new(row))))
 }
 
-/// Parses JSONL from `reader` with [`parse_line`], skipping lines that don't
-/// start with `{` and the target summary. Per-file lines are unchanged across
-/// schema versions, so an older base build still compares.
-pub fn parse_jsonl(reader: impl BufRead) -> Result<Vec<ScanResult>> {
-    let mut out = Vec::new();
+/// Calls `f` with the line number and [`parse_line`] result of every line of
+/// `reader` that starts with `{`; other lines are skipped. Errors carry the
+/// line number.
+fn each_line(reader: impl BufRead, mut f: impl FnMut(usize, Line) -> Result<()>) -> Result<()> {
     for (i, line) in reader.lines().enumerate() {
         let n = i + 1;
         let line = line.with_context(|| format!("reading line {n}"))?;
@@ -47,10 +46,23 @@ pub fn parse_jsonl(reader: impl BufRead) -> Result<Vec<ScanResult>> {
         if !line.starts_with('{') {
             continue;
         }
-        if let (_, Line::Row(row)) = parse_line(line).with_context(|| format!("line {n}"))? {
+        let (_, parsed) = parse_line(line).with_context(|| format!("line {n}"))?;
+        f(n, parsed)?;
+    }
+    Ok(())
+}
+
+/// Parses JSONL from `reader` with [`parse_line`], skipping lines that don't
+/// start with `{` and the target summary. Per-file lines are unchanged across
+/// schema versions, so an older base build still compares.
+pub fn parse_jsonl(reader: impl BufRead) -> Result<Vec<ScanResult>> {
+    let mut out = Vec::new();
+    each_line(reader, |_, line| {
+        if let Line::Row(row) = line {
             out.push(*row);
         }
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 
