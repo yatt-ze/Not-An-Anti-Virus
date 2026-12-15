@@ -97,10 +97,10 @@ fn max_count_read() {
 /// `parse_jsonl` still skips a malformed summary; `parse_scan` rejects it.
 #[test]
 fn bad_summary_target() {
-    let bad = r#"{"schema_version":2,"target":7,"kind":"directory"}"#;
+    let bad = r#"{"schema_version":2,"target":7,"kind":"directory","coverage_complete":true}"#;
     let input = format!("{LINE}\n{bad}\n");
     assert_eq!(parse_jsonl(input.as_bytes()).unwrap().len(), 1);
     let err = format!("{:#}", parse_scan(input.as_bytes()).unwrap_err());
     assert!(err.contains("line 2"), "{err}");
-    assert!(err.contains("target"), "{err}");
+    assert!(err.contains("no string `target`"), "{err}");
 }
