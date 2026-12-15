@@ -111,6 +111,8 @@ pub struct Ref {
     pub res: Vec<Res>,
     #[cfg_attr(not(test), allow(dead_code))] // read by the tests
     pub route: Route,
+    /// The `ScanContext` field whose declared type holds the path.
+    pub field: Option<String>,
 }
 
 /// A parsed nav-core: every module's bindings, and each file's syntax.

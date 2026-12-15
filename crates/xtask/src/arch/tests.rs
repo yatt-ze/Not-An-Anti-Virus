@@ -416,10 +416,10 @@ fn formats_layer() {
     );
 }
 
-/// rule API: helpers yes, rest of engine and families no.
+/// rule API: rest of engine and families no (helpers: `cache_types`).
 #[test]
 fn rule_api_layer() {
-    let ok = "use crate::{model::A, rules::helpers::sip, engine::process};\n";
+    let ok = "use crate::{model::A, engine::process};\n";
     assert!(run_on(&[("engine/context/mod.rs", ok)]).is_empty());
     let rule = Layer::RuleApi.rule();
     assert_eq!(
@@ -430,6 +430,96 @@ fn rule_api_layer() {
         edges(&[("engine/process/mod.rs", "use crate::rules::alpha::X;\n")]),
         [pair("crate::rules::alpha::X", rule)].into()
     );
+}
+
+/// rule API: helpers only as the declared type of a `CACHE_FIELDS` field of
+/// the module-level `struct ScanContext` in engine::context.
+#[test]
+fn cache_types() {
+    let rule = Layer::RuleApi.rule();
+    let context = "engine/context/mod.rs";
+    let hits = "crate::rules::helpers::text_scan::Hits";
+    let ok = format!(
+        "pub struct ScanContext {{\n    pub(crate) strings_cache: OnceLock<Option<({hits}, bool)>>,\n\
+         zip_cache: OnceLock<Option<crate::rules::helpers::zip_inspection::ZipInspection>>,\n\
+         pub shared_stream_cache: Option<crate::rules::helpers::stream::SharedStream>,\n}}\n"
+    );
+    assert!(run_on(&[(context, &ok)]).is_empty());
+    let wrapped = format!(
+        "pub struct ScanContext {{\n    pub(crate) strings_cache: OnceLock<\n        Option<(\n\
+         {hits},\n            bool,\n        )>,\n    >,\n}}\n"
+    );
+    assert!(run_on(&[(context, &wrapped)]).is_empty());
+    let field = |f: &str| format!("pub struct ScanContext {{\n    {f}: {hits},\n}}\n");
+    let only = |t: &str| BTreeSet::from([pair(t, rule)]);
+    let new = format!("{hits}::new");
+    for (bad, want) in [
+        (
+            format!("use {hits};\nfn f() {{ Hits::new(); }}\n"),
+            BTreeSet::from([pair(hits, rule), pair(&new, rule)]),
+        ),
+        (field("other"), only(hits)),
+        (
+            format!(
+                "{}fn f() {{ let strings_cache: {hits} = todo!(); }}\n",
+                field("strings_cache")
+            ),
+            only(hits),
+        ),
+        (
+            format!("struct Other {{\n    strings_cache: {hits},\n}}\n"),
+            only(hits),
+        ),
+        (field("strings_cache: Vec<u8>,\n    zip_cache"), only(hits)),
+        (field("pubstrings_cache"), only(hits)),
+        (field("strings_cache: u8, other"), only(hits)),
+        (
+            format!("pub struct ScanContext {{ strings_cache: {hits}::Assoc }}\n"),
+            only(&format!("{hits}::Assoc")),
+        ),
+        (
+            format!("{}fn f() {{ {hits}::new(); }}\n", field("strings_cache")),
+            only(&new),
+        ),
+        (
+            format!(
+                "{}fn f() {{ struct ScanContext {{ strings_cache: {hits} }} }}\n",
+                field("strings_cache")
+            ),
+            only(hits),
+        ),
+        (
+            format!("mod m {{ pub struct ScanContext {{ strings_cache: {hits} }} }}\n"),
+            only(hits),
+        ),
+        (
+            format!("m! {{ struct ScanContext {{ strings_cache: {hits} }} }}\n"),
+            only(hits),
+        ),
+        (
+            "fn f() { crate::rules::helpers::apple_anchor::AnchorCheck::Verified; }\n".into(),
+            only("crate::rules::helpers::apple_anchor::AnchorCheck::Verified"),
+        ),
+        (
+            "use crate::rules::helpers::*;\n".into(),
+            only("crate::rules::helpers"),
+        ),
+        (
+            "use crate::rules::helpers::sip;\n".into(),
+            only("crate::rules::helpers::sip"),
+        ),
+    ] {
+        assert_eq!(edges(&[(context, &bad)]), want, "{bad}");
+    }
+    let process = "engine/process/mod.rs";
+    assert_eq!(edges(&[(process, &field("strings_cache"))]), only(hits));
+    let sip = "crate::rules::helpers::sip::sip_protected";
+    for src in [
+        "fn f() { crate::rules::helpers::sip::sip_protected(p); }\n",
+        "fn f() { use crate::rules::helpers::sip::sip_protected; sip_protected(); }\n",
+    ] {
+        assert_eq!(edges(&[(process, src)]), only(sip), "{src}");
+    }
 }
 
 /// helpers: no family, no rules root, no rest of engine.

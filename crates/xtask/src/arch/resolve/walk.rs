@@ -30,6 +30,12 @@ pub(super) struct Walker<'c> {
     pub(super) route: Route,
     /// `Some(n)`: the next path is a qualified path's first `n` segments.
     qself: Option<usize>,
+    /// Blocks and macro bodies the walk is inside.
+    pub(super) nested: usize,
+    /// Inside the module-level `struct ScanContext` of `engine::context`.
+    cache_struct: bool,
+    /// The named field of that struct whose type is being walked.
+    pub(super) field: Option<String>,
 }
 
 /// Every resolved path in `file`, module `module`.
@@ -41,6 +47,9 @@ pub(super) fn file(krate: &Crate, module: &[String], file: &syn::File) -> Vec<Re
         refs: Vec::new(),
         route: Route::Code,
         qself: None,
+        nested: 0,
+        cache_struct: false,
+        field: None,
     };
     for item in &file.items {
         w.visit_item(item);
@@ -58,6 +67,7 @@ impl Walker<'_> {
                 module: self.module.clone(),
                 res,
                 route: self.route,
+                field: self.field.clone(),
             });
         }
     }
@@ -80,6 +90,7 @@ impl Walker<'_> {
             module: self.module.clone(),
             res: vec![Res::diag(vec![path], None, UNSUPPORTED)],
             route: self.route,
+            field: None,
         });
     }
 
@@ -206,7 +217,19 @@ impl<'ast> Visit<'ast> for Walker<'_> {
                 return tokens::macro_rules(self, m.mac.tokens.clone());
             }
             Item::Fn(f) => return self.fn_item(&f.sig, Some(&f.block)),
-            Item::Struct(i) => Some(&i.generics),
+            Item::Struct(i) => {
+                let cache = i.ident == "ScanContext"
+                    && self.module == ["engine", "context"]
+                    && self.nested == 0;
+                let saved = std::mem::replace(&mut self.cache_struct, cache);
+                let frame = Frame {
+                    locals: generic_names(&i.generics),
+                    ..Frame::default()
+                };
+                self.scoped(frame, |w| visit::visit_item(w, item));
+                self.cache_struct = saved;
+                return;
+            }
             Item::Enum(i) => Some(&i.generics),
             Item::Union(i) => Some(&i.generics),
             Item::Trait(i) => Some(&i.generics),
@@ -257,9 +280,13 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_field(&mut self, f: &'ast syn::Field) {
-        if !skipped(&f.attrs) {
-            visit::visit_field(self, f);
+        if skipped(&f.attrs) {
+            return;
         }
+        let name = f.ident.as_ref().filter(|_| self.cache_struct);
+        self.field = name.map(|n| n.unraw().to_string());
+        visit::visit_field(self, f);
+        self.field = None;
     }
 
     fn visit_stmt(&mut self, s: &'ast Stmt) {
@@ -274,7 +301,9 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             Stmt::Item(i) => Some(i),
             _ => None,
         }));
+        self.nested += 1;
         self.scoped(frame, |w| visit::visit_block(w, b));
+        self.nested -= 1;
     }
 
     fn visit_expr_closure(&mut self, c: &'ast ExprClosure) {

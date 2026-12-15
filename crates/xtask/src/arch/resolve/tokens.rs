@@ -49,6 +49,8 @@ pub(super) fn macro_rules(w: &mut Walker, ts: TokenStream) {
 /// as code in their own scope; else read token by token.
 pub(super) fn body(w: &mut Walker, ts: TokenStream) {
     let saved = w.route;
+    let field = w.field.take();
+    w.nested += 1;
     if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(ts.clone()) {
         w.route = Route::Macro;
         exprs.iter().for_each(|e| w.visit_expr(e));
@@ -68,6 +70,8 @@ pub(super) fn body(w: &mut Walker, ts: TokenStream) {
         scan(w, ts);
     }
     w.route = saved;
+    w.field = field;
+    w.nested -= 1;
 }
 
 const KEYWORDS: &[&str] = &[

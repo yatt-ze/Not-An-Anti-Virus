@@ -55,7 +55,9 @@ impl Layer {
         match self {
             Layer::Model => "model uses nothing else in nav-core",
             Layer::Formats => "formats use model only",
-            Layer::RuleApi => "rule API uses model, formats, helpers",
+            Layer::RuleApi => {
+                "rule API uses model, formats; helpers only as ScanContext cache types"
+            }
             Layer::Helpers => "helpers use model, formats, rule API, helpers",
             Layer::Family(_) => {
                 "a family uses model, formats, rule API, helpers, itself, rules/mod.rs"
@@ -70,7 +72,9 @@ impl Layer {
         match self {
             Model => *to == Model,
             Formats => matches!(to, Model | Formats),
-            RuleApi | Helpers => matches!(to, Model | Formats | RuleApi | Helpers),
+            // The rule API's one helper edge is `CACHE_FIELDS`.
+            RuleApi => matches!(to, Model | Formats | RuleApi),
+            Helpers => matches!(to, Model | Formats | RuleApi | Helpers),
             Family(f) => match to {
                 Family(g) => f == g,
                 other => matches!(other, Model | Formats | RuleApi | Helpers | RulesRoot),
@@ -146,6 +150,17 @@ fn is_test_file(rel: &Path) -> bool {
     let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
     name == "tests.rs" || name == "tests_support.rs" || name.ends_with("_tests.rs")
 }
+
+/// `ScanContext`'s cache fields and the helper type each holds: the rule
+/// API's one upward edge (§2.1). Any wrapping of the type is accepted.
+const CACHE_FIELDS: &[(&str, &str)] = &[
+    ("strings_cache", "rules::helpers::text_scan::Hits"),
+    ("zip_cache", "rules::helpers::zip_inspection::ZipInspection"),
+    (
+        "shared_stream_cache",
+        "rules::helpers::stream::SharedStream",
+    ),
+];
 
 /// Rule id constants (`LAUNCHD_PERSISTENCE_ID`): any layer may key on them.
 fn is_rule_id(name: &str) -> bool {
@@ -321,7 +336,13 @@ fn judge(
             target = via(tn);
         }
     }
-    if from.may_use(&to) || allowed(rel, &r.module, t0, list) {
+    let cache = *from == Layer::RuleApi
+        && to == Layer::Helpers
+        && r.field.as_deref().is_some_and(|f| {
+            let ty = tn.join("::");
+            CACHE_FIELDS.iter().any(|(n, t)| *n == f && *t == ty)
+        });
+    if cache || from.may_use(&to) || allowed(rel, &r.module, t0, list) {
         return None;
     }
     Some(violation(target, from.rule()))
