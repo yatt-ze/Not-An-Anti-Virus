@@ -300,19 +300,19 @@ pub fn run_rules_test(
 
     if scan.results.is_empty() {
         // Nothing readable — "couldn't check", not "clean" (§10, §11.8).
-        // Unreadable directories and a budget stop are structured data
-        // (§11.12), so `--json` gets the multi-target envelope (empty
-        // `results`, `coverage_complete: false`).
+        // `--json` always gets the multi-target envelope (empty `results`);
+        // `coverage_complete` tells a fully walked empty directory from one
+        // cut short (§8, §11.12).
         let has_notes = budget_warning(&scan, path).is_some()
             || unreadable_note(&scan).is_some()
             || walk.is_some_and(|w| !w.gaps.is_empty() || !w.unmounted.is_empty());
         if json {
             json_warnings(&scan, None, walk, true);
+            if let Err(e) = print_multi_json(&scan, None, walk) {
+                return json_error(&e);
+            }
             if has_notes {
-                return match print_multi_json(&scan, None, walk) {
-                    Ok(()) => exit::code(exit::INDETERMINATE),
-                    Err(e) => json_error(&e),
-                };
+                return exit::code(exit::INDETERMINATE);
             }
         } else {
             print_notes_only(&scan, None, walk, true);
