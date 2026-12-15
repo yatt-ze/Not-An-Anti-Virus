@@ -168,12 +168,14 @@ fn under(module: &[String], prefix: &[&str]) -> bool {
 }
 
 /// Item-level §2.1 rules the layer table can't express, for one hop of a
-/// path written in `module`; `None` if `target` passes them.
+/// path written in `module`; `None` if `target` passes them. `[]` is the
+/// crate root, which only a glob or a rename names.
 fn item_rule(module: &[String], from: &Layer, target: &[String]) -> Option<&'static str> {
     let t: Vec<&str> = target.iter().map(String::as_str).collect();
     // rules/mod.rs defines the rulesets; engine::scan picks one.
     let may_pick = under(module, &["engine", "scan"]) || module == ["rules"];
     match t.as_slice() {
+        [] => Some("import crate-root items by name, not by glob"),
         ["rules"] if module != ["rules"] => Some("import rules/mod.rs items by name"),
         ["rules", name, ..]
             if name.ends_with("_ruleset")
@@ -259,7 +261,7 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
                 continue;
             };
             for res in &r.res {
-                if let Some(v) = judge(rel, &r, res, &from, &families, list) {
+                if let Some(v) = judge(&krate, rel, &r, res, &from, &families, list) {
                     out.push(v);
                 }
             }
@@ -273,6 +275,7 @@ pub fn check(src: &Path, list: &[(&str, &str, &str)]) -> Result<Vec<Violation>> 
 /// The violation `res` (one resolution of `r`, in module `r.module`) makes,
 /// if any.
 fn judge(
+    krate: &resolve::Crate,
     rel: &Path,
     r: &resolve::Ref,
     res: &resolve::Res,
@@ -287,13 +290,13 @@ fn judge(
         target,
         rule,
     };
-    let (t0, tn) = (res.hops.first()?, res.hops.last()?);
+    let (written, tn) = (res.hops.first()?, res.hops.last()?);
     if let resolve::End::Diag(msg) = res.end {
         return Some(violation(display(tn), msg));
     }
-    let via = |hop: &[String]| match hop == t0.as_slice() {
-        true => display(t0),
-        false => format!("{} via {}", display(t0), display(hop)),
+    let via = |hop: &[String]| match hop == written.as_slice() {
+        true => display(written),
+        false => format!("{} via {}", display(written), display(hop)),
     };
     for hop in &res.hops {
         if let Some(rule) = item_rule(&r.module, from, hop) {
@@ -302,8 +305,16 @@ fn judge(
             }
         }
     }
+    // lib.rs is a facade, not a layer: judge the first hop past it.
+    let root_item = |h: &[String]| !h.is_empty() && !krate.is_module(&h[..1]);
+    let Some(t0) = res.hops.iter().find(|h| !root_item(h)) else {
+        return Some(violation(
+            display(written),
+            "crate-root paths must be lib.rs re-exports",
+        ));
+    };
     let mut to = classify(t0, families)?;
-    let mut target = display(t0);
+    let mut target = via(t0);
     if let (Layer::Family(_), Layer::RulesRoot) = (from, &to) {
         if let Some(f) = reached_family(tn, families) {
             to = Layer::Family(f);

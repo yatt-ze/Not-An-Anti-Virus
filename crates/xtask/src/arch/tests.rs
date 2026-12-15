@@ -834,6 +834,140 @@ fn hidden_imports() {
     assert!(run_on(&[("engine/target/x.rs", "use super::super::*;\n")]).is_empty());
 }
 
+/// Crate-root items are imported by name: a glob of the root is rejected.
+#[test]
+fn root_globs() {
+    let src = "use crate::*;\nuse super::super::*;\n";
+    for file in [TARGET, "formats/zip/mod.rs"] {
+        let v = run_on(&[(file, src)]);
+        let got: Vec<_> = v
+            .iter()
+            .map(|v| (v.line, v.target.as_str(), v.rule))
+            .collect();
+        let rule = "import crate-root items by name, not by glob";
+        assert_eq!(
+            got,
+            [(1, "crate::*", rule), (2, "crate::*", rule)],
+            "{file}"
+        );
+    }
+}
+
+/// A crate-root path is checked as the item lib.rs re-exports; a root
+/// name lib.rs doesn't re-export from a module is rejected.
+#[test]
+fn root_reexports() {
+    const ROOT: &str = "crate-root paths must be lib.rs re-exports";
+    let formats = Layer::Formats.rule();
+    let lib = (
+        "lib.rs",
+        "pub mod engine;\npub use engine::context::ScanContext;\n\
+         pub use model::ScanResult;\npub use rules::{default_ruleset, alpha::A};\n",
+    );
+    let load = "crate::ScanContext::load via crate::engine::context::ScanContext::load";
+    for (file, src, want) in [
+        (
+            "formats/zip/mod.rs",
+            "use crate::ScanContext;\n",
+            pair(
+                "crate::ScanContext via crate::engine::context::ScanContext",
+                formats,
+            ),
+        ),
+        (
+            "formats/zip/mod.rs",
+            "fn f() { crate::ScanContext::load(p); }\n",
+            pair(load, formats),
+        ),
+        (
+            "formats/mod.rs",
+            "fn f() { super::ScanContext::load(p); }\n",
+            pair(load, formats),
+        ),
+        (
+            "formats/zip/mod.rs",
+            "use crate::Unknown;\n",
+            pair("crate::Unknown", resolve::UNRESOLVED),
+        ),
+        (
+            "rules/beta/x.rs",
+            "use crate::A;\n",
+            pair(
+                "crate::A via crate::rules::alpha::A",
+                Layer::Family(String::new()).rule(),
+            ),
+        ),
+    ] {
+        assert_eq!(edges(&[lib, (file, src)]), [want].into(), "{file}: {src}");
+    }
+    let alias = (
+        "lib.rs",
+        "pub use engine::context::ScanContext as ScanResult;\n\
+         pub use model::{ScanResult as ModelResult, Thing as _};\npub use model::*;\n\
+         pub use model::Twice;\npub use rules::Twice;\n\
+         #[cfg(unix)] pub use crate::engine::context::ScanContext as Selected;\n\
+         #[cfg(not(unix))] pub use model::ScanResult as Selected;\n\
+         pub use self::model::Own;\npub use std::fmt::Debug;\n",
+    );
+    let twice = ("rules/mod.rs", "pub struct Twice;\n");
+    for (src, want) in [
+        (
+            "use crate::ScanResult;\n",
+            pair(
+                "crate::ScanResult via crate::engine::context::ScanContext",
+                formats,
+            ),
+        ),
+        (
+            "use crate::ScanContext;\n",
+            pair("crate::ScanContext", resolve::UNRESOLVED),
+        ),
+        (
+            "use crate::Thing;\n",
+            pair("crate::Thing", resolve::UNRESOLVED),
+        ),
+        (
+            "use crate::Twice;\n",
+            pair("crate::Twice via crate::rules::Twice", formats),
+        ),
+        (
+            "use crate::Selected;\n",
+            pair(
+                "crate::Selected via crate::engine::context::ScanContext",
+                formats,
+            ),
+        ),
+        ("use crate::Debug;\n", pair("crate::Debug", ROOT)),
+    ] {
+        let got = edges(&[alias, twice, ("formats/zip/mod.rs", src)]);
+        assert_eq!(got, [want].into(), "{src}");
+    }
+    for ok in ["use crate::ModelResult;\n", "use crate::Own;\n"] {
+        assert!(
+            run_on(&[alias, ("formats/zip/mod.rs", ok)]).is_empty(),
+            "{ok}"
+        );
+    }
+    let ok = "fn f() { crate::ScanResult::new(); }\n";
+    assert!(run_on(&[lib, ("formats/zip/mod.rs", ok)]).is_empty());
+    assert!(run_on(&[lib, (TARGET, "use crate::ScanContext;\n")]).is_empty());
+    let pick = "fn f() { crate::default_ruleset(); }\n";
+    assert_eq!(
+        edges(&[lib, (TARGET, pick)]),
+        [pair(
+            "crate::default_ruleset via crate::rules::default_ruleset",
+            PICKS
+        )]
+        .into()
+    );
+    assert!(run_on(&[lib, ("engine/scan/mod.rs", pick)]).is_empty());
+    let own = ("lib.rs", "pub fn helper() {}\n");
+    assert_eq!(
+        edges(&[own, (TARGET, "fn f() { crate::helper(); }\n")]),
+        [pair("crate::helper", ROOT)].into()
+    );
+}
+
 /// Bundle rules are driven from engine::target only; their ids are free.
 #[test]
 fn bundle_caller() {

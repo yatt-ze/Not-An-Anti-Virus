@@ -205,6 +205,11 @@ impl Crate {
             .collect()
     }
 
+    /// Whether `path` is a module of the crate.
+    pub fn is_module(&self, path: &[String]) -> bool {
+        self.mods.contains_key(path)
+    }
+
     /// Resolves `segs` as written in `scope`; parameters shadow only a
     /// one-segment path.
     fn resolve(&self, scope: Scope, segs: &[String], st: &mut State) -> Vec<Res> {
