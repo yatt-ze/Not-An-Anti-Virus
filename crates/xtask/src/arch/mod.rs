@@ -76,7 +76,7 @@ impl Layer {
                 other => matches!(other, Model | Formats | RuleApi | Helpers | RulesRoot),
             },
             RulesRoot => !matches!(to, Engine),
-            // `engine::target` drives the bundle family (§2.1).
+            // `engine::target` drives the bundle family (§2.1); `item_rule` scopes it.
             Engine => match to {
                 Family(g) => g == "bundle",
                 other => matches!(other, Model | Formats | RuleApi | Engine | RulesRoot),
@@ -158,6 +158,36 @@ fn reached_family(resolved: &[String], families: &BTreeSet<String>) -> Option<St
     match resolved {
         [r, f, rest @ ..] if r == "rules" && families.contains(f) => {
             (!rest.last().is_some_and(|l| is_rule_id(l))).then(|| f.clone())
+        }
+        _ => None,
+    }
+}
+
+fn under(module: &[String], prefix: &[&str]) -> bool {
+    module.len() >= prefix.len() && module.iter().zip(prefix).all(|(m, p)| m == p)
+}
+
+/// Item-level §2.1 rules the layer table can't express, for one hop of a
+/// path written in `module`; `None` if `target` passes them.
+fn item_rule(module: &[String], from: &Layer, target: &[String]) -> Option<&'static str> {
+    let t: Vec<&str> = target.iter().map(String::as_str).collect();
+    // rules/mod.rs defines the rulesets; engine::scan picks one.
+    let may_pick = under(module, &["engine", "scan"]) || module == ["rules"];
+    match t.as_slice() {
+        ["rules"] if module != ["rules"] => Some("import rules/mod.rs items by name"),
+        ["rules", name, ..]
+            if name.ends_with("_ruleset")
+                && !may_pick
+                && (*name == "default_ruleset" || *from == Layer::Engine) =>
+        {
+            Some("only engine::scan picks a ruleset")
+        }
+        ["rules", "bundle", rest @ ..]
+            if *from == Layer::Engine
+                && !under(module, &["engine", "target"])
+                && rest.last().is_none_or(|l| !is_rule_id(l)) =>
+        {
+            Some("only engine::target drives bundle rules")
         }
         _ => None,
     }
@@ -261,12 +291,23 @@ fn judge(
     if let resolve::End::Diag(msg) = res.end {
         return Some(violation(display(tn), msg));
     }
+    let via = |hop: &[String]| match hop == t0.as_slice() {
+        true => display(t0),
+        false => format!("{} via {}", display(t0), display(hop)),
+    };
+    for hop in &res.hops {
+        if let Some(rule) = item_rule(&r.module, from, hop) {
+            if !allowed(rel, &r.module, hop, list) {
+                return Some(violation(via(hop), rule));
+            }
+        }
+    }
     let mut to = classify(t0, families)?;
     let mut target = display(t0);
     if let (Layer::Family(_), Layer::RulesRoot) = (from, &to) {
         if let Some(f) = reached_family(tn, families) {
             to = Layer::Family(f);
-            target = format!("{target} via {}", display(tn));
+            target = via(tn);
         }
     }
     if from.may_use(&to) || allowed(rel, &r.module, t0, list) {

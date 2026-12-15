@@ -158,6 +158,9 @@ fn diags(files: &[(&str, &str)], file: &str) -> Vec<String> {
 }
 
 const PICK: &str = "crate::rules::default_ruleset";
+const PICKS: &str = "only engine::scan picks a ruleset";
+const BY_NAME: &str = "import rules/mod.rs items by name";
+const DRIVES: &str = "only engine::target drives bundle rules";
 const TARGET: &str = "engine/target/mod.rs";
 /// engine::scan forwarding the default ruleset as `pick`.
 const SCAN_PICK: (&str, &str) = (
@@ -438,7 +441,6 @@ fn helpers_layer() {
     let rule = Layer::Helpers.rule();
     for (src, target) in [
         ("use crate::rules::alpha::X;\n", "crate::rules::alpha::X"),
-        ("use crate::rules::default_ruleset;\n", PICK),
         (
             "use crate::engine::target::T;\n",
             "crate::engine::target::T",
@@ -446,6 +448,10 @@ fn helpers_layer() {
     ] {
         assert_eq!(edges(&[(file, src)]), [pair(target, rule)].into(), "{src}");
     }
+    assert_eq!(
+        edges(&[(file, "use crate::rules::default_ruleset;\n")]),
+        [pair(PICK, PICKS)].into()
+    );
 }
 
 /// family: itself, helpers and rules root yes; another family no.
@@ -480,8 +486,8 @@ fn rules_root_layer() {
 /// rest of engine: root items and bundle yes, other families and helpers no.
 #[test]
 fn engine_layer() {
-    let ok = "use crate::rules::default_ruleset;\nuse crate::engine::context::C;\n\
-              use crate::rules::bundle::Finding;\n";
+    let ok = "use crate::engine::context::C;\nuse crate::rules::bundle::Finding;\n\
+              use crate::rules::UNINSPECTED_CONTAINER_ID;\n";
     assert!(run_on(&[(TARGET, ok)]).is_empty());
     let rule = Layer::Engine.rule();
     let scan = "engine/scan/mod.rs";
@@ -705,6 +711,181 @@ fn path_attr() {
 fn parse_failure() {
     let err = check(fixture(&[(TARGET, "fn f( {\n")]).path(), &[]).unwrap_err();
     assert!(err.to_string().contains("engine/target/mod.rs:1"), "{err}");
+}
+
+/// Only engine::scan picks a ruleset; families may run other named rulesets.
+#[test]
+fn composition_root() {
+    let pick = "fn f() { crate::rules::default_ruleset(); }\n";
+    assert!(run_on(&[("engine/scan/mod.rs", pick)]).is_empty());
+    assert!(run_on(&[("engine/scan/x.rs", pick)]).is_empty());
+    assert_eq!(edges(&[(TARGET, pick)]), [pair(PICK, PICKS)].into());
+    assert_eq!(
+        edges(&[("rules/alpha/x.rs", pick)]),
+        [pair(PICK, PICKS)].into()
+    );
+    let named = "use crate::rules::embedded_content_ruleset;\n";
+    assert!(run_on(&[("rules/alpha/x.rs", named)]).is_empty());
+    assert_eq!(
+        edges(&[(TARGET, named)]),
+        [pair("crate::rules::embedded_content_ruleset", PICKS)].into()
+    );
+}
+
+/// A ruleset picked outside engine::scan is caught however it is named:
+/// precise captures, forwarding, globs, conditional or other-namespace
+/// shadows, inline modules, `extern crate self` and macro bodies.
+#[test]
+fn hidden_picks() {
+    let glob = "use crate::engine::scan::*;\n";
+    let call = "fn f() { pick(); }\n";
+    let fwd = || {
+        BTreeSet::from([pair(
+            "crate::engine::scan::pick via crate::rules::default_ruleset",
+            PICKS,
+        )])
+    };
+    let direct = || BTreeSet::from([pair(PICK, PICKS)]);
+    let cases = [
+        (
+            "fn f() -> impl Sized + use<> { crate::rules::default_ruleset() }\n".to_string(),
+            direct(),
+        ),
+        ("fn f() { crate::engine::scan::pick(); }\n".into(), fwd()),
+        (format!("{glob}{call}"), fwd()),
+        (
+            "#[cfg(target_os = \"linux\")] use crate::rules::default_ruleset;\n".into(),
+            direct(),
+        ),
+        (
+            format!("{glob}#[cfg(target_os = \"linux\")] fn pick() {{}}\n{call}"),
+            fwd(),
+        ),
+        (format!("{glob}fn pick() {{}}\n{call}"), BTreeSet::new()),
+        (format!("{glob}type pick = ();\n{call}"), fwd()),
+        (
+            format!("{glob}macro_rules! pick {{ () => {{}} }}\n{call}"),
+            fwd(),
+        ),
+        (
+            format!("{glob}#[cfg_attr(target_os = \"macos\", cfg(any()))] fn pick() {{}}\n{call}"),
+            fwd(),
+        ),
+        (
+            format!("{glob}#[cfg_attr(unix, cfg_attr(unix, cfg(any())))] fn pick() {{}}\n{call}"),
+            fwd(),
+        ),
+        (
+            "mod inner { use crate::rules::default_ruleset; fn f() { default_ruleset(); } }\n"
+                .into(),
+            direct(),
+        ),
+        (
+            "extern crate self as me;\nfn f() { me::rules::default_ruleset(); }\n".into(),
+            direct(),
+        ),
+        (
+            format!("{glob}macro_rules! m {{ ($x:expr) => {{ consume($x, pick()) }} }}\n"),
+            fwd(),
+        ),
+        (
+            format!("{glob}macro_rules! m {{ () => {{{{ fn pick() {{}} pick() }}}} }}\n"),
+            BTreeSet::new(),
+        ),
+        (
+            "fn f() { m!(@ crate::rules::default_ruleset); }\n".into(),
+            direct(),
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(edges(&[SCAN_PICK, (TARGET, &src)]), want, "{src}");
+    }
+}
+
+/// A glob sees only bindings visible to the importer: engine::scan's
+/// private alias doesn't reach engine::target, so `pick` is the other glob's.
+#[test]
+fn glob_visibility() {
+    let private = (
+        "engine/scan/mod.rs",
+        "use crate::rules::default_ruleset as pick;\n",
+    );
+    let other = ("engine/presentation/mod.rs", "pub fn pick() {}\n");
+    let src = "use crate::engine::scan::*;\nuse crate::engine::presentation::*;\n\
+               fn f() { pick(); }\n";
+    assert!(run_on(&[private, other, (TARGET, src)]).is_empty());
+}
+
+/// Naming the rules module itself would hide a bare `default_ruleset()`.
+#[test]
+fn hidden_imports() {
+    for (file, src) in [
+        (TARGET, "use crate::rules;\n"),
+        (TARGET, "use crate::rules::*;\n"),
+        ("engine/scan/mod.rs", "use crate::rules as r;\n"),
+        ("rules/alpha/x.rs", "use super::super;\n"),
+    ] {
+        assert_eq!(
+            edges(&[(file, src)]),
+            [pair("crate::rules", BY_NAME)].into(),
+            "{file}: {src}"
+        );
+    }
+    assert!(run_on(&[("engine/target/x.rs", "use super::super::*;\n")]).is_empty());
+}
+
+/// Bundle rules are driven from engine::target only; their ids are free.
+#[test]
+fn bundle_caller() {
+    let src = "use crate::rules::bundle::MemberFacts;\n";
+    assert!(run_on(&[("engine/target/members.rs", src)]).is_empty());
+    assert_eq!(
+        edges(&[("engine/presentation/mod.rs", src)]),
+        [pair("crate::rules::bundle::MemberFacts", DRIVES)].into()
+    );
+    let lib = ("lib.rs", "pub use rules::default_ruleset;\n");
+    let root = (
+        "rules/mod.rs",
+        "pub(crate) use bundle::findings as FINDINGS;\npub use bundle::BUNDLE_ID as RENAMED_ID;\n\
+         pub(crate) use crate::default_ruleset as pick;\nuse self::a as b;\nuse self::b as a;\n",
+    );
+    let cycle = [
+        pair("crate::rules::a", resolve::UNRESOLVED),
+        pair("crate::rules::b", resolve::UNRESOLVED),
+    ];
+    let presentation = "engine/presentation/mod.rs";
+    let scan = "engine/scan/mod.rs";
+    let findings = "fn f() { crate::rules::FINDINGS(); }\n";
+    let pick = "fn f() { crate::rules::pick(); }\n";
+    let via_findings = "crate::rules::FINDINGS via crate::rules::bundle::findings";
+    let via_pick = "crate::rules::pick via crate::rules::default_ruleset";
+    for (file, src, want) in [
+        (presentation, findings, Some(pair(via_findings, DRIVES))),
+        ("engine/target/signals.rs", findings, None),
+        (presentation, "use crate::rules::RENAMED_ID;\n", None),
+        (
+            scan,
+            "use crate::rules::bundle;\n",
+            Some(pair("crate::rules::bundle", DRIVES)),
+        ),
+        (
+            scan,
+            "use crate::rules::bundle::WEIGHT;\n",
+            Some(pair("crate::rules::bundle::WEIGHT", DRIVES)),
+        ),
+        (TARGET, "use crate::rules::bundle;\n", None),
+        (TARGET, pick, Some(pair(via_pick, PICKS))),
+        (scan, pick, None),
+        (
+            scan,
+            "use crate::rules::a;\n",
+            Some(pair("crate::rules::a", resolve::UNRESOLVED)),
+        ),
+    ] {
+        let mut want: BTreeSet<_> = want.into_iter().collect();
+        want.extend(cycle.iter().cloned());
+        assert_eq!(edges(&[lib, root, (file, src)]), want, "{file}: {src}");
+    }
 }
 
 /// Test files and lib.rs are exempt as sources.
