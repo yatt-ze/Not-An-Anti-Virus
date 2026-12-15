@@ -175,6 +175,9 @@ impl Crate {
                     at.column + 1
                 )
             })?;
+            if collect::skipped(&file.attrs) {
+                continue; // `#![cfg(test)]`: a test-only file
+            }
             collect::module(&mut krate.mods, &module, &file.items, &mut exported);
             if module.is_empty() {
                 krate.extern_self.extend(collect::extern_self(&file.items));

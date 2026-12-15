@@ -296,6 +296,22 @@ fn test_only_code() {
         let arg = format!("pub fn f({gate} _ctx: {ctx}) {{}}\n");
         assert!(run_on(&[("formats/mod.rs", &arg)]).is_empty(), "{arg}");
     }
+    // A file gated by an inner `cfg(test)` is neither checked nor importable.
+    let helper = "engine/target/helper.rs";
+    let parent = (
+        TARGET,
+        "mod helper;\nuse helper::*;\nfn g() { default_ruleset(); }\n",
+    );
+    for gate in ["#![cfg(test)]\n", "#![cfg(all(test, unix))]\n"] {
+        let src = format!("{gate}pub use crate::rules::default_ruleset;\n");
+        assert!(run_on(&[parent, (helper, &src)]).is_empty(), "{src}");
+    }
+    let src = "pub use crate::rules::default_ruleset;\n";
+    let found: Vec<_> = run_on(&[parent, (helper, src)])
+        .into_iter()
+        .map(|v| (v.file, v.target, v.rule))
+        .collect();
+    assert_eq!(found.len(), 2, "{found:?}");
     let arg = format!("pub fn f(_ctx: {ctx}) {{}}\n");
     assert_eq!(edges(&[("formats/mod.rs", &arg)]).len(), 1, "{arg}");
     for checked in [
