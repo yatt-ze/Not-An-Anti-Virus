@@ -1,12 +1,12 @@
 //! Running navctl over planned chunks on a worker pool.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
@@ -221,13 +221,26 @@ fn finish_sinks(targets: &[Target], sinks: Vec<Mutex<Sink>>) -> Result<Vec<Summa
     Ok(summaries)
 }
 
+/// Runs `run`, retrying for about a second while it fails with ETXTBSY: an
+/// executable written just before (a test stub, a fresh build) can still be
+/// open for writing in a forked child (#616). Other errors return at once.
+fn retry_etxtbsy<T>(mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 0..100 {
+        match run() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    run()
+}
+
 /// Flags lifting navctl's walk budget so no corpus target is cut short and a
 /// missing file is always a real loss (§11.12). Empty for an older navctl
 /// without the flags (e.g. a base revision that predates them).
 fn unlimited_budget_args(navctl: &Path) -> Result<Vec<String>> {
-    let help = Command::new(navctl)
-        .args(["scan", "--help"])
-        .output()
+    let help = retry_etxtbsy(|| Command::new(navctl).args(["scan", "--help"]).output())
         .with_context(|| format!("running {} scan --help", navctl.display()))?;
     let text = String::from_utf8_lossy(&help.stdout);
     let supported =
@@ -264,9 +277,8 @@ fn run_chunk(
         cmd.arg("--recursive");
     }
     cmd.arg("--json").arg(&chunk.path);
-    let output = cmd
-        .output()
-        .with_context(|| format!("running {}", navctl.display()))?;
+    let output =
+        retry_etxtbsy(|| cmd.output()).with_context(|| format!("running {}", navctl.display()))?;
     let code = output.status.code();
     let stderr = String::from_utf8_lossy(&output.stderr);
     // A directory or bundle target ends in a summary, a file does not (§8).

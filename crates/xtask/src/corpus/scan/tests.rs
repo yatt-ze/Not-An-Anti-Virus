@@ -293,6 +293,53 @@ esac
         run(&targets, &plan(names), Some(1)).unwrap()
     }
 
+    /// Holds `path` open for writing for 100 ms, so on Linux an exec of it
+    /// hits ETXTBSY first (#616); returns the thread releasing it.
+    fn hold_busy(path: &Path) -> std::thread::JoinHandle<()> {
+        let writer = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(writer);
+        })
+    }
+
+    #[test]
+    fn busy_help_retried() {
+        let dir = TempDir::new("scan-busy-help");
+        let navctl = stub(dir.path(), "navctl", false);
+        let release = hold_busy(&navctl);
+        let args = unlimited_budget_args(&navctl);
+        release.join().unwrap();
+        assert!(args.unwrap().is_empty());
+    }
+
+    #[test]
+    fn busy_chunk_retried() {
+        let dir = TempDir::new("scan-busy-chunk");
+        let navctl = stub(dir.path(), "navctl", false);
+        let out = dir.path().join("out.jsonl");
+        let err_path = dir.path().join("out.jsonl.err");
+        let sink = Mutex::new(Sink {
+            out: BufWriter::new(File::create(&out).unwrap()),
+            err: BufWriter::new(File::create(&err_path).unwrap()),
+            err_path,
+            summary: Summary::default(),
+        });
+        let chunk = Chunk {
+            path: dir.path().join("ok1"),
+            recursive: false,
+        };
+        let release = hold_busy(&navctl);
+        let ran = run_chunk(&navctl, &[], false, &chunk, &sink);
+        release.join().unwrap();
+        ran.unwrap();
+        let mut sink = sink.into_inner().unwrap();
+        sink.out.flush().unwrap();
+        assert_eq!(sink.summary.files, 1);
+        assert!(sink.summary.failed_paths.is_empty());
+        assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 1);
+    }
+
     #[test]
     fn exit_four_base_only() {
         let s = run_pair(true, false, &["ok1", "bad1"]);
@@ -447,4 +494,40 @@ esac
         }
         assert!(all_clean(&s));
     }
+}
+
+/// Calls `retry_etxtbsy` with a closure failing with `errno` `fails` times;
+/// returns the result and the number of calls.
+fn retried(errno: i32, fails: usize) -> (io::Result<()>, usize) {
+    let mut calls = 0;
+    let result = retry_etxtbsy(|| {
+        calls += 1;
+        if calls <= fails {
+            Err(io::Error::from_raw_os_error(errno))
+        } else {
+            Ok(())
+        }
+    });
+    (result, calls)
+}
+
+#[test]
+fn etxtbsy_is_retried() {
+    let (result, calls) = retried(libc::ETXTBSY, 3);
+    assert!(result.is_ok());
+    assert_eq!(calls, 4);
+}
+
+#[test]
+fn other_errors_not_retried() {
+    let (result, calls) = retried(libc::ENOENT, usize::MAX);
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn etxtbsy_retry_is_bounded() {
+    let (result, calls) = retried(libc::ETXTBSY, usize::MAX);
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ETXTBSY));
+    assert_eq!(calls, 101);
 }
