@@ -156,12 +156,30 @@ fn blocked(toks: &[TokenTree], i: usize) -> bool {
             || (i > 1 && colon2(toks, i - 2)))
 }
 
+/// A keyword that can start a path.
+fn path_keyword(id: &str) -> bool {
+    matches!(id, "self" | "Self" | "super" | "crate")
+}
+
+/// Whether `::` at `i` starts a path (`::x`) rather than continuing one
+/// (`a::`, `<T>::`, `$x::`).
+fn rooted(toks: &[TokenTree], i: usize) -> bool {
+    match i.checked_sub(1).and_then(|j| toks.get(j)) {
+        Some(TokenTree::Punct(p)) => !matches!(p.as_char(), '>' | ':' | '$'),
+        Some(TokenTree::Ident(id)) => {
+            let id = id.unraw().to_string();
+            KEYWORDS.contains(&id.as_str()) && !path_keyword(&id)
+        }
+        None | Some(_) => true,
+    }
+}
+
 fn line(t: &TokenTree) -> usize {
     t.span().start().line
 }
 
-/// Reads `ts` token by token: `use` trees (`$var` leaves skipped), `a::b`
-/// and `$crate::` paths, and bare identifiers bound in the enclosing scope.
+/// Reads `ts` token by token: `use` trees (`$var` leaves skipped), `a::b`,
+/// `::a`, and `$crate::` paths, and bare identifiers bound in scope.
 fn scan(w: &mut Walker, ts: TokenStream) {
     let toks: Vec<TokenTree> = ts.into_iter().collect();
     let mut i = 0;
@@ -181,6 +199,13 @@ fn scan(w: &mut Walker, ts: TokenStream) {
             w.record(&segs, at);
             continue;
         }
+        if colon2(&toks, i) && rooted(&toks, i) && ident_at(&toks, i + 2).is_some() {
+            let at = line(&toks[i]);
+            let mut segs = vec!["::".to_string()];
+            i = path_rest(&toks, i, &mut segs);
+            w.record(&segs, at);
+            continue;
+        }
         let Some(id) = ident_at(&toks, i) else {
             i += 1;
             continue;
@@ -196,6 +221,10 @@ fn scan(w: &mut Walker, ts: TokenStream) {
             for segs in leaves {
                 w.record(&segs, at);
             }
+            continue;
+        }
+        if KEYWORDS.contains(&id.as_str()) && !path_keyword(&id) {
+            i += 1;
             continue;
         }
         let mut segs = vec![id.clone()];
@@ -230,7 +259,8 @@ fn use_tree(
 ) -> usize {
     let mut path = prefix.to_vec();
     if path.is_empty() && colon2(toks, i) {
-        return i + 2; // `use ::x`: outside the crate
+        path.push("::".into());
+        i += 2;
     }
     loop {
         match toks.get(i) {

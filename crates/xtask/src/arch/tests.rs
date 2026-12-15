@@ -1018,6 +1018,22 @@ fn extern_prelude() {
     let external = "fn f() { ::std::mem::drop(1); ::other::rules::default_ruleset(); \
                     other::rules::default_ruleset(); }\n";
     assert!(run_on(&[lib, (TARGET, external)]).is_empty());
+    let in_macro = [
+        "macro_rules! m { ($x:expr) => { ($x, ::nav::rules::default_ruleset()) } }\n",
+        "macro_rules! m { ($v:ident) => { use ::nav::rules::default_ruleset as $v; } }\n",
+        "macro_rules! m { ($x:expr) => { if $x {} ::nav::rules::default_ruleset() } }\n",
+        "macro_rules! m { ($x:expr) => { $x; return ::nav::rules::default_ruleset() } }\n",
+    ];
+    for src in in_macro {
+        assert_eq!(
+            edges(&[lib, (TARGET, src)]),
+            [pair(PICK, PICKS)].into(),
+            "{src}"
+        );
+    }
+    let std_macro = "macro_rules! m { ($x:expr) => { ($x, ::std::mem::drop(1)) } }\n\
+                     macro_rules! n { ($v:ident) => { use ::std::mem::drop as $v; } }\n";
+    assert!(run_on(&[lib, (TARGET, std_macro)]).is_empty());
     let value = "fn id(nav: usize) -> usize { nav }\n";
     assert!(run_on(&[lib, (TARGET, value)]).is_empty());
     let shadows = [
