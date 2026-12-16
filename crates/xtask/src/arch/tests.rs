@@ -237,6 +237,23 @@ fn visibility_tokens() {
     assert_eq!(firsts(&[(TARGET, src)], TARGET), Vec::<String>::new());
 }
 
+/// In a macro body read token by token, a path after a `..` range counts;
+/// a field after `.` does not.
+#[test]
+fn range_tokens() {
+    let zip = "formats/zip/mod.rs";
+    let range = |sep: &str| {
+        format!("macro_rules! m {{ ($s:expr) => {{ $s{sep}crate::rules::default_ruleset().len() }} }}\n")
+    };
+    for sep in ["..", "..=", ".. "] {
+        let got = run_on(&[(zip, &range(sep))]);
+        assert_eq!(got.len(), 1, "{sep:?}: {got:?}");
+        assert_eq!(got[0].target, "crate::rules::default_ruleset");
+    }
+    let field = "macro_rules! m { ($x:expr) => { $x.rules.default_ruleset } }\n";
+    assert!(run_on(&[(zip, field)]).is_empty());
+}
+
 /// Paths in code count, once per path.
 #[test]
 fn inline_paths() {

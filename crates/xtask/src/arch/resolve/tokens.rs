@@ -182,10 +182,12 @@ fn ident_at(toks: &[TokenTree], i: usize) -> Option<String> {
 }
 
 /// Whether the token before `i` makes an identifier there not a path start:
-/// `::`, `.`, `$` or `'`.
+/// `::`, `.` (field access, not the end of a `..` range), `$` or `'`.
 fn blocked(toks: &[TokenTree], i: usize) -> bool {
+    let range = i > 1
+        && matches!(&toks[i - 2], TokenTree::Punct(p) if p.as_char() == '.' && p.spacing() == Spacing::Joint);
     i > 0
-        && (punct(toks.get(i - 1), '.')
+        && ((punct(toks.get(i - 1), '.') && !range)
             || punct(toks.get(i - 1), '$')
             || punct(toks.get(i - 1), '\'')
             || (i > 1 && colon2(toks, i - 2)))
