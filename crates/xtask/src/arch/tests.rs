@@ -1206,6 +1206,17 @@ fn extern_prelude() {
         edges(&[lib, (TARGET, &cond_glob)]),
         [pair(PICK, PICKS)].into()
     );
+    // An unconditional glob of a conditional module hides nothing either.
+    let cond_item = "mod alt { #[cfg(target_os = \"linux\")] pub mod nav { pub mod rules { \
+                     pub fn default_ruleset() {} } } }\nuse self::alt::*;\n\
+                     #[cfg(target_os = \"macos\")] fn f() { nav::rules::default_ruleset(); }\n";
+    assert_eq!(
+        edges(&[lib, (TARGET, cond_item)]),
+        [pair(PICK, PICKS)].into()
+    );
+    let cond_use = "mod alt { #[cfg(target_os = \"linux\")] pub mod nav {} }\n\
+                    use self::alt::nav;\nfn f() { nav::rules::default_ruleset(); }\n";
+    assert!(edges(&[lib, (TARGET, cond_use)]).contains(&pair(PICK, PICKS)));
     let glob = format!("{alt}use self::alt::*;\nfn f() {{ nav::rules::default_ruleset(); }}\n");
     assert!(run_on(&[lib, (TARGET, &glob)]).is_empty());
     for src in shadows {

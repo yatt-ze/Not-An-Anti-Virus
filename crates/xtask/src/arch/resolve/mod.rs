@@ -117,6 +117,8 @@ pub struct Res {
     pub hops: Vec<Vec<String>>,
     pub end: End,
     ns: u8,
+    /// Reached through a conditional binding or glob.
+    cond: bool,
 }
 
 impl Res {
@@ -128,6 +130,7 @@ impl Res {
             hops,
             end: End::Diag(msg),
             ns: 0,
+            cond: false,
         }
     }
 }
@@ -393,10 +396,12 @@ impl Crate {
             End::Module => {
                 let module = res.hops.last().cloned().unwrap_or_default();
                 let earlier = res.hops.len().saturating_sub(1);
+                let cond = res.cond;
                 self.lookup_module(&module, n, res.hops, None, false, st)
                     .into_iter()
                     .flat_map(|mut r| {
                         r.hops[..earlier].iter_mut().for_each(|h| h.push(n.clone()));
+                        r.cond |= cond;
                         self.walk(r, more, st)
                     })
                     .collect()
@@ -449,6 +454,7 @@ impl Crate {
                         hops: vec![child(scope.module, n)],
                         end: End::Item,
                         ns: *ns,
+                        cond: false,
                     }],
                     (Kind::Module, None) => vec![module_res(child(scope.module, n))],
                     (Kind::Use(path), _) => {
@@ -463,12 +469,11 @@ impl Crate {
                     }
                 };
                 let ns = found.iter().fold(0, |a, r| a | r.ns);
-                let unknown = found.iter().any(|r| r.ns == 0);
-                out.extend(found.into_iter().filter(|r| visible_ns(r.ns, blocked)));
                 if !b.cond {
                     here |= ns;
-                    type_bound |= ns & TYPE != 0 || unknown;
+                    type_bound |= found.iter().any(takes_type);
                 }
+                out.extend(found.into_iter().filter(|r| visible_ns(r.ns, blocked)));
             }
             blocked |= here;
             let importer = scope.module;
@@ -479,7 +484,7 @@ impl Crate {
                         .into_iter()
                         .filter(|r| visible_ns(r.ns, blocked))
                         .collect();
-                    type_bound |= !g.cond && sub.iter().any(|r| r.ns == 0 || r.ns & TYPE != 0);
+                    type_bound |= !g.cond && sub.iter().any(takes_type);
                     out.extend(sub);
                 }
             }
@@ -600,11 +605,13 @@ impl Crate {
                     hops: hops.clone(),
                     end: End::Item,
                     ns: *ns,
+                    cond: false,
                 }],
                 Kind::Module => vec![Res {
                     hops: hops.clone(),
                     end: End::Module,
                     ns: TYPE,
+                    cond: false,
                 }],
                 Kind::Use(path) => {
                     let k = (p.to_vec(), n.to_string());
@@ -632,7 +639,10 @@ impl Crate {
             if !b.cond {
                 blocked |= found.iter().fold(0, |a, r| a | r.ns);
             }
-            out.extend(found);
+            out.extend(found.into_iter().map(|r| Res {
+                cond: r.cond || b.cond,
+                ..r
+            }));
         }
         let mut opaque = false;
         let scope = Scope {
@@ -649,7 +659,14 @@ impl Crate {
                 let mut via = hops.clone();
                 via.push(q.clone());
                 let sub = self.glob_lookup(&q, n, via, p, st);
-                out.extend(sub.into_iter().filter(|r| visible_ns(r.ns, blocked)));
+                out.extend(
+                    sub.into_iter()
+                        .filter(|r| visible_ns(r.ns, blocked))
+                        .map(|r| Res {
+                            cond: r.cond || g.cond,
+                            ..r
+                        }),
+                );
             }
         }
         if out.is_empty() && !optional {
@@ -661,6 +678,7 @@ impl Crate {
                     End::Diag(UNRESOLVED)
                 },
                 ns: 0,
+                cond: false,
             });
         }
         out
@@ -715,6 +733,12 @@ fn reachable(
     }
 }
 
+/// Whether `r`, reached unconditionally, may take the type namespace (or
+/// names something external).
+fn takes_type(r: &Res) -> bool {
+    !r.cond && (r.ns == 0 || r.ns & TYPE != 0)
+}
+
 /// Whether `segs` is `std::include` or `core::include`, rooted or not.
 fn names_include(segs: &[String]) -> bool {
     let segs = segs.strip_prefix(&["::".to_string()][..]).unwrap_or(segs);
@@ -732,6 +756,7 @@ fn module_res(path: Vec<String>) -> Res {
         hops: vec![path],
         end: End::Module,
         ns: TYPE,
+        cond: false,
     }
 }
 
@@ -741,6 +766,7 @@ fn extern_res(first: &str) -> Res {
         hops: Vec::new(),
         end: End::Extern(vec![first.to_string()]),
         ns: 0,
+        cond: false,
     }
 }
 
@@ -750,6 +776,7 @@ fn external() -> Res {
         hops: Vec::new(),
         end: End::External,
         ns: 0,
+        cond: false,
     }
 }
 
@@ -758,6 +785,7 @@ fn local_res(ns: u8) -> Res {
         hops: Vec::new(),
         end: End::Local,
         ns,
+        cond: false,
     }
 }
 
