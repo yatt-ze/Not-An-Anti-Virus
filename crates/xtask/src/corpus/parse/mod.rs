@@ -143,9 +143,10 @@ pub struct Scan {
     pub targets: Vec<TargetCoverage>,
 }
 
-/// Parses JSONL from `reader` with [`parse_line`] into its file rows and each
-/// target summary as a [`TargetCoverage`]. A v2+ summary without a string `target` or boolean
-/// `coverage_complete` is an error; a targetless v1 summary is skipped.
+/// Parses JSONL from `reader` with [`parse_line`] into its file rows and
+/// each target summary as a [`TargetCoverage`]. A v2+ summary without a
+/// string `target` or boolean `coverage_complete` is an error; a targetless
+/// v1 summary is skipped.
 pub fn parse_scan(reader: impl BufRead) -> Result<Scan> {
     let mut scan = Scan::default();
     each_line(reader, |n, version, line| {
