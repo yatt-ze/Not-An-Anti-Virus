@@ -1,7 +1,7 @@
 //! Bindings a list of items makes, and the attribute and `use`-tree
 //! readers the walk shares.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -10,26 +10,38 @@ use syn::{Attribute, Expr, Fields, ForeignItem, Item, Meta, Token, UseTree, Visi
 
 use super::{Bind, Frame, Glob, Kind, Vis, MACRO, TYPE, VALUE};
 
-/// Sorts the modules under `module` that `items` declare into those with a
-/// test-only `mod` (`test`) and those with an ungated one (`prod`), looking
-/// inside ungated inline modules.
-pub(super) fn declared_mods(
-    module: &[String],
-    items: &[Item],
-    test: &mut BTreeSet<Vec<String>>,
-    prod: &mut BTreeSet<Vec<String>>,
-) {
+/// The modules a file declares.
+#[derive(Default)]
+pub(super) struct Decls {
+    /// Inline modules reached through ungated declarations.
+    pub(super) inline: Vec<Vec<String>>,
+    /// Out-of-line modules reached through ungated declarations.
+    pub(super) live: Vec<Vec<String>>,
+    /// Every out-of-line module declared, gated or not.
+    pub(super) all: Vec<Vec<String>>,
+}
+
+/// Adds the modules under `module` that `items` declare to `out`; `live`
+/// is false under a test-only `mod`.
+pub(super) fn declarations(module: &[String], items: &[Item], live: bool, out: &mut Decls) {
     for item in items {
         if let Item::Mod(m) = item {
             let mut path = module.to_vec();
             path.push(ident(&m.ident));
-            if skipped(&m.attrs) {
-                test.insert(path);
-            } else {
-                if let Some((_, inner)) = &m.content {
-                    declared_mods(&path, inner, test, prod);
+            let live = live && !skipped(&m.attrs);
+            match &m.content {
+                Some((_, inner)) => {
+                    declarations(&path, inner, live, out);
+                    if live {
+                        out.inline.push(path);
+                    }
                 }
-                prod.insert(path);
+                None => {
+                    if live {
+                        out.live.push(path.clone());
+                    }
+                    out.all.push(path);
+                }
             }
         }
     }

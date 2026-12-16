@@ -190,8 +190,7 @@ impl Crate {
             files: Vec::new(),
         };
         let mut parsed = Vec::new();
-        let (mut gated, mut prod) = (BTreeSet::new(), BTreeSet::new());
-        let mut inner_gated = BTreeSet::new();
+        let mut declared = BTreeSet::new();
         for (rel, module, text) in files {
             let file = syn::parse_file(&text).map_err(|e| {
                 let at = e.span().start();
@@ -202,19 +201,16 @@ impl Crate {
                     at.column + 1
                 )
             })?;
-            if collect::skipped(&file.attrs) {
-                inner_gated.insert(module.clone());
-            }
-            collect::declared_mods(&module, &file.items, &mut gated, &mut prod);
-            parsed.push((rel, module, file));
+            let mut decls = collect::Decls::default();
+            collect::declarations(&module, &file.items, true, &mut decls);
+            declared.extend(decls.all.iter().cloned());
+            let gated = collect::skipped(&file.attrs);
+            parsed.push((rel, module, file, decls, gated));
         }
-        gated.retain(|m| !prod.contains(m));
-        gated.extend(inner_gated);
+        let loaded = reachable(&parsed, &declared);
         let mut exported = Vec::new();
-        for (rel, module, file) in parsed {
-            // A test-only module (`#![cfg(test)]`, or only `#[cfg(test)] mod`
-            // declarations), and every module under it.
-            if gated.iter().any(|g| module.starts_with(g)) {
+        for ((rel, module, file, _, _), keep) in parsed.into_iter().zip(loaded) {
+            if !keep {
                 continue;
             }
             collect::module(&mut krate.mods, &module, &file.items, &mut exported);
@@ -668,6 +664,54 @@ impl Crate {
             });
         }
         out
+    }
+}
+
+/// Which of `files` (path, module, syntax, declarations, inner test gate)
+/// production code loads: lib.rs, any file an ungated chain of `mod`
+/// declarations from a loaded file reaches, and an undeclared file under a
+/// loaded module (directories without a module file aside). An inner `#![cfg(test)]` file loads nothing it declares.
+fn reachable(
+    files: &[(PathBuf, Vec<String>, syn::File, collect::Decls, bool)],
+    declared: &BTreeSet<Vec<String>>,
+) -> Vec<bool> {
+    let mut loaded = vec![false; files.len()];
+    let mut live: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut alive: BTreeSet<Vec<String>> = BTreeSet::from([Vec::new()]);
+    let has_file: BTreeSet<&Vec<String>> = files.iter().map(|f| &f.1).collect();
+    // The nearest ancestor with a file or a declaration (skipping plain
+    // directories) is loaded.
+    let under_alive = |module: &[String], alive: &BTreeSet<Vec<String>>| {
+        let mut m = module;
+        while let Some((_, parent)) = m.split_last() {
+            if alive.contains(parent) {
+                return true;
+            }
+            if has_file.contains(&parent.to_vec()) || declared.contains(parent) {
+                return false;
+            }
+            m = parent;
+        }
+        false
+    };
+    loop {
+        let mut changed = false;
+        for (i, (_, module, _, decls, gated)) in files.iter().enumerate() {
+            let reached = module.is_empty()
+                || live.contains(module)
+                || (!declared.contains(module) && under_alive(module, &alive));
+            if loaded[i] || *gated || !reached {
+                continue;
+            }
+            loaded[i] = true;
+            changed = true;
+            alive.insert(module.clone());
+            alive.extend(decls.inline.iter().cloned());
+            live.extend(decls.live.iter().cloned());
+        }
+        if !changed {
+            return loaded;
+        }
     }
 }
 

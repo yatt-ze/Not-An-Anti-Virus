@@ -325,6 +325,21 @@ fn test_only_code() {
         let files = [&[(TARGET, parent.as_str())][..], &deep].concat();
         assert!(run_on(&files).is_empty(), "{parent}");
     }
+    let gated_inline = "#[cfg(test)] mod outer { mod inner; }\n";
+    let files = [
+        (TARGET, gated_inline),
+        ("engine/target/outer/inner.rs", pick),
+    ];
+    assert!(run_on(&files).is_empty());
+    // A test-only file stops only what it declares: a production inline
+    // `mod helper { mod deep; }` still reaches helper/deep.rs.
+    let split = "#[cfg(not(test))] mod helper { mod deep; }\n#[cfg(test)] mod helper;\n";
+    let files = [
+        (TARGET, split),
+        ("engine/target/helper/mod.rs", "#![cfg(test)]\nmod deep;\n"),
+        ("engine/target/helper/deep.rs", pick),
+    ];
+    assert_eq!(edges(&files), [pair(PICK, PICKS)].into());
     // A test stand-in beside the real declaration leaves the file checked.
     let both = "#[cfg(not(test))] mod helper;\n#[cfg(test)] mod helper {}\n";
     let files = [(TARGET, both), ("engine/target/helper.rs", pick)];
