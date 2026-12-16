@@ -8,7 +8,8 @@
 #   NAV_INSTALL_DIR    install directory (default: $HOME/.local/bin)
 #   NAV_FORCE=1        overwrite a navctl that this script did not install
 #   NAV_MODIFY_PATH    1: add the install dir to PATH in ~/.zshrc or ~/.bash_profile
-#                      without asking; 0: never; unset: ask when run in a terminal
+#                      without asking; 0: never; unset: ask when run in a terminal.
+#                      Never a second file while an earlier install's edit remains.
 #   NO_COLOR           disable colour
 #   NAV_DOWNLOAD_BASE  tests only: replaces the release download URL (https or
 #                      file); requires NAV_VERSION
@@ -134,7 +135,7 @@ path_chars_ok() {
 
 check_platform() {
     _os=$(uname -s)
-    [ "$_os" = Darwin ] || die "navctl is macOS-only (detected $_os)" "Build from source instead; see the README."
+    [ "$_os" = Darwin ] || die "navctl is macOS-only (detected $_os)" "Build from source instead: https://github.com/yatt-ze/Not-An-Anti-Virus/blob/main/docs/usage.md#build-from-source"
     [ "$(id -u)" -ne 0 ] || die "this script must not run as root" "Rerun it as your normal user; it never needs sudo."
 }
 
@@ -300,6 +301,7 @@ path_value() {
 }
 
 # Prints how to put $1 on PATH; "nointro" skips the "isn't on your PATH" sentence.
+# $3, if set, is the startup file to name instead of the shell's usual one.
 path_hint() {
     path_value "$1"
     _line="export PATH=\"$PVAL:\$PATH\""
@@ -314,6 +316,7 @@ path_hint() {
             ;;
         *) _how="Add this line to your shell's startup file:" ;;
     esac
+    [ -z "${3:-}" ] || _how="Add this line to $(pretty "$3"):"
     if [ "${2:-}" = nointro ]; then
         printf '%s\n  %s%s%s\n' "$_how" "$CYN" "$_line" "$Z"
     else
@@ -325,6 +328,7 @@ path_hint() {
 
 # True if file $1 has the marker line directly followed by line $2.
 rc_has_block() {
+    [ -f "$1" ] || return 1 # a FIFO would block the read
     grep -Fx -A1 -- "$PATH_MARKER" "$1" 2>/dev/null | grep -Fxq -- "$2"
 }
 
@@ -338,8 +342,41 @@ append_block() {
     printf '%s%s\n%s\n' "$_sep" "$PATH_MARKER" "$2" 2>/dev/null >>"$1"
 }
 
+# Sets PREV_STATE for $1, the startup file an earlier install edited: gone (no
+# block left to undo), held (marker present) or unknown (couldn't check).
+prev_edit_state() {
+    PREV_STATE=unknown
+    if [ -f "$1" ]; then
+        _st=0
+        grep -Fxq -- "$PATH_MARKER" "$1" 2>/dev/null || _st=$?
+        case $_st in
+            0) PREV_STATE=held ;;
+            1) PREV_STATE=gone ;;
+        esac
+    elif [ ! -e "$1" ] && [ ! -L "$1" ] && (cd "$(dirname "$1")") 2>/dev/null; then
+        PREV_STATE=gone
+    fi
+}
+
+# Keeps an earlier install's PATH edit in $PREV_PATH_EDIT instead of adding
+# a second one to $2: the receipt names one file, which uninstall undoes (§13).
+keep_prev_edit() {
+    if rc_has_block "$2" "$3"; then
+        note "$(pretty "$1") is already added to PATH in $(pretty "$2")"
+        printf 'Open a new terminal to start using navctl.\n\n'
+        return
+    fi
+    if [ "$PREV_STATE" = held ]; then
+        note "An earlier install added $(pretty "$1") to PATH in $(pretty "$PREV_PATH_EDIT"); not editing a second file"
+    else
+        note "Couldn't check the PATH line an earlier install added to $(pretty "$PREV_PATH_EDIT"); not editing a second file"
+    fi
+    path_hint "$1" nointro "$2"
+}
+
 # Puts $1 on PATH in the user's zsh or bash startup file, after asking
 # unless NAV_MODIFY_PATH says otherwise; else prints how. Sets PATH_EDIT.
+# While an earlier install's edit in another file remains, only prints how.
 offer_path() {
     _mode=${NAV_MODIFY_PATH:-}
     _rc=
@@ -352,11 +389,18 @@ offer_path() {
         *) _rc= ;;
     esac
     if [ -z "$_rc" ] || [ "$_mode" = 0 ]; then
-        path_hint "$1"
+        path_hint "$1" "" "$_rc"
         return
     fi
     path_value "$1"
     _export="export PATH=\"$PVAL:\$PATH\""
+    if [ -n "$PREV_PATH_EDIT" ] && [ "$PREV_PATH_EDIT" != "$_rc" ]; then
+        prev_edit_state "$PREV_PATH_EDIT"
+        if [ "$PREV_STATE" != gone ]; then
+            keep_prev_edit "$1" "$_rc" "$_export"
+            return
+        fi
+    fi
     if rc_has_block "$_rc" "$_export"; then
         note "$(pretty "$1") is already added to PATH in $(pretty "$_rc")"
         printf 'Open a new terminal to start using navctl.\n\n'
@@ -380,18 +424,18 @@ offer_path() {
             printf '\n'
         fi
     else
-        path_hint "$1"
+        path_hint "$1" "" "$_rc"
         return
     fi
     if [ -z "$_yes" ]; then
-        path_hint "$1" nointro
+        path_hint "$1" nointro "$_rc"
     elif append_block "$_rc" "$_export"; then
         step "Added $(pretty "$1") to PATH in $(pretty "$_rc")"
         printf 'Open a new terminal to start using navctl.\n\n'
         PATH_EDIT=$_rc
     else
         note "Couldn't change $(pretty "$_rc")"
-        if [ -n "$_asked" ]; then path_hint "$1" nointro; else path_hint "$1"; fi
+        if [ -n "$_asked" ]; then path_hint "$1" nointro "$_rc"; else path_hint "$1" "" "$_rc"; fi
     fi
 }
 

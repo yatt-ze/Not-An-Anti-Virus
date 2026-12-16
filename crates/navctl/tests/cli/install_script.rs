@@ -266,6 +266,10 @@ fn non_darwin_refused() {
     fx.release(ARM);
     let o = run(fx.cmd().env("FAKE_S", "Linux"));
     expect_fail(&o, "macOS-only");
+    expect_fail(
+        &o,
+        "https://github.com/yatt-ze/Not-An-Anti-Virus/blob/main/docs/usage.md#build-from-source",
+    );
     assert!(!fx.installed().exists());
 }
 
@@ -751,6 +755,27 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         format!("\"{}\"", p.display())
     }
 
+    fn bash(fx: &Fx) -> Command {
+        let mut c = fx.cmd();
+        c.env("SHELL", "/bin/bash").env("NAV_MODIFY_PATH", "1");
+        c
+    }
+
+    fn bash_rc(fx: &Fx) -> PathBuf {
+        fx.home.join(".bash_profile")
+    }
+
+    /// Runs the installed `navctl uninstall` and expects success.
+    fn uninstall(fx: &Fx) -> String {
+        let o = run(Command::new(fx.installed())
+            .arg("uninstall")
+            .env_clear()
+            .env("HOME", &fx.home)
+            .env("NAV_TEST_SERVICE_ROOT", fx.root.join("no-service")));
+        assert!(o.status.success(), "{}{}", out(&o), err(&o));
+        out(&o)
+    }
+
     /// `NAV_MODIFY_PATH=1` appends the exact block and records the file; a
     /// rerun neither duplicates it nor loses the receipt field.
     #[test]
@@ -813,20 +838,246 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
         assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));
 
-        let o = run(Command::new(fx.installed())
-            .arg("uninstall")
-            .env_clear()
-            .env("HOME", &fx.home)
-            .env("NAV_TEST_SERVICE_ROOT", fx.root.join("no-service")));
-        assert!(o.status.success(), "{}{}", out(&o), err(&o));
+        let text = uninstall(&fx);
         assert!(
-            out(&o).contains("Removed the PATH line from ~/.zshrc"),
-            "{}",
-            out(&o)
+            text.contains("Removed the PATH line from ~/.zshrc"),
+            "{text}"
         );
         assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), "");
         assert!(!fx.installed().exists() && !fx.receipt().exists());
         assert!(fx.bin.is_dir());
+    }
+
+    const EARLIER: &str = "An earlier install added ";
+    const UNCHECKED: &str = "Couldn't check the PATH line";
+
+    /// Runs `c` in its own process group; on timeout kills the whole group
+    /// (so descendants holding the pipes die too), then reaps. Returns the
+    /// output and whether it timed out.
+    fn bounded(c: &mut Command) -> (Output, bool) {
+        use std::os::unix::process::CommandExt;
+        let mut child = c
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut timed_out = true;
+        for _ in 0..300 {
+            if child.try_wait().unwrap().is_some() {
+                timed_out = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if timed_out {
+            // SAFETY: signals the group this test created; no memory is touched.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        }
+        (child.wait_with_output().unwrap(), timed_out)
+    }
+
+    /// A bash reinstall `o` added no second block and kept `prev` in the receipt.
+    fn kept(fx: &Fx, o: &Output, prev: &Path, note: &str) {
+        expect_ok(o);
+        assert!(out(o).contains(note), "{}", out(o));
+        assert!(!bash_rc(fx).exists());
+        assert_eq!(path_edit(fx), rc_quoted(prev));
+    }
+
+    /// Uninstall (debug builds only) empties `file`, the one block left.
+    fn undo_empties(fx: &Fx, file: &Path) {
+        if cfg!(debug_assertions) {
+            uninstall(fx);
+            assert_eq!(fs::read_to_string(file).unwrap(), "");
+        }
+    }
+
+    /// One automatic edit per install: a reinstall from another shell prints
+    /// the line, so uninstall can still undo the first edit (#597).
+    #[test]
+    fn second_shell() {
+        let fx = Fx::new("2shell");
+        fx.release(ARM);
+        expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
+        let o = run(&mut bash(&fx));
+        let hint = format!(
+            "Add this line to ~/.bash_profile:\n  export PATH=\"{}:$PATH\"\n",
+            fx.bin.display()
+        );
+        kept(&fx, &o, &rc(&fx), &hint);
+        assert!(out(&o).contains("to PATH in ~/.zshrc"), "{}", out(&o));
+        undo_empties(&fx, &rc(&fx));
+    }
+
+    /// The hint names the startup file zsh reads, under ZDOTDIR too.
+    #[test]
+    fn second_shell_zdotdir() {
+        let fx = Fx::new("2zdot");
+        fx.release(ARM);
+        let z = fx.home.join("z dot");
+        fs::create_dir_all(&z).unwrap();
+        expect_ok(&run(&mut bash(&fx)));
+        for modify in ["1", "0"] {
+            let o = run(zsh(&fx).env("NAV_MODIFY_PATH", modify).env("ZDOTDIR", &z));
+            expect_ok(&o);
+            assert!(
+                out(&o).contains("Add this line to ~/z dot/.zshrc:"),
+                "{}",
+                out(&o)
+            );
+            assert!(!z.join(".zshrc").exists());
+            assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        }
+        if cfg!(debug_assertions) {
+            uninstall(&fx);
+            assert_eq!(fs::read_to_string(bash_rc(&fx)).unwrap(), "");
+        }
+    }
+
+    /// A zsh reinstall under another ZDOTDIR keeps the first zsh edit.
+    #[test]
+    fn zdotdir_moved() {
+        let fx = Fx::new("2move");
+        fx.release(ARM);
+        let z = fx.home.join("z dot");
+        fs::create_dir_all(&z).unwrap();
+        expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1").env("ZDOTDIR", &z));
+        expect_ok(&o);
+        assert!(
+            out(&o).contains("Add this line to ~/z dot/.zshrc:"),
+            "{}",
+            out(&o)
+        );
+        assert!(!z.join(".zshrc").exists());
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));
+    }
+
+    /// An earlier block spelled through a symlinked dir still counts.
+    #[test]
+    fn second_shell_symlink() {
+        let fx = Fx::new("2link");
+        fx.release(ARM);
+        let link = fx.root.join("link");
+        fs::create_dir_all(&fx.bin).unwrap();
+        symlink(&fx.bin, &link).unwrap();
+        expect_ok(&run(zsh(&fx)
+            .env("NAV_MODIFY_PATH", "1")
+            .env("NAV_INSTALL_DIR", &link)));
+        kept(&fx, &run(&mut bash(&fx)), &rc(&fx), EARLIER);
+        undo_empties(&fx, &rc(&fx));
+    }
+
+    /// The recorded file decides: a marker keeps it, even with both files
+    /// holding a block; no marker at all frees the new shell's file.
+    #[test]
+    fn recorded_edit_wins() {
+        let fx = Fx::new("2rec");
+        fx.release(ARM);
+        expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
+        fs::write(bash_rc(&fx), block(&fx)).unwrap();
+        let o = run(&mut bash(&fx));
+        expect_ok(&o);
+        assert!(out(&o).contains("is already added to PATH in ~/.bash_profile"));
+        assert!(!out(&o).contains("Add this line"), "{}", out(&o));
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));
+        assert_eq!(fs::read_to_string(bash_rc(&fx)).unwrap(), block(&fx));
+
+        fs::remove_file(bash_rc(&fx)).unwrap();
+        fs::write(rc(&fx), format!("{MARKER}\n")).unwrap();
+        kept(&fx, &run(&mut bash(&fx)), &rc(&fx), EARLIER);
+
+        fs::write(rc(&fx), "").unwrap();
+        expect_ok(&run(&mut bash(&fx)));
+        assert_eq!(fs::read_to_string(bash_rc(&fx)).unwrap(), block(&fx));
+        assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+    }
+
+    /// Installs under zsh (`zdotdir` if given), then runs a bash reinstall
+    /// with `locked` at mode 0: the receipt must keep `file`, nothing is appended.
+    fn locked_case(
+        name: &str,
+        zdotdir: Option<&str>,
+        file: impl Fn(&Fx) -> PathBuf,
+        locked: impl Fn(&Fx) -> PathBuf,
+    ) {
+        if common::is_root() {
+            return;
+        }
+        let fx = Fx::new(name);
+        fx.release(ARM);
+        let mut z = zsh(&fx);
+        z.env("NAV_MODIFY_PATH", "1");
+        if let Some(d) = zdotdir {
+            let d = fx.home.join(d);
+            fs::create_dir_all(&d).unwrap();
+            z.env("ZDOTDIR", d);
+        }
+        expect_ok(&run(&mut z));
+        let (file, locked) = (file(&fx), locked(&fx));
+        assert_eq!(path_edit(&fx), rc_quoted(&file));
+        let mode = fs::metadata(&locked).unwrap().permissions();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let o = run(&mut bash(&fx));
+        fs::set_permissions(&locked, mode).unwrap();
+        kept(&fx, &o, &file, UNCHECKED);
+        assert!(!out(&o).contains("already added"), "{}", out(&o));
+        assert_eq!(fs::read_to_string(&file).unwrap(), block(&fx));
+        undo_empties(&fx, &file);
+    }
+
+    /// An unreadable recorded file keeps the receipt.
+    #[test]
+    fn unreadable_rc_kept() {
+        locked_case("2perm", None, rc, rc);
+    }
+
+    /// A ZDOTDIR that can't be searched keeps the receipt.
+    #[test]
+    fn locked_zdotdir_kept() {
+        locked_case(
+            "2zperm",
+            Some("z dot"),
+            |fx| fx.home.join("z dot/.zshrc"),
+            |fx| fx.home.join("z dot"),
+        );
+    }
+
+    /// Replaces the recorded `.zshrc` with a FIFO after a zsh install.
+    fn fifo_fx(name: &str) -> Fx {
+        let fx = Fx::new(name);
+        fx.release(ARM);
+        expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
+        fs::remove_file(rc(&fx)).unwrap();
+        expect_ok(&run(Command::new("/usr/bin/mkfifo").arg(rc(&fx))));
+        fx
+    }
+
+    /// A FIFO in place of the recorded file is never opened.
+    #[test]
+    fn fifo_not_read() {
+        let fx = fifo_fx("2fifo");
+        let (o, timed_out) = bounded(&mut bash(&fx));
+        assert!(!timed_out, "installer hung on the FIFO");
+        kept(&fx, &o, &rc(&fx), UNCHECKED);
+    }
+
+    /// `~/.bash_profile` linked to the recorded FIFO is not read either.
+    #[test]
+    fn fifo_alias() {
+        let fx = fifo_fx("2alias");
+        symlink(rc(&fx), bash_rc(&fx)).unwrap();
+        let (o, timed_out) = bounded(&mut bash(&fx));
+        assert!(!timed_out, "installer hung on the FIFO");
+        expect_ok(&o);
+        assert!(out(&o).contains(UNCHECKED), "{}", out(&o));
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        assert_eq!(fs::read_link(bash_rc(&fx)).unwrap(), rc(&fx));
+        use std::os::unix::fs::FileTypeExt;
+        assert!(fs::symlink_metadata(rc(&fx)).unwrap().file_type().is_fifo());
     }
 
     /// `NAV_MODIFY_PATH=0` touches no file and prints the hint.
