@@ -8,7 +8,9 @@ use syn::{
 };
 
 use super::collect::{self, item_attrs, skipped};
-use super::{tokens, Crate, End, Frame, Kind, Ref, Res, Scope, State, TYPE, UNSUPPORTED, VALUE};
+use super::{
+    tokens, Crate, End, Frame, Kind, Ref, Res, Scope, State, Vis, TYPE, UNSUPPORTED, VALUE,
+};
 
 /// How a path was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +97,7 @@ impl Walker<'_> {
     /// conditional candidate: the token scan does not track blocks.
     pub(super) fn bind_use(&mut self, name: String, path: Vec<String>) {
         if let Some(frame) = self.locals.last_mut() {
-            frame.bind(name, Kind::Use(path), true, false);
+            frame.bind(name, Kind::Use(path), true, Vis::Up(0));
         }
     }
 
@@ -186,7 +188,7 @@ fn generic_frame(g: &Generics) -> Frame {
             GenericParam::Lifetime(_) => continue,
         };
         let cond = collect::conditional(attrs);
-        f.bind(id.unraw().to_string(), Kind::Item(ns), cond, false);
+        f.bind(id.unraw().to_string(), Kind::Item(ns), cond, Vis::Up(0));
     }
     f
 }
@@ -197,7 +199,12 @@ fn pat_binds(p: &Pat, cond: bool, out: &mut Frame) {
     match p {
         Pat::Ident(i) => {
             let cond = cond || collect::conditional(&i.attrs);
-            out.bind(i.ident.unraw().to_string(), Kind::Item(VALUE), cond, false);
+            out.bind(
+                i.ident.unraw().to_string(),
+                Kind::Item(VALUE),
+                cond,
+                Vis::Up(0),
+            );
             if let Some((_, sub)) = &i.subpat {
                 pat_binds(sub, cond, out);
             }

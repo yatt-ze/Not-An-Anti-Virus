@@ -1255,6 +1255,36 @@ fn glob_visibility() {
     let src = "use crate::engine::scan::*;\nuse crate::engine::presentation::*;\n\
                fn f() { pick(); }\n";
     assert!(run_on(&[private, other, (TARGET, src)]).is_empty());
+    // Restricted visibility keeps its boundary: (file, visibility, reaches
+    // engine::target).
+    let cases = [
+        ("engine/scan/mod.rs", "pub(self)", false),
+        ("engine/scan/mod.rs", "pub(super)", true),
+        ("engine/scan/mod.rs", "pub(crate)", true),
+        ("engine/scan/inner.rs", "pub(super)", false),
+        ("engine/scan/inner.rs", "pub(in crate::engine::scan)", false),
+        ("engine/scan/inner.rs", "pub(in super::super)", true),
+        ("engine/scan/inner.rs", "pub(in crate::engine)", true),
+    ];
+    for (file, vis, reaches) in cases {
+        let module = file.trim_end_matches(".rs").trim_end_matches("/mod");
+        let module = module.replace('/', "::");
+        let src = format!(
+            "use crate::{module}::*;\nuse crate::engine::presentation::*;\nfn f() {{ pick(); }}\n"
+        );
+        let def = format!("{vis} use crate::rules::default_ruleset as pick;\n");
+        let files = [
+            ("engine/scan/mod.rs", "pub mod inner;\n"),
+            (file, &def),
+            other,
+            (TARGET, &src),
+        ];
+        let got = edges(&files);
+        let hit = got
+            .iter()
+            .any(|(t, _)| t.ends_with("via crate::rules::default_ruleset"));
+        assert_eq!(hit, reaches, "{file}: {vis}: {got:?}");
+    }
 }
 
 /// Naming the rules module itself would hide a bare `default_ruleset()`.

@@ -41,18 +41,39 @@ enum Kind {
     Use(Vec<String>),
 }
 
+/// Where a binding can be imported from: everywhere, the defining module's
+/// ancestor `n` levels up (`Up(0)`: private) and its descendants, or the
+/// named module (`pub(in crate::x)`) and its descendants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Vis {
+    Public,
+    Up(usize),
+    In(Vec<String>),
+}
+
+impl Vis {
+    /// Whether code in `importer` sees a binding of module `defining`.
+    fn sees(&self, defining: &[String], importer: &[String]) -> bool {
+        match self {
+            Vis::Public => true,
+            Vis::Up(n) => importer.starts_with(&defining[..defining.len().saturating_sub(*n)]),
+            Vis::In(root) => importer.starts_with(root),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Bind {
     kind: Kind,
     /// Under `#[cfg]`/`#[cfg_attr]`: adds a candidate, shadows nothing.
     cond: bool,
-    public: bool,
+    vis: Vis,
 }
 
 #[derive(Clone, Debug)]
 struct Glob {
     path: Vec<String>,
-    public: bool,
+    vis: Vis,
     /// Under `cfg`/`cfg_attr`: adds candidates, hides nothing.
     cond: bool,
     line: usize,
@@ -237,7 +258,7 @@ impl Crate {
                     binds.push(Bind {
                         kind: Kind::Module,
                         cond: false,
-                        public: true,
+                        vis: Vis::Public,
                     });
                 }
             }
@@ -247,7 +268,7 @@ impl Crate {
             root.named.entry(name).or_default().push(Bind {
                 kind: Kind::Use(path),
                 cond: false,
-                public: true,
+                vis: Vis::Public,
             });
         }
     }
@@ -568,14 +589,14 @@ impl Crate {
         if hops.len() > MAX_HOPS {
             return vec![Res::diag(hops, Some(n), UNRESOLVED)];
         }
-        let sees = |public: bool| public || importer.is_none_or(|i| i.starts_with(p));
+        let sees = |vis: &Vis| importer.is_none_or(|i| vis.sees(p, i));
         if let Some(last) = hops.last_mut() {
             last.push(n.to_string());
         }
         let mut out = Vec::new();
         let mut blocked = 0u8;
         for b in frame.named.get(n).into_iter().flatten() {
-            if !sees(b.public) {
+            if !sees(&b.vis) {
                 continue;
             }
             let found = match &b.kind {
@@ -623,7 +644,7 @@ impl Crate {
             locals: &[],
         };
         for (gi, g) in frame.globs.iter().enumerate() {
-            if !sees(g.public) {
+            if !sees(&g.vis) {
                 continue;
             }
             let qs = self.glob_modules(scope, p, gi);

@@ -8,7 +8,7 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::{Attribute, Expr, Fields, ForeignItem, Item, Meta, Token, UseTree, Visibility};
 
-use super::{Bind, Frame, Glob, Kind, MACRO, TYPE, VALUE};
+use super::{Bind, Frame, Glob, Kind, Vis, MACRO, TYPE, VALUE};
 
 /// Sorts the modules under `module` that `items` declare into those with a
 /// test-only `mod` (`test`) and those with an ungated one (`prod`), looking
@@ -79,11 +79,11 @@ impl Frame {
         self.globs.extend(other.globs);
     }
 
-    pub(super) fn bind(&mut self, name: String, kind: Kind, cond: bool, public: bool) {
+    pub(super) fn bind(&mut self, name: String, kind: Kind, cond: bool, vis: Vis) {
         self.named
             .entry(name)
             .or_default()
-            .push(Bind { kind, cond, public });
+            .push(Bind { kind, cond, vis });
     }
 }
 
@@ -149,11 +149,11 @@ pub(super) fn frame<'a>(items: impl Iterator<Item = &'a Item>) -> Frame {
                     match leaf.bind {
                         _ if leaf.glob => f.globs.push(Glob {
                             path: leaf.path,
-                            public: vis,
+                            vis: vis.clone(),
                             cond,
                             line: leaf.line,
                         }),
-                        Some(name) => f.bind(name, Kind::Use(leaf.path), cond, vis),
+                        Some(name) => f.bind(name, Kind::Use(leaf.path), cond, vis.clone()),
                         None => {}
                     }
                 }
@@ -167,7 +167,7 @@ pub(super) fn frame<'a>(items: impl Iterator<Item = &'a Item>) -> Frame {
                         ForeignItem::Type(x) if !skipped(&x.attrs) => (&x.ident, TYPE),
                         _ => continue,
                     };
-                    f.bind(ident(id), Kind::Item(ns), cond, true);
+                    f.bind(ident(id), Kind::Item(ns), cond, Vis::Public);
                 }
                 continue;
             }
@@ -182,11 +182,20 @@ fn ident(id: &syn::Ident) -> String {
     id.unraw().to_string()
 }
 
-fn public(vis: &Visibility) -> bool {
-    !matches!(vis, Visibility::Inherited)
+fn public(vis: &Visibility) -> Vis {
+    let r = match vis {
+        Visibility::Public(_) => return Vis::Public,
+        Visibility::Inherited => return Vis::Up(0),
+        Visibility::Restricted(r) => r,
+    };
+    let segs: Vec<String> = r.path.segments.iter().map(|s| ident(&s.ident)).collect();
+    match segs.split_first() {
+        Some((first, rest)) if first == "crate" => Vis::In(rest.to_vec()),
+        _ => Vis::Up(segs.iter().filter(|s| *s == "super").count()),
+    }
 }
 
-fn item_public(item: &Item) -> bool {
+fn item_public(item: &Item) -> Vis {
     match item {
         Item::Const(i) => public(&i.vis),
         Item::Static(i) => public(&i.vis),
@@ -198,7 +207,7 @@ fn item_public(item: &Item) -> bool {
         Item::TraitAlias(i) => public(&i.vis),
         Item::Type(i) => public(&i.vis),
         // `#[macro_export]` aside, a macro is visible only textually.
-        _ => false,
+        _ => Vis::Up(0),
     }
 }
 
