@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.127 (2026-12-16):** §13: the install script makes one automatic PATH edit per managed install (#597). The receipt records one `path_edit`, but a reinstall from the other shell appended a second block and overwrote it, so `navctl uninstall` left the first block behind. While an earlier install's recorded edit is still in its file (the installer's marker line is present), or can't be checked (unreadable file, unsearchable directory, a FIFO, which is never read), the script keeps the receipt and prints the line for the new shell's startup file instead, whatever `NAV_MODIFY_PATH` says. If the marker is confirmed gone, it offers the new edit as before. The receipt format and `uninstall` are unchanged.
+
+---
+
 **Changelog from v1.126 (2026-12-15):** §11.1, §11.12: the corpus diff gate also fails when a target loses coverage (#591). It compared per-file rows only and dropped each target summary, so a new build that stopped short of a directory, bundle or disk image (a depth or file budget hit, unreadable paths) passed whenever the rows it did report agreed. Summaries are now keyed by `target`; one that was `coverage_complete` in base and is not in new exits 2, with the budget limits and unreadable or unmounted counts as the reason. Partial in both, and partial to complete, do not fail. A target complete in base with no summary, or no `coverage_complete`, in new counts as lost; one whose base coverage is unknown (older output, schema v1) is not compared. Each chunk's summary must also name that chunk and, from schema v2, carry `coverage_complete` (#613). Applies to `corpus compare`, `corpus diff` and `benign vm compare`; `malware compare` rolls up file completeness only and is unchanged.
 
 ---
