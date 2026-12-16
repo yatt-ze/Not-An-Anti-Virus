@@ -293,10 +293,9 @@ impl Crate {
                 _ => vec![extern_res("::")],
             },
             name => {
-                let mut found = self.lookup_scope(scope, name, st);
+                let (mut found, shadowed) = self.lookup_scope(scope, name, st);
                 // The extern prelude names a crate: only as a path's first
                 // segment, and only if no scope binding of that type shadows it.
-                let shadowed = found.iter().any(|r| r.ns == 0 || r.ns & TYPE != 0);
                 if !rest.is_empty() && !shadowed && self.extern_self.contains(name) {
                     found.push(module_res(Vec::new()));
                 }
@@ -357,9 +356,11 @@ impl Crate {
 
     /// First segment `n` looked up through the scope's frames, innermost
     /// first. Unconditional bindings hide outer and glob candidates in the
-    /// namespaces they occupy.
-    fn lookup_scope(&self, scope: Scope, n: &str, st: &mut State) -> Vec<Res> {
+    /// namespaces they occupy. Also returns whether an unconditional binding
+    /// or a glob may take the type namespace (and so hide the extern prelude).
+    fn lookup_scope(&self, scope: Scope, n: &str, st: &mut State) -> (Vec<Res>, bool) {
         let mut out = Vec::new();
+        let mut type_bound = false;
         let mut blocked = 0u8;
         let module_frame = self.mods.get(scope.module);
         let frames = scope
@@ -398,9 +399,11 @@ impl Crate {
                     }
                 };
                 let ns = found.iter().fold(0, |a, r| a | r.ns);
+                let unknown = found.iter().any(|r| r.ns == 0);
                 out.extend(found.into_iter().filter(|r| visible_ns(r.ns, blocked)));
                 if !b.cond {
                     here |= ns;
+                    type_bound |= ns & TYPE != 0 || unknown;
                 }
             }
             blocked |= here;
@@ -408,11 +411,16 @@ impl Crate {
             for (gi, g) in frame.globs.iter().enumerate() {
                 for q in self.glob_modules(inner, &key, gi, g) {
                     let sub = self.glob_lookup(&q, n, vec![q.clone()], importer, st);
-                    out.extend(sub.into_iter().filter(|r| visible_ns(r.ns, blocked)));
+                    let sub: Vec<_> = sub
+                        .into_iter()
+                        .filter(|r| visible_ns(r.ns, blocked))
+                        .collect();
+                    type_bound |= sub.iter().any(|r| r.ns == 0 || r.ns & TYPE != 0);
+                    out.extend(sub);
                 }
             }
         }
-        out
+        (out, type_bound)
     }
 
     /// Modules glob `g` (index `gi` of the frame keyed `key`) imports.

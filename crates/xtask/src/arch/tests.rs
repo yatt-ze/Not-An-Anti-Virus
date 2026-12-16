@@ -1124,7 +1124,15 @@ fn extern_prelude() {
         "fn f() { mod nav { pub mod rules { pub fn default_ruleset() {} } }\n\
          nav::rules::default_ruleset(); }\n",
         "use crate::model as nav;\nfn f() { nav::x(); }\n",
+        "use other as nav;\nfn f() { nav::rules::default_ruleset(); }\n",
     ];
+    let conditional = "#[cfg(target_os = \"linux\")]\n\
+                       mod nav { pub mod rules { pub fn default_ruleset() {} } }\n\
+                       fn f() { nav::rules::default_ruleset(); }\n";
+    assert_eq!(
+        edges(&[lib, (TARGET, conditional)]),
+        [pair(PICK, PICKS)].into()
+    );
     for src in shadows {
         assert!(run_on(&[lib, (TARGET, src)]).is_empty(), "{src}");
     }
