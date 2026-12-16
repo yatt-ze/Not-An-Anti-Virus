@@ -510,3 +510,15 @@ fn cap_keeps_direct_loads() {
         .push("@loader_path/../Resources/lib.dylib".into());
     assert_eq!(load_findings(&b).len(), 1);
 }
+
+#[test]
+fn catalog_lists_once() {
+    let catalog = crate::rules::rule_catalog();
+    for rule in RULES {
+        assert_eq!(
+            catalog.iter().filter(|r| **r == rule).count(),
+            1,
+            "{rule:?}"
+        );
+    }
+}

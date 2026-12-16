@@ -427,8 +427,8 @@ fn image_exit_code(report: &ImageReport) -> u8 {
 }
 
 pub fn run_rules_list() -> ExitCode {
-    for rule in nav_core::default_ruleset() {
-        nav_core::safe_println!("{:<28} {:?}", rule.id(), rule.category());
+    for (id, category) in nav_core::rule_catalog() {
+        nav_core::safe_println!("{:<28} {:?}", id, category);
     }
     exit::code(exit::CLEAN)
 }

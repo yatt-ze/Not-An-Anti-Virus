@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::engine::context::ScanContext;
-use crate::model::MatchedSignal;
+use crate::model::{MatchedSignal, SignalCategory};
 use crate::rules::helpers::signing_summary::SigningSummary;
 
 mod bundle_load_from_resources;
@@ -34,6 +34,14 @@ const MIN_SIBLINGS: usize = 3;
 
 pub(crate) const MISMATCH_ID: &str = "bundle-signer-mismatch";
 pub(crate) const LOAD_FROM_RESOURCES_ID: &str = "bundle-load-from-resources";
+const MISMATCH_CATEGORY: SignalCategory = SignalCategory::ProvenanceConcern;
+const LOAD_FROM_RESOURCES_CATEGORY: SignalCategory = SignalCategory::StaticSuspicion;
+
+/// Each bundle rule's id and the category its signal carries.
+pub(crate) const RULES: [(&str, SignalCategory); 2] = [
+    (MISMATCH_ID, MISMATCH_CATEGORY),
+    (LOAD_FROM_RESOURCES_ID, LOAD_FROM_RESOURCES_CATEGORY),
+];
 
 /// What one scanned member contributes to the bundle signals.
 #[derive(Debug, Clone, Default)]

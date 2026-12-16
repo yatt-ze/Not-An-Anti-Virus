@@ -7,6 +7,7 @@ mod closed_stdout;
 mod exit_codes;
 mod help_text;
 mod install_script;
+mod rules_list;
 mod rules_test_gaps;
 mod scan_bundle;
 mod scan_disk_image;
