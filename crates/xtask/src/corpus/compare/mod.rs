@@ -13,6 +13,8 @@ use crate::build::{build_pair, repo_root, resolve_dirs, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
 
 pub fn run(args: CompareArgs) -> Result<ExitCode> {
+    // Before resolve_dirs, which may create the output dir inside a root.
+    let planned = scan::plan_roots(&args.tuning)?;
     let repo = repo_root(Path::new("."))?;
     let (target_dir, out_dir) = resolve_dirs(&repo, args.out_dir.as_deref(), "xtask-corpus")?;
     let (navctl_base, navctl_new) = build_pair(&PairSpec {
@@ -25,7 +27,6 @@ pub fn run(args: CompareArgs) -> Result<ExitCode> {
     })?;
     let base_jsonl = out_dir.join("base.jsonl");
     let new_jsonl = out_dir.join("new.jsonl");
-    let planned = scan::plan_roots(&args.tuning)?;
     warm_up(&navctl_base, &out_dir, |t| {
         scan::run(t, &planned, args.tuning.jobs)
     })?;

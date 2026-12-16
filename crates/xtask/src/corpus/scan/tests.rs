@@ -583,3 +583,50 @@ fn etxtbsy_retry_is_bounded() {
     assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ETXTBSY));
     assert_eq!(calls, 101);
 }
+
+fn chunk_plan(unavailable: &[&str], chunks: &[&str]) -> Plan {
+    Plan {
+        chunks: chunks
+            .iter()
+            .map(|c| Chunk {
+                path: c.into(),
+                recursive: true,
+            })
+            .collect(),
+        unavailable: unavailable.iter().map(PathBuf::from).collect(),
+        ..Plan::default()
+    }
+}
+
+#[test]
+fn named_root_missing() {
+    let err = check_plan(chunk_plan(&["/gone"], &["/ok"]), true).unwrap_err();
+    assert!(err.to_string().contains("/gone"), "{err}");
+    let err = check_plan(chunk_plan(&["/a", "/b"], &[]), true).unwrap_err();
+    assert!(err.to_string().contains("unavailable: /a, /b"), "{err}");
+}
+
+#[test]
+fn default_root_optional() {
+    assert!(check_plan(chunk_plan(&["/gone"], &["/ok"]), false).is_ok());
+    let err = check_plan(chunk_plan(&["/gone"], &[]), false).unwrap_err();
+    assert!(err.to_string().contains("nothing to scan"), "{err}");
+}
+
+#[test]
+fn plan_roots_named() {
+    let tmp = TempDir::new("plan-roots");
+    std::fs::create_dir(tmp.path().join("ok")).unwrap();
+    std::fs::write(tmp.path().join("ok/f"), "x").unwrap();
+    let missing = tmp.path().join("missing");
+    let tuning = Tuning {
+        jobs: None,
+        split_at: 10,
+        roots: vec![tmp.path().join("ok"), missing.clone()],
+    };
+    let err = plan_roots(&tuning).unwrap_err();
+    assert!(
+        err.to_string().contains(&missing.display().to_string()),
+        "{err}"
+    );
+}

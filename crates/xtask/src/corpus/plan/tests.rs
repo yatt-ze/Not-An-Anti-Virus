@@ -110,7 +110,7 @@ fn symlinks_are_skipped_mid_walk_but_followed_as_root() {
         files: 100,
         bytes: u64::MAX,
     };
-    assert_eq!(measure(&top, roomy).files, 1);
+    assert_eq!(measure(&top, roomy).unwrap().files, 1);
     let p = plan(std::slice::from_ref(&top), 100);
     assert_eq!(paths(&p), vec![(top.clone(), true)]);
     let split = plan(std::slice::from_ref(&top), 1);
@@ -148,6 +148,42 @@ fn missing_roots_and_empty_dirs_are_noted() {
     let p = plan(&[t.0.join("nope"), t.0.join("empty")], 3);
     assert!(p.chunks.is_empty());
     assert_eq!(p.notes.len(), 2);
+    assert_eq!(p.unavailable, vec![t.0.join("nope")]);
+}
+
+#[test]
+fn odd_roots_unavailable() {
+    let t = Tmp::new();
+    t.files("ok", 1);
+    let device = PathBuf::from("/dev/null");
+    let p = plan(&[t.0.join("ok"), device.clone()], 3);
+    assert_eq!(paths(&p), vec![(t.0.join("ok"), true)]);
+    assert_eq!(p.unavailable, vec![device]);
+}
+
+#[test]
+fn unlistable_root_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    t.files("ok", 1);
+    let locked = t.files("locked", 1);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let listable = fs::read_dir(&locked).is_ok();
+    let p = plan(&[t.0.join("ok"), locked.clone()], 3);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if listable {
+        return; // running as root
+    }
+    assert_eq!(paths(&p), vec![(t.0.join("ok"), true)]);
+    assert_eq!(p.unavailable, vec![locked]);
+}
+
+#[test]
+fn entry_error_fails() {
+    let mid_error = [Ok(1), Err(io::Error::other("gone")), Ok(2)];
+    assert!(all_entries(mid_error.into_iter()).is_err());
+    let clean: [io::Result<i32>; 2] = [Ok(1), Ok(2)];
+    assert_eq!(all_entries(clean.into_iter()).unwrap(), vec![1, 2]);
 }
 
 #[test]
