@@ -1638,25 +1638,29 @@ fn bundle_caller() {
     }
 }
 
-/// Test files and lib.rs are exempt as sources.
+/// Test-only modules (by their `mod` declaration, whatever the file is
+/// called) and lib.rs are exempt as sources.
 #[test]
 fn exempt_sources() {
     let bad = "use crate::engine::scan::f;\n";
     assert!(run_on(&[
+        ("model/mod.rs", "#[cfg(test)]\nmod tests;\n"),
         ("model/tests.rs", bad),
         ("lib.rs", bad),
         ("test_support.rs", bad)
     ])
     .is_empty());
     assert!(run_on(&[
-        ("model/tests_support.rs", bad),
+        ("formats/x/mod.rs", "#[cfg(test)]\nmod oracle_tests;\n"),
         ("formats/x/oracle_tests.rs", bad)
     ])
     .is_empty());
-    assert_eq!(
-        edges(&[("formats/tests/x.rs", bad)]),
-        [pair("crate::engine::scan::f", Layer::Formats.rule())].into()
-    );
+    let formats = [pair("crate::engine::scan::f", Layer::Formats.rule())].into();
+    assert_eq!(edges(&[("formats/tests/x.rs", bad)]), formats);
+    // A test-like name doesn't exempt a production module.
+    let declared = |decl| [("formats/mod.rs", decl), ("formats/self_tests.rs", bad)];
+    assert_eq!(edges(&declared("mod self_tests;\n")), formats);
+    assert!(run_on(&declared("#[cfg(test)]\nmod self_tests;\n")).is_empty());
 }
 
 /// An allowlist entry silences exactly its edge.

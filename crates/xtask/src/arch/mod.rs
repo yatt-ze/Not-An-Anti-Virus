@@ -149,11 +149,6 @@ fn module_of(rel: &Path) -> Vec<String> {
     m
 }
 
-fn is_test_file(rel: &Path) -> bool {
-    let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "tests.rs" || name == "tests_support.rs" || name.ends_with("_tests.rs")
-}
-
 /// `ScanContext`'s cache fields and the helper type each holds: the rule
 /// API's one upward edge (§2.1). Any wrapping of the type is accepted.
 const CACHE_FIELDS: &[(&str, &str)] = &[
@@ -251,9 +246,6 @@ fn parse(src: &Path) -> Result<resolve::Crate> {
     let mut sources = Vec::new();
     for path in files {
         let rel = path.strip_prefix(src)?.to_path_buf();
-        if is_test_file(&rel) {
-            continue;
-        }
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         let module = module_of(&rel);
