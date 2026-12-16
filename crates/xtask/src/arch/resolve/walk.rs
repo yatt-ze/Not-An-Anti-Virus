@@ -58,7 +58,16 @@ pub(super) fn file(krate: &Crate, module: &[String], file: &syn::File) -> Vec<Re
 impl Walker<'_> {
     /// Resolves `segs` (written at `line`) in the current scope and records it.
     pub(super) fn record(&mut self, segs: &[String], line: usize) {
-        let res = self.resolve(segs);
+        self.record_as(segs, line, false);
+    }
+
+    /// Records the path of a `use` leaf (see `Crate::resolve_import`).
+    pub(super) fn record_use(&mut self, segs: &[String], line: usize) {
+        self.record_as(segs, line, true);
+    }
+
+    fn record_as(&mut self, segs: &[String], line: usize, import: bool) {
+        let res = self.resolve(segs, import);
         if !res.is_empty() {
             self.refs.push(Ref {
                 line,
@@ -71,13 +80,13 @@ impl Walker<'_> {
     }
 
     /// `segs` resolved in the current scope, minus results with no crate edge.
-    fn resolve(&self, segs: &[String]) -> Vec<Res> {
+    fn resolve(&self, segs: &[String], import: bool) -> Vec<Res> {
         let scope = Scope {
             module: &self.module,
             locals: &self.locals,
         };
         let mut st = State::default();
-        let mut res = self.krate.resolve(scope, segs, &mut st);
+        let mut res = self.krate.resolve_path(scope, segs, &mut st, import);
         res.retain(|r| r.end != End::Local && !r.hops.is_empty());
         res
     }
@@ -136,7 +145,7 @@ impl Walker<'_> {
 
     fn use_item(&mut self, u: &ItemUse) {
         for leaf in collect::leaves(&u.tree, u.leading_colon.is_some()) {
-            self.record(&leaf.path, leaf.line);
+            self.record_use(&leaf.path, leaf.line);
         }
     }
 

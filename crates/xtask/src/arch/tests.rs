@@ -1136,6 +1136,15 @@ fn extern_prelude() {
                      macro_rules! o { ($x:expr) => { match $x { _ => ::std::mem::drop(1) } } }\n\
                      macro_rules! p { ($x:expr) => { <$x>::nav::rules::default_ruleset(); Vec::<u8>::nav::rules::x() } }\n";
     assert!(run_on(&[lib, (TARGET, std_macro)]).is_empty());
+    // A use path's lone first segment can be the alias too; importing the
+    // root is itself a root-glob violation, as `use crate as app;` is.
+    for src in [
+        "use nav as app;\nfn f() { app::rules::default_ruleset(); }\n",
+        "use nav::*;\nfn f() { rules::default_ruleset(); }\n",
+    ] {
+        let got = edges(&[lib, (TARGET, src)]);
+        assert!(got.contains(&pair(PICK, PICKS)), "{src}: {got:?}");
+    }
     let value = "fn id(nav: usize) -> usize { nav }\n";
     assert!(run_on(&[lib, (TARGET, value)]).is_empty());
     let shadows = [

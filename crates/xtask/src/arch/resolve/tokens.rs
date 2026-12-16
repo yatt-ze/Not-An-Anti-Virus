@@ -224,7 +224,7 @@ fn scan(w: &mut Walker, ts: TokenStream) {
             let mut leaves = Vec::new();
             i = use_tree(&toks, i + 1, &[], &mut leaves);
             for segs in leaves {
-                w.record(&segs, at);
+                w.record_use(&segs, at);
             }
             continue;
         }

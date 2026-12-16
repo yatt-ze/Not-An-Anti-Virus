@@ -285,8 +285,20 @@ impl Crate {
         self.mods.contains_key(path)
     }
 
-    /// Resolves `segs` as written in `scope`.
-    fn resolve(&self, scope: Scope, segs: &[String], st: &mut State) -> Vec<Res> {
+    /// Resolves the path of a `use` (`segs`) in `scope`: its first segment
+    /// names a type-namespace item or crate even when it is the only one.
+    fn resolve_import(&self, scope: Scope, segs: &[String], st: &mut State) -> Vec<Res> {
+        self.resolve_path(scope, segs, st, true)
+    }
+
+    /// Resolves `segs` as written in `scope`; `import` if it is a use path.
+    fn resolve_path(
+        &self,
+        scope: Scope,
+        segs: &[String],
+        st: &mut State,
+        import: bool,
+    ) -> Vec<Res> {
         let Some(first) = segs.first() else {
             return Vec::new();
         };
@@ -329,8 +341,9 @@ impl Crate {
             name => {
                 let (mut found, shadowed) = self.lookup_scope(scope, name, st);
                 // The extern prelude names a crate: only as a path's first
-                // segment, and only if no scope binding of that type shadows it.
-                if !rest.is_empty() && !shadowed && self.extern_self.contains(name) {
+                // segment or a use path, and only if no scope binding of that
+                // type shadows it.
+                if (import || !rest.is_empty()) && !shadowed && self.extern_self.contains(name) {
                     found.push(module_res(Vec::new()));
                 }
                 if found.is_empty() {
@@ -427,7 +440,7 @@ impl Crate {
                             continue;
                         }
                         st.named.push(k);
-                        let r = self.resolve(inner, path, st);
+                        let r = self.resolve_import(inner, path, st);
                         st.named.pop();
                         r
                     }
@@ -493,7 +506,7 @@ impl Crate {
             for (scope, key, f) in frames {
                 for (gi, g) in f.globs.iter().enumerate() {
                     let mut found: Vec<Segs> = self
-                        .resolve(*scope, &g.path, &mut State::default())
+                        .resolve_import(*scope, &g.path, &mut State::default())
                         .into_iter()
                         .filter(|r| r.end == End::Module)
                         .filter_map(|r| r.hops.last().cloned())
@@ -588,7 +601,7 @@ impl Crate {
                             module: p,
                             locals: &[],
                         };
-                        let r = self.resolve(scope, path, st);
+                        let r = self.resolve_import(scope, path, st);
                         st.named.pop();
                         r.into_iter()
                             .map(|r| Res {
