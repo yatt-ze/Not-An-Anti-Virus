@@ -47,11 +47,25 @@ pub fn resolve_roots(tuning: &Tuning) -> Result<Vec<PathBuf>> {
 }
 
 /// Plans `tuning`'s roots, printing the planner's notes. Errors if nothing
-/// is left to scan.
+/// is left to scan or a root named in `tuning` is unavailable.
 pub fn plan_roots(tuning: &Tuning) -> Result<Plan> {
     let planned = plan(&resolve_roots(tuning)?, tuning.split_at);
     for note in &planned.notes {
         println!("note: {note}");
+    }
+    check_plan(planned, !tuning.roots.is_empty())
+}
+
+/// Rejects `planned` if it is empty, or if `explicit` (roots were named, not
+/// the optional defaults) and any root is unavailable.
+fn check_plan(planned: Plan, explicit: bool) -> Result<Plan> {
+    if explicit && !planned.unavailable.is_empty() {
+        let roots: Vec<_> = planned
+            .unavailable
+            .iter()
+            .map(|r| r.display().to_string())
+            .collect();
+        bail!("requested roots unavailable: {}", roots.join(", "));
     }
     if planned.chunks.is_empty() {
         bail!("nothing to scan: every root is missing or empty");

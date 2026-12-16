@@ -5,6 +5,7 @@
 //! still stop a chunk.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use nav_core::engine::context::MAX_STREAM_BYTES;
@@ -24,6 +25,9 @@ pub struct Plan {
     pub chunks: Vec<Chunk>,
     /// Human-readable notes: skipped roots/dirs, oversize bundles.
     pub notes: Vec<String>,
+    /// Roots that are missing, neither file nor directory, or cannot be
+    /// read, listed or searched. Each also has a note giving the reason.
+    pub unavailable: Vec<PathBuf>,
     /// Let navctl mount disk images; false passes `--no-mount` (#347).
     pub mount_images: bool,
 }
@@ -74,23 +78,45 @@ fn plan_with(roots: &[PathBuf], limits: Limits) -> Plan {
     let mut plan = Plan::default();
     for root in roots {
         match fs::metadata(root) {
-            Ok(m) if m.is_file() => plan.chunks.push(Chunk {
-                path: root.clone(),
-                recursive: false,
-            }),
-            Ok(m) if m.is_dir() => plan_dir(root, limits, &mut plan),
-            Ok(_) => plan.notes.push(format!(
-                "skipped {}: not a file or directory",
-                root.display()
-            )),
-            Err(e) => plan.notes.push(format!("skipped {}: {e}", root.display())),
+            Ok(m) if m.is_file() => match fs::File::open(root) {
+                Ok(_) => plan.chunks.push(Chunk {
+                    path: root.clone(),
+                    recursive: false,
+                }),
+                Err(e) => plan.skip_root(root, e),
+            },
+            // Stat through the root so a listable but unsearchable one fails.
+            Ok(m) if m.is_dir() => match fs::metadata(root.join(".")) {
+                Ok(_) => plan_dir(root, limits, &mut plan, true),
+                Err(e) => plan.skip_root(root, e),
+            },
+            Ok(_) => plan.skip_root(root, "not a file or directory"),
+            Err(e) => plan.skip_root(root, e),
         }
     }
     plan
 }
 
-fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan) {
-    let size = measure(dir, limits);
+impl Plan {
+    fn skip_root(&mut self, root: &Path, why: impl std::fmt::Display) {
+        self.notes
+            .push(format!("skipped {}: {why}", root.display()));
+        self.unavailable.push(root.to_path_buf());
+    }
+}
+
+/// Collects directory entries, failing on the first entry error.
+fn all_entries<T>(it: impl Iterator<Item = io::Result<T>>) -> io::Result<Vec<T>> {
+    it.collect()
+}
+
+/// Plans `dir`. A listing error on a root makes it unavailable; below the
+/// root it is only a note.
+fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan, is_root: bool) {
+    let size = match measure(dir, limits, is_root) {
+        Ok(size) => size,
+        Err(e) => return plan.skip_root(dir, e),
+    };
     if BundleLayout::detect(dir).is_some() {
         if !limits.fits(size) {
             plan.notes.push(format!(
@@ -116,8 +142,16 @@ fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan) {
         });
         return;
     }
-    let mut children: Vec<_> = match fs::read_dir(dir) {
-        Ok(rd) => rd.filter_map(Result::ok).collect(),
+    let listed = fs::read_dir(dir).and_then(|rd| {
+        if is_root {
+            all_entries(rd)
+        } else {
+            Ok(rd.filter_map(Result::ok).collect())
+        }
+    });
+    let mut children = match listed {
+        Ok(children) => children,
+        Err(e) if is_root => return plan.skip_root(dir, e),
         Err(e) => {
             plan.notes.push(format!("skipped {}: {e}", dir.display()));
             return;
@@ -133,7 +167,7 @@ fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan) {
             loose_size.bytes += child.metadata().map_or(0, |m| charged(m.len()));
             loose.push(child.path());
         } else if ft.is_dir() {
-            plan_dir(&child.path(), limits, plan);
+            plan_dir(&child.path(), limits, plan, false);
         }
     }
     if loose.is_empty() {
@@ -154,26 +188,33 @@ fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan) {
 }
 
 /// Regular files under `dir` and their charged bytes (symlinks not
-/// followed); stops early once `limits` no longer fit.
-fn measure(dir: &Path, limits: Limits) -> Size {
+/// followed); stops early once `limits` no longer fit. If `strict`, errors
+/// when `dir` itself cannot be fully listed; unreadable entries and
+/// subdirectories are otherwise skipped.
+fn measure(dir: &Path, limits: Limits, strict: bool) -> io::Result<Size> {
     let mut size = Size::default();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
-        for entry in rd.filter_map(Result::ok) {
+        let entries: Box<dyn Iterator<Item = fs::DirEntry>> = if strict && d == dir {
+            Box::new(all_entries(fs::read_dir(&d)?)?.into_iter())
+        } else {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            Box::new(rd.filter_map(Result::ok))
+        };
+        for entry in entries {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_file() {
                 size.files += 1;
                 size.bytes += entry.metadata().map_or(0, |m| charged(m.len()));
                 if !limits.fits(size) {
-                    return size;
+                    return Ok(size);
                 }
             } else if ft.is_dir() {
                 stack.push(entry.path());
             }
         }
     }
-    size
+    Ok(size)
 }
 
 #[cfg(test)]

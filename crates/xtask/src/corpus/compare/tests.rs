@@ -82,3 +82,27 @@ fn coverage_loss_fails() {
     assert_eq!(code, ExitCode::from(2));
     assert!(text.contains("complete -> partial  /d"), "{text}");
 }
+
+/// A missing root fails before the output dir (here inside it) is made.
+#[test]
+fn missing_root_first() {
+    let tmp = crate::test_util::TempDir::new("compare-missing");
+    std::fs::create_dir(tmp.path().join("ok")).unwrap();
+    std::fs::write(tmp.path().join("ok/f"), "x").unwrap();
+    let missing = tmp.path().join("missing");
+    let args = CompareArgs {
+        base: "origin/main".into(),
+        out_dir: Some(missing.join("out")),
+        tuning: super::super::Tuning {
+            jobs: None,
+            split_at: 10,
+            roots: vec![tmp.path().join("ok"), missing.clone()],
+        },
+    };
+    let err = run(args).unwrap_err();
+    assert!(
+        err.to_string().contains(&missing.display().to_string()),
+        "{err}"
+    );
+    assert!(!missing.exists());
+}
