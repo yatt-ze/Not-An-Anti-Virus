@@ -342,6 +342,35 @@ append_block() {
     printf '%s%s\n%s\n' "$_sep" "$PATH_MARKER" "$2" 2>/dev/null >>"$1"
 }
 
+# True if `navctl uninstall` could undo an append to startup file $1; else sets
+# RC_WHY. Mirrors its checks, except ownership, which uninstall checks only
+# under sudo: a missing file is created by us, so only an existing one is checked.
+rc_editable() {
+    _parent=$(cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || {
+        RC_WHY="its folder can't be checked"
+        return 1
+    }
+    case $_parent/ in
+        "$HOME_CANON"/*) ;;
+        *)
+            RC_WHY="it is outside your home folder"
+            return 1
+            ;;
+    esac
+    if [ -L "$1" ]; then
+        RC_WHY="it is a symlink"
+    elif [ ! -e "$1" ]; then
+        return 0
+    elif [ ! -f "$1" ]; then
+        RC_WHY="it isn't a regular file"
+    elif [ ! -O "$1" ]; then
+        RC_WHY="it belongs to another user"
+    else
+        return 0
+    fi
+    return 1
+}
+
 # Sets PREV_STATE for $1, the startup file an earlier install edited: gone (no
 # block left to undo), held (marker present) or unknown (couldn't check).
 prev_edit_state() {
@@ -407,6 +436,11 @@ offer_path() {
         PATH_EDIT=$_rc
         return
     fi
+    if ! rc_editable "$_rc"; then
+        note "Not changing $(pretty "$_rc") automatically: $RC_WHY"
+        path_hint "$1" nointro "$_rc"
+        return
+    fi
     _asked=
     _yes=
     if [ "$_mode" = 1 ]; then
@@ -428,6 +462,10 @@ offer_path() {
         return
     fi
     if [ -z "$_yes" ]; then
+        path_hint "$1" nointro "$_rc"
+    elif ! rc_editable "$_rc"; then
+        # Replaced while the prompt was open.
+        note "Not changing $(pretty "$_rc") automatically: $RC_WHY"
         path_hint "$1" nointro "$_rc"
     elif append_block "$_rc" "$_export"; then
         step "Added $(pretty "$1") to PATH in $(pretty "$_rc")"
@@ -470,7 +508,7 @@ main() {
         *) die "HOME must be an absolute path (got $HOME)" "Set HOME to your home directory and rerun." ;;
     esac
     check_path_chars HOME "$HOME"
-    HOME_CANON=$(cd "$HOME" 2>/dev/null && pwd -P) || HOME_CANON=$HOME
+    HOME_CANON=$(cd -P "$HOME" 2>/dev/null && pwd -P) || HOME_CANON=$HOME
     RECEIPT=$HOME/.local/share/nav/install-receipt.json
 
     case ${NAV_MODIFY_PATH:-} in

@@ -43,7 +43,9 @@ It makes one such edit per install: if an earlier install already edited a
 different startup file, it prints the line for the new one instead, so
 `navctl uninstall` can still remove the first. An install directory whose
 path contains a colon can't go on `PATH`, so the script prints the full
-path to run `navctl` by instead.
+path to run `navctl` by instead. It also leaves a startup file alone if
+`navctl uninstall` couldn't undo the edit (a symlink, a non-regular file, or
+a `ZDOTDIR` outside your home folder) and prints the line instead.
 
 ### Build from source
 
