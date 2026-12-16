@@ -1,7 +1,7 @@
 # Instructions for agents working in this repository
 
 This file is for AI agents (Codex, Claude Code and others). Humans should read
-`README.md` and `docs/design.md` instead.
+`README.md`, `docs/README.md` (the documentation index) and `docs/design.md` instead.
 
 ## Source of truth
 
