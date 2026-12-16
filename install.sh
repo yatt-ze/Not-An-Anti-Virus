@@ -135,7 +135,7 @@ path_chars_ok() {
 
 check_platform() {
     _os=$(uname -s)
-    [ "$_os" = Darwin ] || die "navctl is macOS-only (detected $_os)" "Build from source instead; see the README."
+    [ "$_os" = Darwin ] || die "navctl is macOS-only (detected $_os)" "Build from source instead: https://github.com/yatt-ze/Not-An-Anti-Virus/blob/main/docs/usage.md#build-from-source"
     [ "$(id -u)" -ne 0 ] || die "this script must not run as root" "Rerun it as your normal user; it never needs sudo."
 }
 

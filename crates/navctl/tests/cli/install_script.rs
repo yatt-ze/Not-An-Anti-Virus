@@ -266,6 +266,10 @@ fn non_darwin_refused() {
     fx.release(ARM);
     let o = run(fx.cmd().env("FAKE_S", "Linux"));
     expect_fail(&o, "macOS-only");
+    expect_fail(
+        &o,
+        "https://github.com/yatt-ze/Not-An-Anti-Virus/blob/main/docs/usage.md#build-from-source",
+    );
     assert!(!fx.installed().exists());
 }
 
