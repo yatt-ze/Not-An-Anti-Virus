@@ -15,6 +15,15 @@ use super::{Frame, Glob, Kind, Vis};
 /// A `macro_rules!` body: each arm's transcriber is a macro body. A body
 /// not shaped as arms is read token by token.
 pub(super) fn macro_rules(w: &mut Walker, ts: TokenStream) {
+    match arms(&ts) {
+        Some(bodies) => bodies.into_iter().for_each(|b| body(w, b)),
+        None => scan(w, ts),
+    }
+}
+
+/// Each arm's transcriber of a `macro_rules!` body, or `None` if it isn't
+/// shaped as arms.
+pub(super) fn arms(ts: &TokenStream) -> Option<Vec<TokenStream>> {
     let toks: Vec<TokenTree> = ts.clone().into_iter().collect();
     let mut bodies = Vec::new();
     let mut i = 0;
@@ -38,11 +47,27 @@ pub(super) fn macro_rules(w: &mut Walker, ts: TokenStream) {
                     i += 1;
                 }
             }
-            _ => return scan(w, ts),
+            _ => return None,
         }
     }
-    for b in bodies {
-        body(w, b);
+    Some(bodies)
+}
+
+/// A macro body parsed as code.
+pub(super) enum Parsed {
+    Exprs(Punctuated<Expr, Token![,]>),
+    Stmts(Vec<Stmt>),
+    File(syn::File),
+}
+
+/// `ts` as comma-separated expressions, else statements, else items.
+pub(super) fn parse(ts: &TokenStream) -> Option<Parsed> {
+    if let Ok(e) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(ts.clone()) {
+        Some(Parsed::Exprs(e))
+    } else if let Ok(s) = Block::parse_within.parse2(ts.clone()) {
+        Some(Parsed::Stmts(s))
+    } else {
+        syn::parse2::<syn::File>(ts.clone()).ok().map(Parsed::File)
     }
 }
 
@@ -52,23 +77,28 @@ pub(super) fn body(w: &mut Walker, ts: TokenStream) {
     let saved = w.route;
     let field = w.field.take();
     w.nested += 1;
-    if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(ts.clone()) {
-        w.route = Route::Macro;
-        exprs.iter().for_each(|e| w.visit_expr(e));
-    } else if let Ok(stmts) = Block::parse_within.parse2(ts.clone()) {
-        w.route = Route::Macro;
-        let frame = collect::frame(stmts.iter().filter_map(|s| match s {
-            Stmt::Item(i) => Some(i),
-            _ => None,
-        }));
-        w.scoped_always(frame, |w| stmts.iter().for_each(|s| w.visit_stmt(s)));
-    } else if let Ok(file) = syn::parse2::<syn::File>(ts.clone()) {
-        w.route = Route::Macro;
-        let frame = collect::frame(file.items.iter());
-        w.scoped_always(frame, |w| file.items.iter().for_each(|i| w.visit_item(i)));
-    } else {
-        w.route = Route::Tokens;
-        w.scoped_always(use_frame(ts.clone()), |w| scan(w, ts));
+    match parse(&ts) {
+        Some(Parsed::Exprs(exprs)) => {
+            w.route = Route::Macro;
+            exprs.iter().for_each(|e| w.visit_expr(e));
+        }
+        Some(Parsed::Stmts(stmts)) => {
+            w.route = Route::Macro;
+            let frame = collect::frame(stmts.iter().filter_map(|s| match s {
+                Stmt::Item(i) => Some(i),
+                _ => None,
+            }));
+            w.scoped_always(frame, |w| stmts.iter().for_each(|s| w.visit_stmt(s)));
+        }
+        Some(Parsed::File(file)) => {
+            w.route = Route::Macro;
+            let frame = collect::frame(file.items.iter());
+            w.scoped_always(frame, |w| file.items.iter().for_each(|i| w.visit_item(i)));
+        }
+        None => {
+            w.route = Route::Tokens;
+            w.scoped_always(use_frame(ts.clone()), |w| scan(w, ts));
+        }
     }
     w.route = saved;
     w.field = field;
