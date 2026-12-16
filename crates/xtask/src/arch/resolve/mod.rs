@@ -167,7 +167,8 @@ impl Crate {
             files: Vec::new(),
         };
         let mut parsed = Vec::new();
-        let mut gated = BTreeSet::new();
+        let (mut gated, mut prod) = (BTreeSet::new(), BTreeSet::new());
+        let mut inner_gated = BTreeSet::new();
         for (rel, module, text) in files {
             let file = syn::parse_file(&text).map_err(|e| {
                 let at = e.span().start();
@@ -179,15 +180,17 @@ impl Crate {
                 )
             })?;
             if collect::skipped(&file.attrs) {
-                gated.insert(module.clone());
+                inner_gated.insert(module.clone());
             }
-            collect::gated_mods(&module, &file.items, &mut gated);
+            collect::declared_mods(&module, &file.items, &mut gated, &mut prod);
             parsed.push((rel, module, file));
         }
+        gated.retain(|m| !prod.contains(m));
+        gated.extend(inner_gated);
         let mut exported = Vec::new();
         for (rel, module, file) in parsed {
-            // A test-only module (`#![cfg(test)]` or a `#[cfg(test)] mod`),
-            // and every module under it.
+            // A test-only module (`#![cfg(test)]`, or only `#[cfg(test)] mod`
+            // declarations), and every module under it.
             if gated.iter().any(|g| module.starts_with(g)) {
                 continue;
             }

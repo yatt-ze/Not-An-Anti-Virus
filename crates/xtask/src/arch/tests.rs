@@ -325,6 +325,10 @@ fn test_only_code() {
         let files = [&[(TARGET, parent.as_str())][..], &deep].concat();
         assert!(run_on(&files).is_empty(), "{parent}");
     }
+    // A test stand-in beside the real declaration leaves the file checked.
+    let both = "#[cfg(not(test))] mod helper;\n#[cfg(test)] mod helper {}\n";
+    let files = [(TARGET, both), ("engine/target/helper.rs", pick)];
+    assert_eq!(edges(&files), [pair(PICK, PICKS)].into());
     let parent = decl("");
     let files = [&[(TARGET, parent.as_str())][..], &deep].concat();
     assert_eq!(run_on(&files).len(), 2);

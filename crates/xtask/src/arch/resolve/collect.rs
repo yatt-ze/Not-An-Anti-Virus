@@ -10,17 +10,26 @@ use syn::{Attribute, Expr, Fields, ForeignItem, Item, Meta, Token, UseTree, Visi
 
 use super::{Bind, Frame, Glob, Kind, MACRO, TYPE, VALUE};
 
-/// Adds to `out` each module under `module` that `items` declare with a
-/// test-only `mod`, looking inside inline modules.
-pub(super) fn gated_mods(module: &[String], items: &[Item], out: &mut BTreeSet<Vec<String>>) {
+/// Sorts the modules under `module` that `items` declare into those with a
+/// test-only `mod` (`test`) and those with an ungated one (`prod`), looking
+/// inside ungated inline modules.
+pub(super) fn declared_mods(
+    module: &[String],
+    items: &[Item],
+    test: &mut BTreeSet<Vec<String>>,
+    prod: &mut BTreeSet<Vec<String>>,
+) {
     for item in items {
         if let Item::Mod(m) = item {
             let mut path = module.to_vec();
             path.push(ident(&m.ident));
             if skipped(&m.attrs) {
-                out.insert(path);
-            } else if let Some((_, inner)) = &m.content {
-                gated_mods(&path, inner, out);
+                test.insert(path);
+            } else {
+                if let Some((_, inner)) = &m.content {
+                    declared_mods(&path, inner, test, prod);
+                }
+                prod.insert(path);
             }
         }
     }
