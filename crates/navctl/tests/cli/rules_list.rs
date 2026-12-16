@@ -8,15 +8,19 @@ const GOLDEN: &str = concat!(
     "/../nav-core/tests/golden/fp_snapshot.json"
 );
 
-/// Each listed rule id with its category, in output order.
-fn listed() -> Vec<(String, String)> {
+/// `navctl rules list`'s stdout, after checking it exited cleanly.
+fn stdout() -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_navctl"))
         .args(["rules", "list"])
         .output()
         .expect("navctl rules list spawns");
     assert!(out.status.success(), "exit: {:?}", out.status);
-    String::from_utf8(out.stdout)
-        .expect("utf-8 stdout")
+    String::from_utf8(out.stdout).expect("utf-8 stdout")
+}
+
+/// Each listed rule id with its category, in output order.
+fn listed() -> Vec<(String, String)> {
+    stdout()
         .lines()
         .map(|l| {
             let mut parts = l.split_whitespace();
@@ -38,6 +42,16 @@ fn lists_bundle_rules() {
         rules.get("bundle-load-from-resources").map(String::as_str),
         Some("StaticSuspicion")
     );
+}
+
+/// One `id category` line per catalog entry, ids padded to 28 columns.
+#[test]
+fn matches_catalog() {
+    let expected: String = nav_core::rule_catalog()
+        .iter()
+        .map(|(id, category)| format!("{id:<28} {category:?}\n"))
+        .collect();
+    assert_eq!(stdout(), expected);
 }
 
 #[test]

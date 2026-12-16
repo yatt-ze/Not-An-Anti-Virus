@@ -70,8 +70,8 @@ pub fn default_ruleset() -> Vec<Box<dyn Rule>> {
     ]
 }
 
-/// Every rule id a scan can report, with its category: the default
-/// ruleset in order, then the bundle rules (§5.8).
+/// Each rule's id and category: the default ruleset in order, then the
+/// bundle rules (§5.8). The other rulesets are subsets of the default one.
 pub fn rule_catalog() -> Vec<(&'static str, SignalCategory)> {
     default_ruleset()
         .iter()
