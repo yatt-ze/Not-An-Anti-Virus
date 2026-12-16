@@ -165,7 +165,12 @@ fn path_keyword(id: &str) -> bool {
 /// (`a::`, `<T>::`, `$x::`).
 fn rooted(toks: &[TokenTree], i: usize) -> bool {
     match i.checked_sub(1).and_then(|j| toks.get(j)) {
-        Some(TokenTree::Punct(p)) => !matches!(p.as_char(), '>' | ':' | '$'),
+        // After `=>` or `->` a path starts; after `<T>` it continues.
+        Some(TokenTree::Punct(p)) if p.as_char() == '>' => {
+            i >= 2
+                && matches!(&toks[i - 2], TokenTree::Punct(q) if matches!(q.as_char(), '=' | '-') && q.spacing() == Spacing::Joint)
+        }
+        Some(TokenTree::Punct(p)) => !matches!(p.as_char(), ':' | '$'),
         Some(TokenTree::Ident(id)) => {
             let id = id.unraw().to_string();
             KEYWORDS.contains(&id.as_str()) && !path_keyword(&id)
