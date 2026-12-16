@@ -9,7 +9,7 @@ use nav_core::model::{Recommendation, ScanCompleteness, ScanResult};
 
 use super::parse::Scan;
 
-mod coverage;
+pub(crate) mod coverage;
 pub use coverage::CoverageChange;
 
 const DEFAULT_LIST_CAP: usize = 200;
