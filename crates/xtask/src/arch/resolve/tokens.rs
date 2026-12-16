@@ -170,7 +170,13 @@ fn rooted(toks: &[TokenTree], i: usize) -> bool {
             i >= 2
                 && matches!(&toks[i - 2], TokenTree::Punct(q) if matches!(q.as_char(), '=' | '-') && q.spacing() == Spacing::Joint)
         }
-        Some(TokenTree::Punct(p)) => !matches!(p.as_char(), ':' | '$'),
+        // A lone `:` (field or type separator), not half of `::`.
+        Some(TokenTree::Punct(p)) if p.as_char() == ':' => {
+            p.spacing() == Spacing::Alone
+                && !(i >= 2
+                    && matches!(&toks[i - 2], TokenTree::Punct(q) if q.as_char() == ':' && q.spacing() == Spacing::Joint))
+        }
+        Some(TokenTree::Punct(p)) => p.as_char() != '$',
         Some(TokenTree::Ident(id)) => {
             let id = id.unraw().to_string();
             KEYWORDS.contains(&id.as_str()) && !path_keyword(&id)

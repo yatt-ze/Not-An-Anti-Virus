@@ -1121,6 +1121,8 @@ fn extern_prelude() {
         "macro_rules! m { ($v:ident) => { use ::nav::rules::default_ruleset as $v; } }\n",
         "macro_rules! m { ($x:expr) => { if $x {} ::nav::rules::default_ruleset() } }\n",
         "macro_rules! m { ($x:expr) => { match $x { _ => ::nav::rules::default_ruleset() } } }\n",
+        "macro_rules! m { ($x:expr) => { Holder { value: ::nav::rules::default_ruleset(), extra: $x } } }\n",
+        "macro_rules! m { ($x:expr) => { let v: ::nav::rules::default_ruleset = $x; } }\n",
         "macro_rules! m { ($x:ty) => { fn g() -> ::nav::rules::default_ruleset { $x } } }\n",
         "macro_rules! m { ($x:expr) => { $x; return ::nav::rules::default_ruleset() } }\n",
     ];
@@ -1134,6 +1136,7 @@ fn extern_prelude() {
     let std_macro = "macro_rules! m { ($x:expr) => { ($x, ::std::mem::drop(1)) } }\n\
                      macro_rules! n { ($v:ident) => { use ::std::mem::drop as $v; } }\n\
                      macro_rules! o { ($x:expr) => { match $x { _ => ::std::mem::drop(1) } } }\n\
+                     macro_rules! q { ($x:expr) => { Holder { value: ::std::mem::drop(1), extra: $x } } }\n\
                      macro_rules! p { ($x:expr) => { <$x>::nav::rules::default_ruleset(); Vec::<u8>::nav::rules::x() } }\n";
     assert!(run_on(&[lib, (TARGET, std_macro)]).is_empty());
     // A use path's lone first segment can be the alias too; importing the
