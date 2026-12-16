@@ -764,7 +764,7 @@ fn exhausted() -> BudgetOutcome {
 }
 
 /// #596: the incomplete count and the snapshot agree whichever member wins
-/// the verdict, and verdict choice ignores completeness.
+/// the verdict, and a finding still outranks an incomplete clean member.
 #[test]
 fn completeness_aggregation() {
     use Recommendation::{NoAction, Notify};
