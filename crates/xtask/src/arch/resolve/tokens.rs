@@ -157,6 +157,12 @@ fn blocked(toks: &[TokenTree], i: usize) -> bool {
             || (i > 1 && colon2(toks, i - 2)))
 }
 
+/// Whether `id` is a keyword: never when written raw (`r#type`).
+fn keyword(id: &proc_macro2::Ident) -> bool {
+    let text = id.to_string();
+    !text.starts_with("r#") && KEYWORDS.contains(&text.as_str())
+}
+
 /// A keyword that can start a path.
 fn path_keyword(id: &str) -> bool {
     matches!(id, "self" | "Self" | "super" | "crate")
@@ -178,10 +184,7 @@ fn rooted(toks: &[TokenTree], i: usize) -> bool {
                     && matches!(&toks[i - 2], TokenTree::Punct(q) if q.as_char() == ':' && q.spacing() == Spacing::Joint))
         }
         Some(TokenTree::Punct(p)) => p.as_char() != '$',
-        Some(TokenTree::Ident(id)) => {
-            let id = id.unraw().to_string();
-            KEYWORDS.contains(&id.as_str()) && !path_keyword(&id)
-        }
+        Some(TokenTree::Ident(id)) => keyword(id) && !path_keyword(&id.unraw().to_string()),
         None | Some(_) => true,
     }
 }
@@ -237,7 +240,8 @@ fn scan(w: &mut Walker, ts: TokenStream) {
             continue;
         }
         let at = line(&toks[i]);
-        if id == "use" {
+        let kw = matches!(&toks[i], TokenTree::Ident(t) if keyword(t));
+        if kw && id == "use" {
             let mut leaves = Vec::new();
             i = use_tree(&toks, i + 1, &[], &mut leaves);
             for (segs, _, _) in leaves {
@@ -245,7 +249,7 @@ fn scan(w: &mut Walker, ts: TokenStream) {
             }
             continue;
         }
-        if KEYWORDS.contains(&id.as_str()) && !path_keyword(&id) {
+        if kw && !path_keyword(&id) {
             i += 1;
             continue;
         }
@@ -254,7 +258,7 @@ fn scan(w: &mut Walker, ts: TokenStream) {
         if segs == ["include"] && punct(toks.get(i), '!') {
             let module = w.module.clone();
             w.diag(module, at);
-        } else if segs.len() > 1 || !KEYWORDS.contains(&id.as_str()) {
+        } else if segs.len() > 1 || !kw {
             w.record(&segs, at);
         }
     }

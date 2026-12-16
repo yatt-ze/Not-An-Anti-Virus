@@ -978,6 +978,12 @@ fn path_attr() {
     assert_eq!(diags(&[(TARGET, body)], TARGET), [unsupported]);
     let body = "macro_rules! m { ($x:expr) => {{ use std as s; ($x, s::concat!(\"a\")) }} }\n";
     assert!(run_on(&[(TARGET, body)]).is_empty());
+    // Through a raw-keyword alias.
+    let raw = |m: &str| {
+        format!("macro_rules! m {{ ($x:expr) => {{{{ use std as r#type; ($x, r#type::{m}!(\"x.inc\")) }}}} }}\n")
+    };
+    assert_eq!(diags(&[(TARGET, &raw("include"))], TARGET), [unsupported]);
+    assert!(run_on(&[(TARGET, &raw("concat"))]).is_empty());
     // Also an import written after its use.
     let later = |m: &str| {
         format!("macro_rules! m {{ ($x:expr) => {{{{ let v = s::{m}!(\"x.inc\"); use std as s; ($x, v) }}}} }}\n")
@@ -1172,6 +1178,14 @@ fn hidden_picks() {
     );
     let src = body("std::mem", "drop");
     assert!(run_on(&[SCAN_PICK, (TARGET, &src)]).is_empty());
+    let raw = |call: &str| {
+        format!("macro_rules! m {{ ($x:expr) => {{{{ use crate::engine::scan as r#type; ($x, r#type::{call}()) }}}} }}\n")
+    };
+    assert_eq!(
+        edges(&[SCAN_PICK, (TARGET, &raw("pick"))]),
+        [pair(via, PICKS)].into()
+    );
+    assert!(run_on(&[SCAN_PICK, (TARGET, &raw("f"))]).is_empty());
 }
 
 /// lib.rs's `extern crate self as nav;` puts `nav` in the extern prelude:
