@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nav_core::model::{Recommendation, ScanCompleteness, ScanResult};
@@ -71,8 +71,12 @@ pub struct DiffReport {
     /// Paths NEW never reported (a crash, a skipped chunk); fails the gate.
     pub only_base: Vec<PathBuf>,
     pub only_new: usize,
+    /// Rows beyond the first for a path, identical or not.
     pub duplicates_base: usize,
     pub duplicates_new: usize,
+    /// Paths with rows whose verdicts differ; fail the gate.
+    pub conflicts_base: Vec<PathBuf>,
+    pub conflicts_new: Vec<PathBuf>,
     /// Per recommendation, `(base, new)` counts, indexed by [`rec_rank`].
     pub rec_counts: [(usize, usize); 3],
     /// Per completeness, `(base, new)` counts, indexed by [`comp_rank`].
@@ -118,10 +122,13 @@ impl DiffReport {
     }
 
     /// Whether the gate passes: something was scanned, nothing regressed,
-    /// nothing went missing, no target lost coverage.
+    /// nothing went missing, no target lost coverage, no path has
+    /// conflicting rows.
     pub fn passed(&self) -> bool {
         self.base_files > 0
             && self.regressions() == 0
+            && self.conflicts_base.is_empty()
+            && self.conflicts_new.is_empty()
             && self.only_base.is_empty()
             && self.coverage_lost.is_empty()
     }
@@ -158,17 +165,58 @@ pub(crate) fn parse_comp(s: &str) -> Option<ScanCompleteness> {
     ScanCompleteness::ALL.into_iter().find(|c| c.label() == s)
 }
 
-/// Keys results by path, keeping the last of any duplicates; returns the map
-/// and the number of duplicate lines dropped.
-fn index(results: &[ScanResult]) -> (BTreeMap<&PathBuf, Verdict>, usize) {
-    let mut map = BTreeMap::new();
-    let mut dups = 0;
+/// A verdict's total severity order: the worst sorts last.
+fn severity(v: &Verdict) -> (usize, usize, i32, &[(String, i32)]) {
+    (
+        rec_rank(v.recommendation),
+        comp_rank(v.completeness),
+        v.score,
+        &v.signals,
+    )
+}
+
+/// The rows seen for one path.
+struct Group<'a> {
+    path: &'a PathBuf,
+    rows: usize,
+    verdicts: Vec<Verdict>,
+}
+
+/// Keys results by path, independent of row order; returns the map, the
+/// duplicate row count and the paths whose rows differ (§11.1b).
+fn index(results: &[ScanResult]) -> (BTreeMap<&PathBuf, Verdict>, usize, Vec<PathBuf>) {
+    let mut groups: BTreeMap<&Path, Group> = BTreeMap::new();
     for r in results {
-        if map.insert(&r.path, Verdict::of(r)).is_some() {
-            dups += 1;
+        let v = Verdict::of(r);
+        let g = groups.entry(&r.path).or_insert(Group {
+            path: &r.path,
+            rows: 0,
+            verdicts: Vec::new(),
+        });
+        if r.path.as_os_str() < g.path.as_os_str() {
+            g.path = &r.path;
+        }
+        g.rows += 1;
+        if !g.verdicts.contains(&v) {
+            g.verdicts.push(v);
         }
     }
-    (map, dups)
+    let mut map = BTreeMap::new();
+    let mut dups = 0;
+    let mut conflicts = Vec::new();
+    for g in groups.into_values() {
+        dups += g.rows - 1;
+        if g.verdicts.len() > 1 {
+            conflicts.push(g.path.clone());
+        }
+        let worst = g
+            .verdicts
+            .into_iter()
+            .max_by(|x, y| severity(x).cmp(&severity(y)))
+            .expect("a group has a row");
+        map.insert(g.path, worst);
+    }
+    (map, dups, conflicts)
 }
 
 fn rule_counts(map: &BTreeMap<&PathBuf, Verdict>) -> BTreeMap<String, usize> {
@@ -185,13 +233,15 @@ fn rule_counts(map: &BTreeMap<&PathBuf, Verdict>) -> BTreeMap<String, usize> {
 /// Compares `base` against `new` by path. Pure; see the module docs for what
 /// is compared.
 pub fn diff(base: &[ScanResult], new: &[ScanResult]) -> DiffReport {
-    let (b, duplicates_base) = index(base);
-    let (n, duplicates_new) = index(new);
+    let (b, duplicates_base, conflicts_base) = index(base);
+    let (n, duplicates_new, conflicts_new) = index(new);
     let mut report = DiffReport {
         base_files: b.len(),
         new_files: n.len(),
         duplicates_base,
         duplicates_new,
+        conflicts_base,
+        conflicts_new,
         ..Default::default()
     };
 
@@ -282,7 +332,7 @@ pub fn render(r: &DiffReport, all: bool) -> String {
     );
     for (name, d) in [("base", r.duplicates_base), ("new", r.duplicates_new)] {
         if d > 0 {
-            let _ = writeln!(s, "warning: {d} duplicate path(s) in {name}; kept the last");
+            let _ = writeln!(s, "warning: {d} duplicate row(s) in {name}");
         }
     }
     let _ = writeln!(s, "\nrecommendation (base -> new):");
@@ -331,6 +381,22 @@ pub fn render(r: &DiffReport, all: bool) -> String {
         }
         if r.only_base.len() > cap {
             let _ = writeln!(s, "  ... {} more (use --all)", r.only_base.len() - cap);
+        }
+    }
+    for (name, paths) in [("base", &r.conflicts_base), ("new", &r.conflicts_new)] {
+        if paths.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            s,
+            "\nFAIL: {} path(s) with conflicting rows in {name} (the diff uses each one's worst verdict):",
+            paths.len()
+        );
+        for p in paths.iter().take(cap) {
+            let _ = writeln!(s, "  {}", p.display());
+        }
+        if paths.len() > cap {
+            let _ = writeln!(s, "  ... {} more (use --all)", paths.len() - cap);
         }
     }
     for c in r.coverage_lost.iter().take(cap) {

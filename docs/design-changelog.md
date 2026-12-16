@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.129 (2026-12-16):** §11.1b: the corpus diff gate also fails when one path has rows with differing verdicts in either scan (#592). It kept the last row for a duplicated path, and the worker pool writes rows in completion order, so a complete and a partial row for one file passed or failed the gate depending on which finished last. Identical duplicate rows (overlapping roots) still collapse with a warning. For differing rows the report keeps the worst verdict, so its text does not depend on row order either, and lists the path. `corpus compare` and `benign vm compare` gate the same way.
+
+---
+
 **Changelog from v1.128 (2026-12-16):** §13: the install script makes an automatic PATH edit only when it would work (#598). An install directory containing a colon can't be a `PATH` entry, since the colon splits the export line into two entries, yet the script reported the directory added and a new shell couldn't find `navctl`. For such a directory it now edits nothing, whatever `NAV_MODIFY_PATH` says, and ends with the quoted full path to run `navctl` by instead of the bare `navctl scan` footer. The check comes before the "already on `PATH`" match, which could otherwise match two adjacent entries. It also edits only a startup file that `navctl uninstall` could undo: a symlinked `.zshrc`, or a `ZDOTDIR` outside the home, was edited and then silently kept by `uninstall`, whose checks (plain file, not a symlink, inside the home) are unchanged. The installer now requires the file's folder to resolve physically (`cd -P`, so `$HOME/link/..` is judged where it lands) inside the canonical home, and an existing file to be a regular file, not a symlink, owned by the user (stricter than `uninstall`, which checks the owner only under `sudo`); a FIFO is refused instead of blocking the append. It checks again just before appending, in case the file changed while the prompt was open. Otherwise it says why and prints the line. The receipt format and `uninstall` are unchanged.
 
 ---

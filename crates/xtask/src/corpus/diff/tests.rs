@@ -162,13 +162,107 @@ fn signal_set_change_with_same_score() {
     assert!(r.changes.is_empty());
 }
 
+fn partial(path: &str) -> ScanResult {
+    res(
+        path,
+        0,
+        Recommendation::NoAction,
+        ScanCompleteness::Partial,
+        &[],
+    )
+}
+
+/// Diffs `base` against `new`, then with the duplicated side's rows reversed,
+/// asserting the same rendered report; returns the first.
+fn both_orders(base: &[ScanResult], new: &[ScanResult], dups_in_new: bool) -> DiffReport {
+    let flip = |rows: &[ScanResult]| rows.iter().rev().cloned().collect::<Vec<_>>();
+    let (a, b) = if dups_in_new {
+        (diff(base, new), diff(base, &flip(new)))
+    } else {
+        (diff(base, new), diff(&flip(base), new))
+    };
+    assert_eq!(render(&a, true), render(&b, true));
+    a
+}
+
 #[test]
-fn duplicate_paths_keep_last_and_warn() {
-    let r = diff(&[clean("/a", 1), clean("/a", 2)], &[clean("/a", 2)]);
+fn identical_duplicates_collapse() {
+    let r = diff(&[clean("/a", 1), clean("/a", 1)], &[clean("/a", 1)]);
     assert_eq!(r.base_files, 1);
     assert_eq!(r.duplicates_base, 1);
-    assert!(r.changes.is_empty());
-    assert!(render(&r, false).contains("duplicate"));
+    assert!(r.conflicts_base.is_empty());
+    assert!(r.passed());
+    assert!(render(&r, false).contains("warning: 1 duplicate row(s) in base"));
+}
+
+#[test]
+fn completeness_conflict_fails() {
+    let base = [clean("/a", 0)];
+    let r = both_orders(&base, &[clean("/a", 0), partial("/a")], true);
+    assert_eq!(r.conflicts_new, vec![PathBuf::from("/a")]);
+    assert_eq!(r.exit_code(), ExitCode::from(REGRESSION_EXIT));
+    assert!(render(&r, false).contains("FAIL: 1 path(s) with conflicting rows in new"));
+    let r = both_orders(&[clean("/a", 0), partial("/a")], &base, false);
+    assert_eq!(r.conflicts_base, vec![PathBuf::from("/a")]);
+    assert!(!r.passed());
+}
+
+#[test]
+fn score_conflict_fails() {
+    let r = both_orders(&[clean("/a", 1), clean("/a", 2)], &[clean("/a", 2)], false);
+    assert_eq!(r.regressions(), 0);
+    assert_eq!(r.conflicts_base, vec![PathBuf::from("/a")]);
+    assert_eq!(r.exit_code(), ExitCode::from(REGRESSION_EXIT));
+}
+
+#[test]
+fn signal_conflict_fails() {
+    let mk = |id: &str| {
+        res(
+            "/a",
+            2,
+            Recommendation::NoAction,
+            ScanCompleteness::Complete,
+            &[(id, 2)],
+        )
+    };
+    let r = both_orders(&[mk("x")], &[mk("x"), mk("y")], true);
+    assert_eq!(r.conflicts_new, vec![PathBuf::from("/a")]);
+    assert!(!r.passed());
+}
+
+#[test]
+fn mixed_group_stable() {
+    let (a, b) = (clean("/a", 0), partial("/a"));
+    let orders = [
+        [a.clone(), a.clone(), b.clone()],
+        [a.clone(), b.clone(), a.clone()],
+        [b.clone(), a.clone(), a.clone()],
+    ];
+    let texts: Vec<_> = orders
+        .iter()
+        .map(|rows| {
+            let r = diff(&[clean("/a", 0)], rows);
+            assert_eq!(r.duplicates_new, 2);
+            assert_eq!(r.conflicts_new, vec![PathBuf::from("/a")]);
+            assert_eq!(r.changes[0].new.completeness, ScanCompleteness::Partial);
+            render(&r, true)
+        })
+        .collect();
+    assert!(texts.iter().all(|t| *t == texts[0]));
+    assert!(texts[0].contains("warning: 2 duplicate row(s) in new"));
+    let r = diff(&[clean("/a", 0)], &[a, b]);
+    assert!(render(&r, false).contains("warning: 1 duplicate row(s) in new"));
+}
+
+#[test]
+fn path_spelling_stable() {
+    let r = both_orders(
+        &[clean("/a/./b", 0), partial("/a/b")],
+        &[clean("/a/b", 0)],
+        false,
+    );
+    assert_eq!(r.conflicts_base, vec![PathBuf::from("/a/./b")]);
 }
 
 #[test]
