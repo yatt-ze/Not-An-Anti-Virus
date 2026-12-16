@@ -209,3 +209,21 @@ fn unreadable_file_unavailable() {
     assert_eq!(paths(&p), vec![(t.0.join("d/f0"), false)]);
     assert_eq!(p.unavailable, vec![locked]);
 }
+
+#[test]
+fn unsearchable_root_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    t.files("ok", 1);
+    t.files("locked/sub", 1);
+    let locked = t.0.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o400)).unwrap();
+    let searchable = fs::metadata(locked.join("sub")).is_ok();
+    let p = plan(&[t.0.join("ok"), locked.clone()], 3);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if searchable {
+        return; // running as root
+    }
+    assert_eq!(paths(&p), vec![(t.0.join("ok"), true)]);
+    assert_eq!(p.unavailable, vec![locked]);
+}

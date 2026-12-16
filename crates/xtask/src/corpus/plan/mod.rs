@@ -26,7 +26,7 @@ pub struct Plan {
     /// Human-readable notes: skipped roots/dirs, oversize bundles.
     pub notes: Vec<String>,
     /// Roots that are missing, neither file nor directory, or cannot be
-    /// read or listed. Each also has a note giving the reason.
+    /// read, listed or searched. Each also has a note giving the reason.
     pub unavailable: Vec<PathBuf>,
     /// Let navctl mount disk images; false passes `--no-mount` (#347).
     pub mount_images: bool,
@@ -85,7 +85,11 @@ fn plan_with(roots: &[PathBuf], limits: Limits) -> Plan {
                 }),
                 Err(e) => plan.skip_root(root, e),
             },
-            Ok(m) if m.is_dir() => plan_dir(root, limits, &mut plan, true),
+            // Stat through the root so a listable but unsearchable one fails.
+            Ok(m) if m.is_dir() => match fs::metadata(root.join(".")) {
+                Ok(_) => plan_dir(root, limits, &mut plan, true),
+                Err(e) => plan.skip_root(root, e),
+            },
             Ok(_) => plan.skip_root(root, "not a file or directory"),
             Err(e) => plan.skip_root(root, e),
         }
@@ -191,11 +195,11 @@ fn measure(dir: &Path, limits: Limits, strict: bool) -> io::Result<Size> {
     let mut size = Size::default();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let entries = if strict && d == dir {
-            all_entries(fs::read_dir(&d)?)?
+        let entries: Box<dyn Iterator<Item = fs::DirEntry>> = if strict && d == dir {
+            Box::new(all_entries(fs::read_dir(&d)?)?.into_iter())
         } else {
             let Ok(rd) = fs::read_dir(&d) else { continue };
-            rd.filter_map(Result::ok).collect()
+            Box::new(rd.filter_map(Result::ok))
         };
         for entry in entries {
             let Ok(ft) = entry.file_type() else { continue };
