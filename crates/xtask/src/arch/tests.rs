@@ -936,6 +936,17 @@ fn path_attr() {
     }
     let alias = "use std as s;\nuse std::mem as t;\nfn f() { s::concat!(\"a\"); s::mem::drop(1); t::include(); }\n";
     assert!(run_on(&[(TARGET, alias)]).is_empty());
+    // Through an alias the token fallback reads from the macro body.
+    let body = "macro_rules! m { ($x:expr) => {{ use std as s; ($x, s::include!(\"x.inc\")) }} }\n";
+    assert_eq!(diags(&[(TARGET, body)], TARGET), [unsupported]);
+    let body = "macro_rules! m { ($x:expr) => {{ use std as s; ($x, s::concat!(\"a\")) }} }\n";
+    assert!(run_on(&[(TARGET, body)]).is_empty());
+    let pick =
+        "macro_rules! m { ($x:expr) => {{ use crate::rules as r; ($x, r::default_ruleset()) }} }\n";
+    assert_eq!(
+        edges(&[(TARGET, pick)]),
+        [pair("crate::rules", BY_NAME), pair(PICK, PICKS)].into()
+    );
     let concat = "macro_rules! m { ($x:expr) => { ($x, concat!(\"a\"), include) } }\n";
     assert!(run_on(&[(TARGET, concat)]).is_empty());
     let other = "use std::println as say;\nfn f() { say!(\"x\"); std::concat!(\"a\"); }\n";
@@ -972,6 +983,12 @@ fn root_unsupported() {
         unlayered("use std as s;\ns::include!(\"o.rs\");\n"),
         [pair("crate", resolve::UNSUPPORTED)]
     );
+    let (include, concat) = (
+        "macro_rules! m { ($x:expr) => {{ use core as s; ($x, s::include!(\"o.rs\")) }} }\n",
+        "macro_rules! m { ($x:expr) => {{ use core as s; ($x, s::concat!(\"o\")) }} }\n",
+    );
+    assert_eq!(unlayered(include), [pair("crate", resolve::UNSUPPORTED)]);
+    assert!(unlayered(concat).is_empty());
     assert!(unlayered("pub use engine::context::ScanContext;\npub use rules::*;\n").is_empty());
 }
 

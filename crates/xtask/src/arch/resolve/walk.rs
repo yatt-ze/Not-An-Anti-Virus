@@ -91,6 +91,14 @@ impl Walker<'_> {
         res
     }
 
+    /// Binds `name` to the import of `path` in the innermost frame, as a
+    /// conditional candidate: the token scan does not track blocks.
+    pub(super) fn bind_use(&mut self, name: String, path: Vec<String>) {
+        if let Some(frame) = self.locals.last_mut() {
+            frame.bind(name, Kind::Use(path), true, false);
+        }
+    }
+
     pub(super) fn diag(&mut self, path: Vec<String>, line: usize) {
         self.refs.push(Ref {
             line,
