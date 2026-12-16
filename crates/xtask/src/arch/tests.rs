@@ -1190,6 +1190,20 @@ fn hidden_picks() {
         .iter()
         .all(|(t, r)| t.ends_with("pick via crate::rules::default_ruleset") && *r == PICKS));
     assert!(run_on(&[SCAN_PICK, (TARGET, &local("f"))]).is_empty());
+    // Also inside a macro body parsed as code: a block in an argument, the
+    // body's own statements or items, and a macro_rules transcriber.
+    let inner = "mod local { pub(crate) use crate::engine::scan as api; }";
+    for (call, want) in [("pick", 1), ("f", 0)] {
+        for src in [
+            format!("fn f() {{ let _ = vec![{{ {inner} local::api::{call}() }}]; }}\n"),
+            format!("fn f() {{ m! {{ {inner} local::api::{call}(); }} }}\n"),
+            format!("m! {{ {inner} fn g() {{ local::api::{call}(); }} }}\n"),
+            format!("macro_rules! m {{ () => {{ {inner} local::api::{call}(); }} }}\n"),
+        ] {
+            let got = edges(&[SCAN_PICK, (TARGET, &src)]);
+            assert_eq!(got.len(), want, "{src}: {got:?}");
+        }
+    }
     let up = "fn f() { mod local { pub(crate) use super::pick; } local::pick(); }\n\
               use crate::engine::scan::pick;\n";
     // `super` inside it is the enclosing module.

@@ -84,15 +84,19 @@ pub(super) fn body(w: &mut Walker, ts: TokenStream) {
         }
         Some(Parsed::Stmts(stmts)) => {
             w.route = Route::Macro;
-            let frame = collect::frame(stmts.iter().filter_map(|s| match s {
-                Stmt::Item(i) => Some(i),
-                _ => None,
-            }));
+            let items: Vec<_> = stmts
+                .iter()
+                .filter_map(|s| match s {
+                    Stmt::Item(i) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            let frame = w.local_frame(&items);
             w.scoped_always(frame, |w| stmts.iter().for_each(|s| w.visit_stmt(s)));
         }
         Some(Parsed::File(file)) => {
             w.route = Route::Macro;
-            let frame = collect::frame(file.items.iter());
+            let frame = w.local_frame(&file.items.iter().collect::<Vec<_>>());
             w.scoped_always(frame, |w| file.items.iter().for_each(|i| w.visit_item(i)));
         }
         None => {

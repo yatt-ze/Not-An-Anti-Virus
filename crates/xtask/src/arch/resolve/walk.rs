@@ -102,6 +102,27 @@ impl Walker<'_> {
         self.krate.is_module(&path).then_some(path)
     }
 
+    /// The local frame `items` (of a block or macro body) make, where a
+    /// block-local module's name imports its collected module.
+    pub(super) fn local_frame(&self, items: &[&Item]) -> Frame {
+        let mut frame = collect::frame(items.iter().copied());
+        for item in items {
+            if let Item::Mod(m) = item {
+                if let Some(path) = self.block_module(m) {
+                    let binds = frame.named.entry(m.ident.unraw().to_string()).or_default();
+                    binds.retain(|b| !matches!(b.kind, Kind::Module));
+                    let target = std::iter::once("crate".to_string()).chain(path).collect();
+                    binds.push(Bind {
+                        kind: Kind::Use(target),
+                        cond: collect::conditional(&m.attrs),
+                        vis: Vis::Up(0),
+                    });
+                }
+            }
+        }
+        frame
+    }
+
     pub(super) fn diag(&mut self, path: Vec<String>, line: usize) {
         self.refs.push(Ref {
             line,
@@ -424,25 +445,15 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_block(&mut self, b: &'ast Block) {
-        let mut frame = collect::frame(b.stmts.iter().filter_map(|s| match s {
-            Stmt::Item(i) => Some(i),
-            _ => None,
-        }));
-        // A block-local module's name imports its collected module.
-        for s in &b.stmts {
-            if let Stmt::Item(Item::Mod(m)) = s {
-                if let Some(path) = self.block_module(m) {
-                    let binds = frame.named.entry(m.ident.unraw().to_string()).or_default();
-                    binds.retain(|b| !matches!(b.kind, Kind::Module));
-                    let target = std::iter::once("crate".to_string()).chain(path).collect();
-                    binds.push(Bind {
-                        kind: Kind::Use(target),
-                        cond: collect::conditional(&m.attrs),
-                        vis: Vis::Up(0),
-                    });
-                }
-            }
-        }
+        let items: Vec<&Item> = b
+            .stmts
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Item(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        let mut frame = self.local_frame(&items);
         self.nested += 1;
         let depth = self.locals.len();
         self.krate.number(&mut frame);

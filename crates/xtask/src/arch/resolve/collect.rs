@@ -11,6 +11,7 @@ use syn::{
     Attribute, Block, Expr, Fields, ForeignItem, Item, ItemMod, Meta, Token, UseTree, Visibility,
 };
 
+use super::tokens::{self, Parsed};
 use super::{Bind, Frame, Glob, Kind, Vis, MACRO, TYPE, VALUE};
 
 /// The module path segment of an inline `mod` declared inside a block: its
@@ -20,20 +21,22 @@ pub(super) fn block_segment(m: &ItemMod) -> String {
     format!("{}#{}:{}", ident(&m.ident), at.line, at.column)
 }
 
-/// Collects the inline modules declared inside blocks of module `module`'s
-/// `items` (at any depth) into `mods`, each under its `block_segment` path.
+/// Collects the inline modules declared inside blocks or macro bodies of
+/// module `module`'s `items` (at any depth) into `mods`, each under its
+/// `block_segment` path. Macro bodies are parsed as `tokens::body` does.
 pub(super) fn block_modules(
     mods: &mut BTreeMap<Vec<String>, Frame>,
     module: &[String],
     items: &[Item],
     exported: &mut Vec<(String, Vec<String>)>,
 ) {
-    struct Finder<'a> {
+    struct Finder<'m> {
         module: Vec<String>,
         depth: usize,
-        out: Vec<(Vec<String>, &'a [Item])>,
+        mods: &'m mut BTreeMap<Vec<String>, Frame>,
+        exported: &'m mut Vec<(String, Vec<String>)>,
     }
-    impl<'a> Visit<'a> for Finder<'a> {
+    impl<'a> Visit<'a> for Finder<'_> {
         fn visit_item(&mut self, i: &'a Item) {
             if !skipped(item_attrs(i)) {
                 visit::visit_item(self, i);
@@ -50,7 +53,7 @@ pub(super) fn block_modules(
                 ident(&m.ident)
             });
             if block {
-                self.out.push((self.module.clone(), items));
+                self::module(self.mods, &self.module, items, self.exported);
             }
             let depth = std::mem::replace(&mut self.depth, 0);
             items.iter().for_each(|i| self.visit_item(i));
@@ -62,16 +65,31 @@ pub(super) fn block_modules(
             visit::visit_block(self, b);
             self.depth -= 1;
         }
+        fn visit_macro(&mut self, m: &'a syn::Macro) {
+            let bodies = if m.path.is_ident("macro_rules") {
+                tokens::arms(&m.tokens).unwrap_or_default()
+            } else {
+                vec![m.tokens.clone()]
+            };
+            self.depth += 1;
+            for ts in &bodies {
+                match tokens::parse(ts) {
+                    Some(Parsed::Exprs(e)) => e.iter().for_each(|e| self.visit_expr(e)),
+                    Some(Parsed::Stmts(s)) => s.iter().for_each(|s| self.visit_stmt(s)),
+                    Some(Parsed::File(f)) => f.items.iter().for_each(|i| self.visit_item(i)),
+                    None => {}
+                }
+            }
+            self.depth -= 1;
+        }
     }
     let mut finder = Finder {
         module: module.to_vec(),
         depth: 0,
-        out: Vec::new(),
+        mods,
+        exported,
     };
     items.iter().for_each(|i| finder.visit_item(i));
-    for (path, items) in finder.out {
-        self::module(mods, &path, items, exported);
-    }
 }
 
 /// The modules a file declares.
