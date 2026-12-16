@@ -915,15 +915,24 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
     fn second_shell_zdotdir() {
         let fx = Fx::new("2zdot");
         fx.release(ARM);
-        let z = fx.root.join("z dot");
+        let z = fx.home.join("z dot");
         fs::create_dir_all(&z).unwrap();
         expect_ok(&run(&mut bash(&fx)));
-        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1").env("ZDOTDIR", &z));
-        expect_ok(&o);
-        let how = format!("Add this line to {}:", z.join(".zshrc").display());
-        assert!(out(&o).contains(&how), "{}", out(&o));
-        assert!(!z.join(".zshrc").exists());
-        assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        for modify in ["1", "0"] {
+            let o = run(zsh(&fx).env("NAV_MODIFY_PATH", modify).env("ZDOTDIR", &z));
+            expect_ok(&o);
+            assert!(
+                out(&o).contains("Add this line to ~/z dot/.zshrc:"),
+                "{}",
+                out(&o)
+            );
+            assert!(!z.join(".zshrc").exists());
+            assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        }
+        if cfg!(debug_assertions) {
+            uninstall(&fx);
+            assert_eq!(fs::read_to_string(bash_rc(&fx)).unwrap(), "");
+        }
     }
 
     /// A zsh reinstall under another ZDOTDIR keeps the first zsh edit.
@@ -931,13 +940,16 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
     fn zdotdir_moved() {
         let fx = Fx::new("2move");
         fx.release(ARM);
-        let z = fx.root.join("z dot");
+        let z = fx.home.join("z dot");
         fs::create_dir_all(&z).unwrap();
         expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
         let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1").env("ZDOTDIR", &z));
         expect_ok(&o);
-        let how = format!("Add this line to {}:", z.join(".zshrc").display());
-        assert!(out(&o).contains(&how), "{}", out(&o));
+        assert!(
+            out(&o).contains("Add this line to ~/z dot/.zshrc:"),
+            "{}",
+            out(&o)
+        );
         assert!(!z.join(".zshrc").exists());
         assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
         assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));

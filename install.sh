@@ -367,9 +367,9 @@ keep_prev_edit() {
         return
     fi
     if [ "$PREV_STATE" = held ]; then
-        note "An earlier install added $(pretty "$1") to PATH in $(pretty "$PREV_PATH_EDIT")"
+        note "An earlier install added $(pretty "$1") to PATH in $(pretty "$PREV_PATH_EDIT"); not editing a second file"
     else
-        note "Couldn't check the PATH line an earlier install added to $(pretty "$PREV_PATH_EDIT")"
+        note "Couldn't check the PATH line an earlier install added to $(pretty "$PREV_PATH_EDIT"); not editing a second file"
     fi
     path_hint "$1" nointro "$2"
 }
@@ -389,7 +389,7 @@ offer_path() {
         *) _rc= ;;
     esac
     if [ -z "$_rc" ] || [ "$_mode" = 0 ]; then
-        path_hint "$1"
+        path_hint "$1" "" "$_rc"
         return
     fi
     path_value "$1"
@@ -424,18 +424,18 @@ offer_path() {
             printf '\n'
         fi
     else
-        path_hint "$1"
+        path_hint "$1" "" "$_rc"
         return
     fi
     if [ -z "$_yes" ]; then
-        path_hint "$1" nointro
+        path_hint "$1" nointro "$_rc"
     elif append_block "$_rc" "$_export"; then
         step "Added $(pretty "$1") to PATH in $(pretty "$_rc")"
         printf 'Open a new terminal to start using navctl.\n\n'
         PATH_EDIT=$_rc
     else
         note "Couldn't change $(pretty "$_rc")"
-        if [ -n "$_asked" ]; then path_hint "$1" nointro; else path_hint "$1"; fi
+        if [ -n "$_asked" ]; then path_hint "$1" nointro "$_rc"; else path_hint "$1" "" "$_rc"; fi
     fi
 }
 
