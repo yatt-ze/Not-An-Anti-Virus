@@ -5,7 +5,8 @@
 //! and parameter shadowing, `extern crate self`, precise-capture bounds,
 //! re-exports followed through any module, and macro bodies (parsed as code,
 //! else read token by token). Not checked: macro expansion, method calls,
-//! data flow through wrapper functions. `#[path]` and `include!` are rejected.
+//! data flow through wrapper functions, members of modules declared inside
+//! a block. `#[path]` and `include!` are rejected.
 
 mod resolve;
 #[cfg(test)]
