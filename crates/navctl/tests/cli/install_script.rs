@@ -1293,16 +1293,26 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
     }
 
     /// A startup file owned by someone else is refused: a hard link to a
-    /// root-owned file the user can't write (skipped if the link fails).
+    /// root-owned file. Skipped unless the link is foreign-owned and can't be
+    /// opened for writing, so the host's file can never be changed.
     #[test]
     fn foreign_rc() {
+        use std::os::unix::fs::MetadataExt;
         let fx = Fx::new("rcowner");
         fx.release(ARM);
-        if common::is_root() || fs::hard_link("/private/etc/hosts", rc(&fx)).is_err() {
+        if fs::hard_link("/private/etc/hosts", rc(&fx)).is_err() {
             return;
         }
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let foreign = fs::metadata(rc(&fx)).unwrap().uid() != me;
+        if !foreign || fs::OpenOptions::new().append(true).open(rc(&fx)).is_ok() {
+            return;
+        }
+        let before = fs::read(rc(&fx)).unwrap();
         let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
         not_edited(&fx, &o, "~/.zshrc", "it belongs to another user");
+        assert_eq!(fs::read(rc(&fx)).unwrap(), before);
     }
 
     #[test]
