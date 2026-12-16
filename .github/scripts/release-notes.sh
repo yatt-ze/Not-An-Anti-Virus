@@ -7,7 +7,10 @@ set -euo pipefail
 notes=$(awk '{ sub(/\r$/, "") }
   /^## / { on = ($0 ~ /^## Changes[ \t]*$/); next }
   on && tolower($0) !~ /^[-* \t]*(close[sd]?|fix(e[sd])?|resolve[sd]?):?[ \t]+#[0-9]+[ \t]*$/'
-  echo .)
+  rc=$?
+  echo .
+  exit "$rc"
+)
 notes=${notes%.}
 grep -q '[^[:space:]]' <<<"$notes" || exit 1
 printf '%s' "$notes"

@@ -5,7 +5,7 @@ script="$(cd "$(dirname "$0")" && pwd)/release-notes.sh"
 fails=0
 
 # expect NAME STATUS WANT BODY: runs the script on BODY; checks the exit status
-# and, when it is 0, that stdout is exactly WANT.
+# and that stdout is exactly WANT (empty when the status is nonzero).
 expect() {
   set +e
   got=$(
@@ -17,7 +17,7 @@ expect() {
   status=$?
   set -e
   got=${got%.}
-  if [ "$status" != "$2" ] || { [ "$2" = 0 ] && [ "$got" != "$3" ]; }; then
+  if [ "$status" != "$2" ] || [ "$got" != "$3" ]; then
     echo "FAIL $1: exit $status, want $2; got:"
     printf '%s' "$got" | sed 's/^/  | /'
     fails=$((fails + 1))
@@ -32,6 +32,11 @@ expect crlf 0 $'- kept\n' $'## Changes\r\n- kept\r\nCloses #3\r\n'
 expect only-fixes 1 '' $'## Changes\nFixes #1\nCloses #2\n'
 # #604: every spelling staging-issues.sh reads is bookkeeping.
 expect spellings 1 '' $'## Changes\nFixes #1\nResolved #2\nFIXES #3\nFixes: #4\n'
+for kw in close closes closed fix fixes fixed resolve resolves resolved; do
+  expect "keyword-$kw" 1 '' $'## Changes\n'"$kw"$' #1\n'
+done
+expect prose-after-ref 0 $'Fixes #123 by retrying the lookup\n' \
+  $'## Changes\nFixes #123 by retrying the lookup\nFixes #124\n'
 expect mixed 0 $'- Faster zip scans (#612)\n- fixes a hang in #5 handling\nFixes #1, #2\n' \
   $'## Changes\n- Faster zip scans (#612)\nClosed #7\n* ReSoLvEs\t#8\n- fixes a hang in #5 handling\nFixes #1, #2\nfix:  #9 \n'
 expect no-section 1 '' $'## Summary\n- a change\n'
