@@ -193,3 +193,19 @@ fn file_root_is_a_single_file_chunk() {
     let p = plan(&[t.0.join("d/f0")], 3);
     assert_eq!(paths(&p), vec![(t.0.join("d/f0"), false)]);
 }
+
+#[test]
+fn unreadable_file_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    t.files("d", 2);
+    let locked = t.0.join("d/f1");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::File::open(&locked).is_ok();
+    let p = plan(&[t.0.join("d/f0"), locked.clone()], 3);
+    if readable {
+        return; // running as root
+    }
+    assert_eq!(paths(&p), vec![(t.0.join("d/f0"), false)]);
+    assert_eq!(p.unavailable, vec![locked]);
+}

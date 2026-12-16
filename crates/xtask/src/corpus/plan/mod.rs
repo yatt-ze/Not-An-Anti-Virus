@@ -26,7 +26,7 @@ pub struct Plan {
     /// Human-readable notes: skipped roots/dirs, oversize bundles.
     pub notes: Vec<String>,
     /// Roots that are missing, neither file nor directory, or cannot be
-    /// listed. Each also has a note giving the reason.
+    /// read or listed. Each also has a note giving the reason.
     pub unavailable: Vec<PathBuf>,
     /// Let navctl mount disk images; false passes `--no-mount` (#347).
     pub mount_images: bool,
@@ -78,10 +78,13 @@ fn plan_with(roots: &[PathBuf], limits: Limits) -> Plan {
     let mut plan = Plan::default();
     for root in roots {
         match fs::metadata(root) {
-            Ok(m) if m.is_file() => plan.chunks.push(Chunk {
-                path: root.clone(),
-                recursive: false,
-            }),
+            Ok(m) if m.is_file() => match fs::File::open(root) {
+                Ok(_) => plan.chunks.push(Chunk {
+                    path: root.clone(),
+                    recursive: false,
+                }),
+                Err(e) => plan.skip_root(root, e),
+            },
             Ok(m) if m.is_dir() => plan_dir(root, limits, &mut plan, true),
             Ok(_) => plan.skip_root(root, "not a file or directory"),
             Err(e) => plan.skip_root(root, e),
