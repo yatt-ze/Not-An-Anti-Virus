@@ -380,7 +380,8 @@ fn test_only_code() {
     }
 }
 
-/// A macro's `$a` use-tree leaf is skipped, and the rest of the group read.
+/// A macro's `$a` use-tree leaf counts as its module prefix, binding
+/// nothing, and the rest of the group is read.
 #[test]
 fn macro_use_group() {
     let src = "macro_rules! m { () => { use crate::model::{$a, A}; } }\nuse crate::model::Own;\n";
@@ -391,10 +392,20 @@ fn macro_use_group() {
     assert_eq!(
         got,
         [
+            ("crate::model".to_string(), Route::Tokens),
             ("crate::model::A".to_string(), Route::Tokens),
             ("crate::model::Own".to_string(), Route::Code)
         ]
     );
+    // A group of only metavariables still names its module.
+    let zip = "formats/zip/mod.rs";
+    let group = |module: &str| {
+        format!("macro_rules! expose {{ ($a:ident, $b:ident) => {{ pub use {module}::{{$a, $b}}; }} }}\n")
+    };
+    let got = run_on(&[(zip, &group("crate::engine::context"))]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].target, "crate::engine::context");
+    assert!(run_on(&[(zip, &group("crate::model"))]).is_empty());
 }
 
 /// `as $name` in a macro body's use group is a rename, not another leaf.

@@ -377,7 +377,12 @@ fn use_tree(toks: &[TokenTree], mut i: usize, prefix: &[String], out: &mut Vec<U
                         i += 2;
                     }
                 } else {
-                    return i + 2; // a metavariable leaf: not a crate path
+                    // A metavariable leaf: its module prefix is still a
+                    // dependency, but it binds no known name.
+                    if path.iter().any(|s| s != "::") {
+                        out.push((path, None, false));
+                    }
+                    return i + 2;
                 }
             }
             Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
