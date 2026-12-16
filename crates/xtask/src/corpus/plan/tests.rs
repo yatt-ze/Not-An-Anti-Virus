@@ -110,7 +110,7 @@ fn symlinks_are_skipped_mid_walk_but_followed_as_root() {
         files: 100,
         bytes: u64::MAX,
     };
-    assert_eq!(measure(&top, roomy).unwrap().files, 1);
+    assert_eq!(measure(&top, roomy, false).unwrap().files, 1);
     let p = plan(std::slice::from_ref(&top), 100);
     assert_eq!(paths(&p), vec![(top.clone(), true)]);
     let split = plan(std::slice::from_ref(&top), 1);

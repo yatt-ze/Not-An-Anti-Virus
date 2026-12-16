@@ -106,10 +106,9 @@ fn all_entries<T>(it: impl Iterator<Item = io::Result<T>>) -> io::Result<Vec<T>>
 /// Plans `dir`. A listing error on a root makes it unavailable; below the
 /// root it is only a note.
 fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan, is_root: bool) {
-    let size = match measure(dir, limits) {
+    let size = match measure(dir, limits, is_root) {
         Ok(size) => size,
-        Err(e) if is_root => return plan.skip_root(dir, e),
-        Err(_) => Size::default(),
+        Err(e) => return plan.skip_root(dir, e),
     };
     if BundleLayout::detect(dir).is_some() {
         if !limits.fits(size) {
@@ -182,13 +181,14 @@ fn plan_dir(dir: &Path, limits: Limits, plan: &mut Plan, is_root: bool) {
 }
 
 /// Regular files under `dir` and their charged bytes (symlinks not
-/// followed); stops early once `limits` no longer fit. Errors only if `dir`
-/// itself cannot be listed; unreadable subdirectories are skipped.
-fn measure(dir: &Path, limits: Limits) -> io::Result<Size> {
+/// followed); stops early once `limits` no longer fit. If `strict`, errors
+/// when `dir` itself cannot be fully listed; unreadable entries and
+/// subdirectories are otherwise skipped.
+fn measure(dir: &Path, limits: Limits, strict: bool) -> io::Result<Size> {
     let mut size = Size::default();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let entries = if d == dir {
+        let entries = if strict && d == dir {
             all_entries(fs::read_dir(&d)?)?
         } else {
             let Ok(rd) = fs::read_dir(&d) else { continue };
