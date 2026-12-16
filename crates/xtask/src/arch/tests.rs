@@ -1153,6 +1153,17 @@ fn extern_prelude() {
         edges(&[lib, (TARGET, conditional)]),
         [pair(PICK, PICKS)].into()
     );
+    let alt = "mod alt { pub mod nav { pub mod rules { pub fn default_ruleset() {} } } }\n";
+    let cond_glob = format!(
+        "{alt}#[cfg(target_os = \"linux\")] use self::alt::*;\n\
+         #[cfg(target_os = \"macos\")] fn f() {{ nav::rules::default_ruleset(); }}\n"
+    );
+    assert_eq!(
+        edges(&[lib, (TARGET, &cond_glob)]),
+        [pair(PICK, PICKS)].into()
+    );
+    let glob = format!("{alt}use self::alt::*;\nfn f() {{ nav::rules::default_ruleset(); }}\n");
+    assert!(run_on(&[lib, (TARGET, &glob)]).is_empty());
     for src in shadows {
         assert!(run_on(&[lib, (TARGET, src)]).is_empty(), "{src}");
     }

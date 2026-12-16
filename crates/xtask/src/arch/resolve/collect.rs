@@ -150,6 +150,7 @@ pub(super) fn frame<'a>(items: impl Iterator<Item = &'a Item>) -> Frame {
                         _ if leaf.glob => f.globs.push(Glob {
                             path: leaf.path,
                             public: vis,
+                            cond,
                             line: leaf.line,
                         }),
                         Some(name) => f.bind(name, Kind::Use(leaf.path), cond, vis),

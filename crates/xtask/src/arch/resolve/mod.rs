@@ -53,6 +53,8 @@ struct Bind {
 struct Glob {
     path: Vec<String>,
     public: bool,
+    /// Under `cfg`/`cfg_attr`: adds candidates, hides nothing.
+    cond: bool,
     line: usize,
 }
 
@@ -389,7 +391,7 @@ impl Crate {
     /// First segment `n` looked up through the scope's frames, innermost
     /// first. Unconditional bindings hide outer and glob candidates in the
     /// namespaces they occupy. Also returns whether an unconditional binding
-    /// or a glob may take the type namespace (and so hide the extern prelude).
+    /// or glob may take the type namespace (and so hide the extern prelude).
     fn lookup_scope(&self, scope: Scope, n: &str, st: &mut State) -> (Vec<Res>, bool) {
         let mut out = Vec::new();
         let mut type_bound = false;
@@ -440,14 +442,14 @@ impl Crate {
             }
             blocked |= here;
             let importer = scope.module;
-            for gi in 0..frame.globs.len() {
+            for (gi, g) in frame.globs.iter().enumerate() {
                 for q in self.glob_modules(inner, &key, gi) {
                     let sub = self.glob_lookup(&q, n, vec![q.clone()], importer, st);
                     let sub: Vec<_> = sub
                         .into_iter()
                         .filter(|r| visible_ns(r.ns, blocked))
                         .collect();
-                    type_bound |= sub.iter().any(|r| r.ns == 0 || r.ns & TYPE != 0);
+                    type_bound |= !g.cond && sub.iter().any(|r| r.ns == 0 || r.ns & TYPE != 0);
                     out.extend(sub);
                 }
             }
