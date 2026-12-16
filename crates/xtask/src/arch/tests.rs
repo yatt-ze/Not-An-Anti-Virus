@@ -1312,18 +1312,44 @@ fn extern_prelude() {
     // A glob whose own path is reached conditionally.
     let modules = "mod linux { pub mod nav { pub mod rules { pub fn default_ruleset() {} } } }\n\
                    mod mac {}\n";
-    let cond_path = format!(
-        "{modules}#[cfg(target_os = \"linux\")] use self::linux as alt;\n\
-         #[cfg(target_os = \"macos\")] use self::mac as alt;\nuse self::alt::*;\n\
+    for glob in ["self::alt::*", "alt::*"] {
+        let cond_path = format!(
+            "{modules}#[cfg(target_os = \"linux\")] use self::linux as alt;\n\
+             #[cfg(target_os = \"macos\")] use self::mac as alt;\nuse {glob};\n\
+             #[cfg(target_os = \"macos\")] fn f() {{ nav::rules::default_ruleset(); }}\n"
+        );
+        assert_eq!(
+            edges(&[lib, (TARGET, &cond_path)]),
+            [pair(PICK, PICKS)].into(),
+            "{glob}"
+        );
+    }
+    // A glob whose path is found through a conditional glob.
+    let via_glob = format!(
+        "{modules}mod outer {{ pub use super::linux as alt; }}\n\
+         #[cfg(target_os = \"linux\")] use self::outer::*;\nuse alt::*;\n\
          #[cfg(target_os = \"macos\")] fn f() {{ nav::rules::default_ruleset(); }}\n"
     );
     assert_eq!(
-        edges(&[lib, (TARGET, &cond_path)]),
+        edges(&[lib, (TARGET, &via_glob)]),
         [pair(PICK, PICKS)].into()
     );
-    let plain =
-        format!("{modules}use self::linux::*;\nfn f() {{ nav::rules::default_ruleset(); }}\n");
-    assert!(run_on(&[lib, (TARGET, &plain)]).is_empty());
+    // A conditional glob in a block.
+    let block_glob = format!(
+        "{modules}fn f() {{ #[cfg(target_os = \"linux\")] use linux::*;\n\
+         nav::rules::default_ruleset(); }}\n"
+    );
+    assert_eq!(
+        edges(&[lib, (TARGET, &block_glob)]),
+        [pair(PICK, PICKS)].into()
+    );
+    for glob in ["self::linux::*", "linux::*"] {
+        let plain = format!("{modules}use {glob};\nfn f() {{ nav::rules::default_ruleset(); }}\n");
+        assert!(run_on(&[lib, (TARGET, &plain)]).is_empty(), "{glob}");
+    }
+    let block_plain =
+        format!("{modules}fn f() {{ use linux::*;\nnav::rules::default_ruleset(); }}\n");
+    assert!(run_on(&[lib, (TARGET, &block_plain)]).is_empty());
     let glob = format!("{alt}use self::alt::*;\nfn f() {{ nav::rules::default_ruleset(); }}\n");
     assert!(run_on(&[lib, (TARGET, &glob)]).is_empty());
     for src in shadows {

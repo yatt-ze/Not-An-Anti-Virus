@@ -477,7 +477,15 @@ impl Crate {
                     here |= ns;
                     type_bound |= found.iter().any(takes_type);
                 }
-                out.extend(found.into_iter().filter(|r| visible_ns(r.ns, blocked)));
+                out.extend(
+                    found
+                        .into_iter()
+                        .filter(|r| visible_ns(r.ns, blocked))
+                        .map(|r| Res {
+                            cond: r.cond || b.cond,
+                            ..r
+                        }),
+                );
             }
             blocked |= here;
             let importer = scope.module;
@@ -488,7 +496,7 @@ impl Crate {
                         .into_iter()
                         .filter(|r| visible_ns(r.ns, blocked))
                         .map(|r| Res {
-                            cond: r.cond || q_cond,
+                            cond: r.cond || g.cond || q_cond,
                             ..r
                         })
                         .collect();
