@@ -7,7 +7,7 @@ use super::{
     fold, has_suffix_component, Member, MemberFacts, LOAD_FROM_RESOURCES_ID,
     LOAD_FROM_RESOURCES_WEIGHT, MAX_RPATH_LOOKUPS,
 };
-use crate::model::{MatchedSignal, SignalCategory};
+use crate::model::MatchedSignal;
 use crate::rules::helpers::signing_summary::SigningKind;
 
 pub(super) fn load_signal(target: &MemberFacts) -> MatchedSignal {
@@ -22,7 +22,7 @@ pub(super) fn load_signal(target: &MemberFacts) -> MatchedSignal {
         id: LOAD_FROM_RESOURCES_ID.to_string(),
         weight: LOAD_FROM_RESOURCES_WEIGHT,
         description,
-        category: SignalCategory::StaticSuspicion,
+        category: super::LOAD_FROM_RESOURCES_CATEGORY,
     }
 }
 

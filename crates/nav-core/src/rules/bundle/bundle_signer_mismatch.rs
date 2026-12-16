@@ -6,7 +6,7 @@ use super::in_nested_app;
 use super::{
     Member, MIN_SIBLINGS, MISMATCH_ID, MISMATCH_WEAK_WEIGHT, MISMATCH_WEIGHT, NO_RUNTIME_BONUS,
 };
-use crate::model::{MatchedSignal, SignalCategory};
+use crate::model::MatchedSignal;
 use crate::rules::helpers::signing_summary::{SigningKind, SigningSummary};
 
 pub(super) enum Mismatch {
@@ -64,7 +64,7 @@ pub(super) fn signer_mismatch(members: &[Member], main: usize) -> Mismatch {
         id: MISMATCH_ID.to_string(),
         weight,
         description,
-        category: SignalCategory::ProvenanceConcern,
+        category: super::MISMATCH_CATEGORY,
     })
 }
 

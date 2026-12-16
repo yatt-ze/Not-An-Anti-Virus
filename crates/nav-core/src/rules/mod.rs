@@ -2,6 +2,7 @@
 
 use crate::engine::context::ScanContext;
 use crate::engine::evaluate::Rule;
+use crate::model::SignalCategory;
 
 pub(crate) mod bundle;
 mod codesign;
@@ -67,6 +68,16 @@ pub fn default_ruleset() -> Vec<Box<dyn Rule>> {
         Box::new(ZipMemberUnsignedRule),
         Box::new(DiskImageRootRule),
     ]
+}
+
+/// Each rule's id and category: the default ruleset in order, then the
+/// bundle rules (§5.8). The other rulesets are subsets of the default one.
+pub fn rule_catalog() -> Vec<(&'static str, SignalCategory)> {
+    default_ruleset()
+        .iter()
+        .map(|rule| (rule.id(), rule.category()))
+        .chain(bundle::RULES)
+        .collect()
 }
 
 /// Rules that make sense against container-extracted content (§6.1): the
