@@ -22,7 +22,10 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
 
-use nav_core::{scan_target, Recommendation, ScanCompleteness, TargetScan};
+use nav_core::{
+    scan_target, BudgetLimit, BudgetLimits, BudgetOutcome, EvidenceConfidence, NotWalked,
+    Recommendation, ScanCompleteness, ScanResult, TargetKind, TargetScan,
+};
 
 fn fixtures_dir(sub: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -86,12 +89,26 @@ fn scan(path: &Path) -> TargetScan {
         .unwrap_or_else(|e| panic!("failed to scan fixture {}: {e}", path.display()))
 }
 
-/// Whether every scanned member was examined in full (§11.8).
+/// Whether every scanned member was examined in full and coverage was whole
+/// (§11.8): [`overall_completeness`] is `Complete`.
 fn is_complete(scan: &TargetScan) -> bool {
-    scan.coverage_complete()
-        && !scan
-            .worst()
-            .is_some_and(|r| r.completeness != ScanCompleteness::Complete)
+    overall_completeness(scan) == ScanCompleteness::Complete
+}
+
+/// The worst per-member completeness, raised to at least `Partial` when
+/// `!scan.coverage_complete()` (§11.8, §11.12). `Complete` for an empty scan
+/// with whole coverage. Independent of which member [`TargetScan::worst`] picks.
+fn overall_completeness(scan: &TargetScan) -> ScanCompleteness {
+    let mut worst = scan
+        .results
+        .iter()
+        .map(|r| r.completeness)
+        .max()
+        .unwrap_or(ScanCompleteness::Complete);
+    if !scan.coverage_complete() {
+        worst = worst.max(ScanCompleteness::Partial);
+    }
+    worst
 }
 
 fn has_signal(scan: &TargetScan) -> bool {
@@ -611,27 +628,6 @@ impl FixtureSnapshot {
     }
 }
 
-/// The worst completeness a fixture's scan actually achieved: the worst
-/// per-file `ScanResult::completeness` across `scan.results` (Indeterminate >
-/// Partial > Complete), degraded to at least `Partial` when
-/// `!scan.coverage_complete()` (a budget ceiling or unreadable subdirectory
-/// cut the target scan short even if every scored file was individually
-/// `Complete`, §11.8/§11.12). `Complete` when nothing was scanned and
-/// coverage was otherwise whole.
-#[cfg(target_os = "macos")]
-fn overall_completeness(scan: &TargetScan) -> ScanCompleteness {
-    let mut worst = scan
-        .results
-        .iter()
-        .map(|r| r.completeness)
-        .max()
-        .unwrap_or(ScanCompleteness::Complete);
-    if !scan.coverage_complete() {
-        worst = worst.max(ScanCompleteness::Partial);
-    }
-    worst
-}
-
 #[cfg(target_os = "macos")]
 fn golden_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -727,4 +723,89 @@ fn golden_snapshot_matches_known_fixtures() {
          commit the result.\n\n{}",
         diffs.join("\n\n")
     );
+}
+
+fn member(name: &str, rec: Recommendation, completeness: ScanCompleteness) -> ScanResult {
+    ScanResult {
+        path: PathBuf::from(name),
+        score: if rec == Recommendation::NoAction {
+            0
+        } else {
+            10
+        },
+        confidence: EvidenceConfidence::Medium,
+        completeness,
+        coverage_gaps: Vec::new(),
+        signals: Vec::new(),
+        recommendation: rec,
+        engine_version: String::new(),
+        evaluated_at: std::time::SystemTime::UNIX_EPOCH,
+    }
+}
+
+fn synthetic(results: Vec<ScanResult>, budget: BudgetOutcome) -> TargetScan {
+    TargetScan {
+        root: PathBuf::from("Synthetic.app"),
+        kind: TargetKind::Bundle,
+        results,
+        primary: None,
+        skipped: Vec::new(),
+        unreadable: Vec::new(),
+        not_walked: NotWalked::default(),
+        budget,
+        bytes_used: 0,
+    }
+}
+
+fn exhausted() -> BudgetOutcome {
+    let mut limits = BudgetLimits::default();
+    limits.insert(BudgetLimit::Files);
+    BudgetOutcome::Exhausted(limits)
+}
+
+/// #596: the incomplete count and the snapshot agree whichever member wins
+/// the verdict, and a finding still outranks an incomplete clean member.
+#[test]
+fn completeness_aggregation() {
+    use Recommendation::{NoAction, Notify};
+    use ScanCompleteness::{Complete, Indeterminate, Partial};
+
+    let notify = || member("a", Notify, Complete);
+    let partial = || member("b", NoAction, Partial);
+    for results in [vec![notify(), partial()], vec![partial(), notify()]] {
+        let scan = synthetic(results, BudgetOutcome::Within);
+        assert_eq!(scan.worst().unwrap().recommendation, Notify);
+        assert_eq!(overall_completeness(&scan), Partial);
+        assert!(!is_complete(&scan));
+    }
+
+    let mixed = vec![
+        member("a", NoAction, Partial),
+        member("b", NoAction, Indeterminate),
+    ];
+    assert_eq!(
+        overall_completeness(&synthetic(mixed, BudgetOutcome::Within)),
+        Indeterminate
+    );
+
+    let lost = synthetic(vec![member("a", NoAction, Indeterminate)], exhausted());
+    assert_eq!(overall_completeness(&lost), Indeterminate);
+    assert!(!is_complete(&lost));
+
+    let empty = synthetic(Vec::new(), BudgetOutcome::Within);
+    assert_eq!(overall_completeness(&empty), Complete);
+    assert!(is_complete(&empty));
+    assert!(!is_noticed(&empty));
+
+    let stopped = synthetic(Vec::new(), exhausted());
+    assert_eq!(overall_completeness(&stopped), Partial);
+    assert_eq!(is_noticed(&stopped), !cfg!(target_os = "macos"));
+
+    let mut unreadable = synthetic(vec![member("a", NoAction, Complete)], BudgetOutcome::Within);
+    unreadable
+        .unreadable
+        .push(PathBuf::from("Synthetic.app/Contents"));
+    assert_eq!(overall_completeness(&unreadable), Partial);
+    assert!(!is_complete(&unreadable));
+    assert_eq!(is_noticed(&unreadable), !cfg!(target_os = "macos"));
 }
