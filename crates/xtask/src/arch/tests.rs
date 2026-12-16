@@ -929,11 +929,20 @@ fn path_attr() {
     ] {
         assert!(diags(&[(TARGET, src)], TARGET).is_empty(), "{src}");
     }
-    let inc = "fn f() { include!(\"x.rs\"); }\n";
-    assert_eq!(
-        diags(&[(TARGET, inc)], TARGET),
-        ["!unsupported: #[path]/include! crate::engine::target"]
-    );
+    for inc in [
+        "fn f() { include!(\"x.rs\"); }\n",
+        "fn f() { r#include!(\"x.rs\"); }\n",
+        "fn f() { let _ = vec![r#include!(\"x.rs\")]; }\n",
+        "macro_rules! m { ($x:expr) => { ($x, r#include!(\"x.inc\")) } }\n",
+    ] {
+        assert_eq!(
+            diags(&[(TARGET, inc)], TARGET),
+            ["!unsupported: #[path]/include! crate::engine::target"],
+            "{inc}"
+        );
+    }
+    let raw_concat = "fn f() { r#concat!(\"a\"); let _ = vec![r#concat!(\"a\")]; }\n";
+    assert!(run_on(&[(TARGET, raw_concat)]).is_empty());
     let unsupported = "!unsupported: #[path]/include! crate::engine::target";
     for src in [
         "fn f() { std::include!(\"x.rs\"); }\n",

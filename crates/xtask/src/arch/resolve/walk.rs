@@ -437,7 +437,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     fn visit_macro(&mut self, m: &'ast Macro) {
         // A bare `include!` names the prelude macro; paths and aliases to
         // `std::include` resolve to UNSUPPORTED.
-        if m.path.segments.len() == 1 && m.path.segments[0].ident == "include" {
+        if m.path.segments.len() == 1 && m.path.segments[0].ident.unraw() == "include" {
             let line = m.path.segments[0].ident.span().start().line;
             self.diag(self.module.clone(), line);
             return;
