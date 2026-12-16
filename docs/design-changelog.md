@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.128 (2026-12-16):** §13: the install script makes an automatic PATH edit only when it would work (#598). An install directory containing a colon can't be a `PATH` entry, since the colon splits the export line into two entries, yet the script reported the directory added and a new shell couldn't find `navctl`. For such a directory it now edits nothing, whatever `NAV_MODIFY_PATH` says, and ends with the quoted full path to run `navctl` by instead of the bare `navctl scan` footer. The check comes before the "already on `PATH`" match, which could otherwise match two adjacent entries.
+
+---
+
 **Changelog from v1.127 (2026-12-16):** §13: the install script makes one automatic PATH edit per managed install (#597). The receipt records one `path_edit`, but a reinstall from the other shell appended a second block and overwrote it, so `navctl uninstall` left the first block behind. While an earlier install's recorded edit is still in its file (the installer's marker line is present), or can't be checked (unreadable file, unsearchable directory, a FIFO, which is never read), the script keeps the receipt and prints the line for the new shell's startup file instead, whatever `NAV_MODIFY_PATH` says. If the marker is confirmed gone, it offers the new edit as before. The receipt format and `uninstall` are unchanged.
 
 ---

@@ -829,6 +829,61 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert!(!fx.receipt().exists());
     }
 
+    /// Output for an install dir with a colon: full-path commands only.
+    fn colon_only(o: &Output, dir: &Path) {
+        expect_ok(o);
+        let text = out(o);
+        let dir = fs::canonicalize(dir).unwrap();
+        let q = format!("'{}/navctl'", dir.display()).replace("it's", r"it'\''s");
+        assert!(text.contains("contains a colon"), "{text}");
+        assert!(text.contains(&format!("Get started: {q} scan ")), "{text}");
+        assert!(text.contains(&format!("({q} --help")), "{text}");
+        for bad in ["export PATH", "fish_add_path", " navctl scan", "[Y/n]"] {
+            assert!(!text.contains(bad), "{bad}: {text}");
+        }
+    }
+
+    /// A dir with a colon can't be a PATH entry: no edit, even when PATH
+    /// holds it as two adjacent entries, and under fish.
+    #[test]
+    fn colon_dir() {
+        let fx = Fx::new("colon");
+        fx.release(ARM);
+        let dir = fx.root.join("it's bin:tools");
+        let adjacent = format!("{}:{}:/usr/bin:/bin", fx.shims.display(), dir.display());
+        for (shell, path) in [
+            ("/bin/zsh", None),
+            ("/bin/zsh", Some(&adjacent)),
+            ("/usr/bin/fish", None),
+        ] {
+            let mut c = fx.cmd();
+            c.env("SHELL", shell)
+                .env("NAV_MODIFY_PATH", "1")
+                .env("NAV_INSTALL_DIR", &dir);
+            if let Some(p) = path {
+                c.env("PATH", p);
+            }
+            colon_only(&run(&mut c), &dir);
+            assert!(dir.join("navctl").exists() && !rc(&fx).exists());
+            assert_eq!(path_edit(&fx), "null");
+        }
+    }
+
+    /// A HOME with a colon spoils the default `$HOME/.local/bin` the same way.
+    #[test]
+    fn colon_home() {
+        let fx = Fx::new("colonhome");
+        fx.release(ARM);
+        let home = fx.root.join("h:ome");
+        fs::create_dir_all(&home).unwrap();
+        let o = run(zsh(&fx)
+            .env("HOME", &home)
+            .env_remove("NAV_INSTALL_DIR")
+            .env("NAV_MODIFY_PATH", "1"));
+        colon_only(&o, &home.join(".local/bin"));
+        assert!(!home.join(".zshrc").exists());
+    }
+
     /// What install.sh wrote (receipt, PATH block) is what `uninstall` removes.
     #[cfg(debug_assertions)]
     #[test]

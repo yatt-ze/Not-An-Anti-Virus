@@ -439,6 +439,14 @@ offer_path() {
     fi
 }
 
+# For install dir $1 containing a colon, which no PATH entry can: prints how to
+# run binary $2 by its full path, in place of the PATH steps and footer.
+colon_hint() {
+    _q="'$(printf '%s' "$2" | sed "s/'/'\\\\''/g")'"
+    printf "%s!%s %s contains a colon, which separates PATH entries, so it can't go on PATH.\n" "$YEL" "$Z" "$(pretty "$1")"
+    printf 'Get started: %s%s scan <file or .app>%s  (%s%s --help%s for more)\n' "$CYN" "$_q" "$Z" "$CYN" "$_q" "$Z"
+}
+
 # Warns when another navctl earlier on PATH would run instead of the one in $1.
 shadow_hint() {
     _first=$(command -v navctl 2>/dev/null) || return 0
@@ -537,6 +545,12 @@ main() {
         result="Updated navctl $PREV_VERSION $ARROW $version"
     fi
     printf '%s%s%s in %s\n\n' "$B" "$result" "$Z" "$(pretty "$canon")"
+    case $dir in
+        *:*)
+            colon_hint "$dir" "$dest"
+            return
+            ;;
+    esac
     case ":${PATH:-}:" in
         *":$dir:"* | *":$canon:"*) shadow_hint "$canon" ;;
         *) offer_path "$dir" ;;

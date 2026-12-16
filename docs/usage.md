@@ -41,7 +41,9 @@ only when run in a terminal; otherwise it prints the line to add yourself.
 The unset default of `NAV_MODIFY_PATH` is that ask-when-interactive behaviour.
 It makes one such edit per install: if an earlier install already edited a
 different startup file, it prints the line for the new one instead, so
-`navctl uninstall` can still remove the first.
+`navctl uninstall` can still remove the first. An install directory whose
+path contains a colon can't go on `PATH`, so the script prints the full
+path to run `navctl` by instead.
 
 ### Build from source
 
