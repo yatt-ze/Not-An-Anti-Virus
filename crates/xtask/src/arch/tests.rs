@@ -908,6 +908,19 @@ fn path_attr() {
             "{src}"
         );
     }
+    // Also in a macro body read token by token.
+    for src in [
+        "macro_rules! m { ($n:ident) => { #[path = \"o.inc\"] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[cfg_attr(unix, path = \"o.inc\")] mod $n; } }\n",
+    ] {
+        assert_eq!(
+            diags(&[(TARGET, src)], TARGET),
+            ["!unsupported: #[path]/include! crate::engine::target"],
+            "{src}"
+        );
+    }
+    let doc = "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n";
+    assert!(run_on(&[(TARGET, doc)]).is_empty());
     // Only an attribute named `path` counts, not the word elsewhere.
     for src in [
         "#[cfg_attr(unix, doc = stringify!(path))]\nmod x;\n",
@@ -1013,6 +1026,12 @@ fn root_unsupported() {
     );
     assert_eq!(unlayered(include), [pair("crate", resolve::UNSUPPORTED)]);
     assert!(unlayered(concat).is_empty());
+    let (path, doc) = (
+        "macro_rules! m { ($n:ident) => { #[path = \"o.inc\"] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n; } }\n",
+    );
+    assert_eq!(unlayered(path), [pair("crate", resolve::UNSUPPORTED)]);
+    assert!(unlayered(doc).is_empty());
     assert!(unlayered("pub use engine::context::ScanContext;\npub use rules::*;\n").is_empty());
 }
 

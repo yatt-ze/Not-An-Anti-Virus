@@ -197,6 +197,16 @@ fn scan(w: &mut Walker, ts: TokenStream) {
     let toks: Vec<TokenTree> = ts.into_iter().collect();
     let mut i = 0;
     while i < toks.len() {
+        if punct(toks.get(i), '#') {
+            let at = i + 1 + usize::from(punct(toks.get(i + 1), '!'));
+            if let Some(TokenTree::Group(g)) = toks.get(at) {
+                let attr: Vec<TokenTree> = g.stream().into_iter().collect();
+                if g.delimiter() == Delimiter::Bracket && collect::sets_path(&attr) {
+                    let module = w.module.clone();
+                    w.diag(module, line(&toks[i]));
+                }
+            }
+        }
         if let TokenTree::Group(g) = &toks[i] {
             scan(w, g.stream());
             i += 1;
