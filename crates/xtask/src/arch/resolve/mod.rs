@@ -128,13 +128,13 @@ pub struct Crate {
     /// Extern-prelude names for the crate itself (`extern crate self as x;`
     /// in lib.rs): `x::..` and `::x::..` name the root from any module.
     extern_self: BTreeSet<String>,
-    /// Modules each glob imports, keyed (frame key, glob index).
+    /// Modules each glob imports, keyed (frame key, glob index): module
+    /// frames settled at load, a block frame's on its first lookup.
     glob_cache: RefCell<BTreeMap<(Segs, usize), Vec<Segs>>>,
-    /// Globs being resolved, outermost first.
-    glob_stack: RefCell<Vec<(Segs, usize)>>,
-    /// Lowest `glob_stack` index a lookup ran into since it was last reset.
-    glob_low: Cell<usize>,
     next_frame: Cell<usize>,
+    /// Calls to `resolve`, for cost bounds in tests.
+    #[cfg(test)]
+    pub resolves: Cell<usize>,
     files: Vec<(PathBuf, Vec<String>, syn::File)>,
 }
 
@@ -161,9 +161,9 @@ impl Crate {
             mods: BTreeMap::new(),
             extern_self: BTreeSet::new(),
             glob_cache: RefCell::new(BTreeMap::new()),
-            glob_stack: RefCell::new(Vec::new()),
-            glob_low: Cell::new(usize::MAX),
             next_frame: Cell::new(1),
+            #[cfg(test)]
+            resolves: Cell::new(0),
             files: Vec::new(),
         };
         let mut exported = Vec::new();
@@ -187,6 +187,22 @@ impl Crate {
             krate.files.push((rel, module, file));
         }
         krate.link(exported);
+        let frames: Vec<_> = krate
+            .mods
+            .iter()
+            .filter(|(_, f)| !f.globs.is_empty())
+            .map(|(m, f)| {
+                (
+                    Scope {
+                        module: m,
+                        locals: &[],
+                    },
+                    m.clone(),
+                    f,
+                )
+            })
+            .collect();
+        krate.settle(&frames);
         Ok(krate)
     }
 
@@ -258,6 +274,8 @@ impl Crate {
         let Some(first) = segs.first() else {
             return Vec::new();
         };
+        #[cfg(test)]
+        self.resolves.set(self.resolves.get() + 1);
         st.depth += 1;
         if st.depth > 64 {
             st.depth -= 1;
@@ -408,8 +426,8 @@ impl Crate {
             }
             blocked |= here;
             let importer = scope.module;
-            for (gi, g) in frame.globs.iter().enumerate() {
-                for q in self.glob_modules(inner, &key, gi, g) {
+            for gi in 0..frame.globs.len() {
+                for q in self.glob_modules(inner, &key, gi) {
                     let sub = self.glob_lookup(&q, n, vec![q.clone()], importer, st);
                     let sub: Vec<_> = sub
                         .into_iter()
@@ -423,38 +441,61 @@ impl Crate {
         (out, type_bound)
     }
 
-    /// Modules glob `g` (index `gi` of the frame keyed `key`) imports.
-    fn glob_modules(&self, scope: Scope, key: &[String], gi: usize, g: &Glob) -> Vec<Vec<String>> {
+    /// Modules glob `gi` of the frame keyed `key` (the last of `scope`'s
+    /// locals, or its module frame) imports.
+    fn glob_modules(&self, scope: Scope, key: &[String], gi: usize) -> Vec<Segs> {
         let k = (key.to_vec(), gi);
-        let modules = |found: Vec<Res>| -> Vec<Vec<String>> {
-            found
-                .into_iter()
-                .filter(|r| r.end == End::Module)
-                .filter_map(|r| r.hops.last().cloned())
-                .collect()
-        };
-        // A frame's glob targets are fixed, so each is resolved once. A
-        // glob already being resolved reads as empty; a result that read one
-        // started before it is incomplete and is not cached.
         if let Some(done) = self.glob_cache.borrow().get(&k) {
             return done.clone();
         }
-        let busy = self.glob_stack.borrow().iter().position(|b| *b == k);
-        if let Some(at) = busy {
-            self.glob_low.set(self.glob_low.get().min(at));
-            return Vec::new();
+        if let Some(frame) = scope.locals.last() {
+            self.settle(&[(scope, key.to_vec(), frame)]);
         }
-        let depth = self.glob_stack.borrow().len();
-        let outer_low = self.glob_low.replace(usize::MAX);
-        self.glob_stack.borrow_mut().push(k.clone());
-        let found = modules(self.resolve(scope, &g.path, &mut State::default()));
-        self.glob_stack.borrow_mut().pop();
-        let low = self.glob_low.get();
-        self.glob_low.set(outer_low.min(low));
-        if low >= depth {
-            self.glob_cache.borrow_mut().insert(k, found.clone());
+        self.glob_cache
+            .borrow()
+            .get(&k)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Resolves the glob targets of `frames` (scope, key, frame) together to
+    /// a fixed point. Each pass reads the targets the table holds, so no glob
+    /// is resolved inside another.
+    fn settle(&self, frames: &[(Scope, Segs, &Frame)]) {
+        let mut total = 0;
+        for (_, key, f) in frames {
+            for gi in 0..f.globs.len() {
+                self.glob_cache
+                    .borrow_mut()
+                    .entry((key.clone(), gi))
+                    .or_default();
+                total += 1;
+            }
         }
-        found
+        for _ in 0..=total {
+            let mut changed = false;
+            for (scope, key, f) in frames {
+                for (gi, g) in f.globs.iter().enumerate() {
+                    let mut found: Vec<Segs> = self
+                        .resolve(*scope, &g.path, &mut State::default())
+                        .into_iter()
+                        .filter(|r| r.end == End::Module)
+                        .filter_map(|r| r.hops.last().cloned())
+                        .collect();
+                    found.sort();
+                    found.dedup();
+                    let mut cache = self.glob_cache.borrow_mut();
+                    let slot = cache.entry((key.clone(), gi)).or_default();
+                    if *slot != found {
+                        *slot = found;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 
     /// `n` through a glob of module `q`, for `importer`: nothing if absent.
@@ -556,7 +597,7 @@ impl Crate {
             if !sees(g.public) {
                 continue;
             }
-            let qs = self.glob_modules(scope, p, gi, g);
+            let qs = self.glob_modules(scope, p, gi);
             opaque |= qs.is_empty();
             for q in qs {
                 let mut via = hops.clone();

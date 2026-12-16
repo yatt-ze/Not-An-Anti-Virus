@@ -1138,8 +1138,8 @@ fn extern_prelude() {
     }
 }
 
-/// Many unrelated globs in one module resolve each bare name without
-/// re-resolving every other glob (no factorial blow-up).
+/// Many unrelated globs, in a module or a block, resolve each bare name
+/// without re-resolving every other glob: resolutions grow linearly.
 #[test]
 fn many_globs() {
     let std: String = [
@@ -1165,6 +1165,22 @@ fn many_globs() {
     assert_eq!(edges(&[SCAN_PICK, (TARGET, &module)]), want);
     let block = format!("fn f() {{\n{globs}{calls}    pick();\n    x();\n    b();\n}}\n");
     assert_eq!(edges(&[SCAN_PICK, (TARGET, &block)]), want);
+    // Resolutions grow linearly with the number of bare-path globs.
+    let cost = |n: usize, block: bool| {
+        let globs: String = (0..n).map(|m| format!("use std::m{m}::*;\n")).collect();
+        let src = match block {
+            false => format!("{globs}fn f() {{ a(); b(); }}\n"),
+            true => format!("fn f() {{\n{globs} a(); b(); }}\n"),
+        };
+        let dir = fixture(&[(TARGET, &src)]);
+        let krate = parse(dir.path()).unwrap();
+        let _ = krate.refs();
+        krate.resolves.get()
+    };
+    for block in [false, true] {
+        let (small, large) = (cost(4, block), cost(8, block));
+        assert!(large <= 2 * small, "block {block}: {small} -> {large}");
+    }
 }
 
 /// A glob sees only bindings visible to the importer: engine::scan's
