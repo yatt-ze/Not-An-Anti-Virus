@@ -113,6 +113,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: shellcheck install.sh .github/scripts/*.sh
       - run: .github/scripts/staging-issues-test.sh
+      - run: .github/scripts/release-notes-test.sh
 
   test:
     name: clippy + test (${{ matrix.os }})
