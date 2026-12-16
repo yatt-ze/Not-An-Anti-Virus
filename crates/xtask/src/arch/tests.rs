@@ -1171,6 +1171,17 @@ fn hidden_picks() {
         format!("macro_rules! m {{ ($x:expr) => {{{{ use {glob}::*; ($x, {call}()) }}}} }}\n")
     };
     let via = "crate::engine::scan::pick via crate::rules::default_ruleset";
+    // A `let` shadows from the next statement on.
+    let glob = "use crate::engine::scan::*;\n";
+    let after = format!("{glob}fn f() {{\n    let pick = || ();\n    pick();\n}}\n");
+    assert!(run_on(&[SCAN_PICK, (TARGET, &after)]).is_empty());
+    let around =
+        format!("{glob}fn f() {{\n    pick();\n    let pick = || pick();\n    pick();\n}}\n");
+    let lines: Vec<_> = run_on(&[SCAN_PICK, (TARGET, &around)])
+        .into_iter()
+        .map(|v| v.line)
+        .collect();
+    assert_eq!(lines, [3, 4]);
     let src = body("crate::engine::scan", "pick");
     assert_eq!(
         edges(&[SCAN_PICK, (TARGET, &src)]),

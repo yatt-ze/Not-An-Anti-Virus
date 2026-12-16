@@ -336,12 +336,29 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_block(&mut self, b: &'ast Block) {
-        let frame = collect::frame(b.stmts.iter().filter_map(|s| match s {
+        let mut frame = collect::frame(b.stmts.iter().filter_map(|s| match s {
             Stmt::Item(i) => Some(i),
             _ => None,
         }));
         self.nested += 1;
-        self.scoped(frame, |w| visit::visit_block(w, b));
+        let depth = self.locals.len();
+        self.krate.number(&mut frame);
+        self.locals.push(frame);
+        for s in &b.stmts {
+            self.visit_stmt(s);
+            // A `let` binds from the next statement on, over what it shadows.
+            if let Stmt::Local(l) = s {
+                let mut lets = Frame::default();
+                if !skipped(&l.attrs) {
+                    pat_binds(&l.pat, collect::conditional(&l.attrs), &mut lets);
+                }
+                if !lets.is_empty() {
+                    self.krate.number(&mut lets);
+                    self.locals.push(lets);
+                }
+            }
+        }
+        self.locals.truncate(depth);
         self.nested -= 1;
     }
 
