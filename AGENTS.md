@@ -126,8 +126,11 @@ on functional boundaries.**
 ## Versioning
 
 One workspace version (`[workspace.package] version` in `Cargo.toml`),
-pre-1.0 SemVer (§13): bump the **minor** when a batch of features or
-behavior changes lands, the **patch** for fix-only work. The minor is not
+pre-1.0 SemVer (§13): bump the **minor** when a batch adds something (a
+rule, format, command or option), changes detection or scoring (even as a
+fix), or gives an existing contract a new meaning; the **patch** when it only
+fixes or corrects, even when a fix changes visible behaviour (the release
+notes then name it, with old and new behaviour). The minor is not
 tied to the roadmap phase. Bump in its own commit, with `Cargo.lock` and
 the README status line, rather than letting merged work pile up unversioned.
 This is separate from `docs/design.md`'s `**Status:**` doc revision.
