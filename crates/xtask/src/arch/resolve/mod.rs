@@ -557,14 +557,14 @@ impl Crate {
     }
 }
 
-/// A result with namespaces `ns` survives `blocked` unless every namespace it
-/// occupies is hidden; one occupying none (external, diagnostic) survives.
 /// Whether `segs` is `std::include` or `core::include`, rooted or not.
 fn names_include(segs: &[String]) -> bool {
     let segs = segs.strip_prefix(&["::".to_string()][..]).unwrap_or(segs);
     matches!(segs, [krate, name] if (krate == "std" || krate == "core") && name == "include")
 }
 
+/// A result with namespaces `ns` survives `blocked` unless every namespace it
+/// occupies is hidden; one occupying none (external, diagnostic) survives.
 fn visible_ns(ns: u8, blocked: u8) -> bool {
     ns == 0 || ns & !blocked != 0
 }
