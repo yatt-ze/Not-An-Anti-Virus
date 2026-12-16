@@ -369,6 +369,8 @@ rc_editable() {
             return 1
             ;;
     esac
+    # macOS-only script, and every /bin/sh macOS can select (bash, dash, zsh) has test -O.
+    # shellcheck disable=SC3067
     if [ -L "$1" ]; then
         RC_WHY="it is a symlink"
     elif [ ! -e "$1" ]; then
