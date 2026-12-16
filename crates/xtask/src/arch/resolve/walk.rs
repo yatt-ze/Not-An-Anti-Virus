@@ -9,7 +9,7 @@ use syn::{
 
 use super::collect::{self, item_attrs, skipped};
 use super::{
-    tokens, Crate, End, Frame, Kind, Ref, Res, Scope, State, Vis, TYPE, UNSUPPORTED, VALUE,
+    tokens, Bind, Crate, End, Frame, Kind, Ref, Res, Scope, State, Vis, TYPE, UNSUPPORTED, VALUE,
 };
 
 /// How a path was found.
@@ -93,6 +93,14 @@ impl Walker<'_> {
         res
     }
 
+    /// The collected module path of block-local inline module `m`, if any.
+    fn block_module(&self, m: &ItemMod) -> Option<Vec<String>> {
+        m.content.as_ref()?;
+        let mut path = self.module.clone();
+        path.push(collect::block_segment(m));
+        self.krate.is_module(&path).then_some(path)
+    }
+
     pub(super) fn diag(&mut self, path: Vec<String>, line: usize) {
         self.refs.push(Ref {
             line,
@@ -134,6 +142,15 @@ impl Walker<'_> {
                 self.visit_item(item);
             }
             self.module.pop();
+        } else if let Some(path) = self.block_module(m) {
+            // A block-local module collected at load: walked as a module.
+            let module = std::mem::replace(&mut self.module, path);
+            let locals = std::mem::take(&mut self.locals);
+            for item in items {
+                self.visit_item(item);
+            }
+            self.module = module;
+            self.locals = locals;
         } else {
             let mut frame = collect::frame(items.iter());
             self.krate.number(&mut frame);
@@ -340,6 +357,21 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             Stmt::Item(i) => Some(i),
             _ => None,
         }));
+        // A block-local module's name imports its collected module.
+        for s in &b.stmts {
+            if let Stmt::Item(Item::Mod(m)) = s {
+                if let Some(path) = self.block_module(m) {
+                    let binds = frame.named.entry(m.ident.unraw().to_string()).or_default();
+                    binds.retain(|b| !matches!(b.kind, Kind::Module));
+                    let target = std::iter::once("crate".to_string()).chain(path).collect();
+                    binds.push(Bind {
+                        kind: Kind::Use(target),
+                        cond: collect::conditional(&m.attrs),
+                        vis: Vis::Up(0),
+                    });
+                }
+            }
+        }
         self.nested += 1;
         let depth = self.locals.len();
         self.krate.number(&mut frame);

@@ -6,9 +6,73 @@ use std::collections::BTreeMap;
 use proc_macro2::{TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, Fields, ForeignItem, Item, Meta, Token, UseTree, Visibility};
+use syn::visit::{self, Visit};
+use syn::{
+    Attribute, Block, Expr, Fields, ForeignItem, Item, ItemMod, Meta, Token, UseTree, Visibility,
+};
 
 use super::{Bind, Frame, Glob, Kind, Vis, MACRO, TYPE, VALUE};
+
+/// The module path segment of an inline `mod` declared inside a block: its
+/// name and position, so it can't clash with a nameable module.
+pub(super) fn block_segment(m: &ItemMod) -> String {
+    let at = m.ident.span().start();
+    format!("{}#{}:{}", ident(&m.ident), at.line, at.column)
+}
+
+/// Collects the inline modules declared inside blocks of module `module`'s
+/// `items` (at any depth) into `mods`, each under its `block_segment` path.
+pub(super) fn block_modules(
+    mods: &mut BTreeMap<Vec<String>, Frame>,
+    module: &[String],
+    items: &[Item],
+    exported: &mut Vec<(String, Vec<String>)>,
+) {
+    struct Finder<'a> {
+        module: Vec<String>,
+        depth: usize,
+        out: Vec<(Vec<String>, &'a [Item])>,
+    }
+    impl<'a> Visit<'a> for Finder<'a> {
+        fn visit_item(&mut self, i: &'a Item) {
+            if !skipped(item_attrs(i)) {
+                visit::visit_item(self, i);
+            }
+        }
+        fn visit_item_mod(&mut self, m: &'a ItemMod) {
+            let Some((_, items)) = &m.content else {
+                return;
+            };
+            let block = self.depth > 0;
+            self.module.push(if block {
+                block_segment(m)
+            } else {
+                ident(&m.ident)
+            });
+            if block {
+                self.out.push((self.module.clone(), items));
+            }
+            let depth = std::mem::replace(&mut self.depth, 0);
+            items.iter().for_each(|i| self.visit_item(i));
+            self.depth = depth;
+            self.module.pop();
+        }
+        fn visit_block(&mut self, b: &'a Block) {
+            self.depth += 1;
+            visit::visit_block(self, b);
+            self.depth -= 1;
+        }
+    }
+    let mut finder = Finder {
+        module: module.to_vec(),
+        depth: 0,
+        out: Vec::new(),
+    };
+    items.iter().for_each(|i| finder.visit_item(i));
+    for (path, items) in finder.out {
+        self::module(mods, &path, items, exported);
+    }
+}
 
 /// The modules a file declares.
 #[derive(Default)]

@@ -220,6 +220,7 @@ impl Crate {
                 continue;
             }
             collect::module(&mut krate.mods, &module, &file.items, &mut exported);
+            collect::block_modules(&mut krate.mods, &module, &file.items, &mut exported);
             if module.is_empty() {
                 krate.extern_self.extend(collect::extern_self(&file.items));
             }

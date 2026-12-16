@@ -1171,6 +1171,27 @@ fn hidden_picks() {
         format!("macro_rules! m {{ ($x:expr) => {{{{ use {glob}::*; ($x, {call}()) }}}} }}\n")
     };
     let via = "crate::engine::scan::pick via crate::rules::default_ruleset";
+    // A module declared inside a block resolves like any other.
+    let local = |call: &str| {
+        format!("fn f() {{\n    mod local {{ pub(crate) use crate::engine::scan as api; }}\n    local::api::{call}();\n}}\n")
+    };
+    let got = edges(&[SCAN_PICK, (TARGET, &local("pick"))]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got
+        .iter()
+        .all(|(t, r)| t.ends_with("pick via crate::rules::default_ruleset") && *r == PICKS));
+    assert!(run_on(&[SCAN_PICK, (TARGET, &local("f"))]).is_empty());
+    let up = "fn f() { mod local { pub(crate) use super::pick; } local::pick(); }\n\
+              use crate::engine::scan::pick;\n";
+    // `super` inside it is the enclosing module.
+    let targets: BTreeSet<_> = edges(&[SCAN_PICK, (TARGET, up)])
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert!(targets.contains("crate::engine::target::pick via crate::rules::default_ruleset"));
+    assert!(targets
+        .iter()
+        .any(|t| t.starts_with("crate::engine::target::local#")));
     // A `let` shadows from the next statement on.
     let glob = "use crate::engine::scan::*;\n";
     let after = format!("{glob}fn f() {{\n    let pick = || ();\n    pick();\n}}\n");
