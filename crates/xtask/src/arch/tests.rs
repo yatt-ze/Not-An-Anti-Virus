@@ -906,6 +906,16 @@ fn path_attr() {
     ] {
         assert_eq!(diags(&[(TARGET, src)], TARGET), [unsupported], "{src}");
     }
+    // Through an alias of the std or core crate.
+    for src in [
+        "use std as s;\nfn f() { s::include!(\"x.rs\"); }\n",
+        "use ::core as s;\nfn f() { self::s::include!(\"x.rs\"); }\n",
+        "use std as s;\nmacro_rules! m { ($x:expr) => { ($x, s::include!(\"x.inc\")) } }\n",
+    ] {
+        assert_eq!(diags(&[(TARGET, src)], TARGET), [unsupported], "{src}");
+    }
+    let alias = "use std as s;\nuse std::mem as t;\nfn f() { s::concat!(\"a\"); s::mem::drop(1); t::include(); }\n";
+    assert!(run_on(&[(TARGET, alias)]).is_empty());
     let concat = "macro_rules! m { ($x:expr) => { ($x, concat!(\"a\"), include) } }\n";
     assert!(run_on(&[(TARGET, concat)]).is_empty());
     let other = "use std::println as say;\nfn f() { say!(\"x\"); std::concat!(\"a\"); }\n";
@@ -936,6 +946,10 @@ fn root_unsupported() {
     );
     assert_eq!(
         unlayered("macro_rules! m { ($x:expr) => { ($x, include!(\"o.rs\")) } }\n"),
+        [pair("crate", resolve::UNSUPPORTED)]
+    );
+    assert_eq!(
+        unlayered("use std as s;\ns::include!(\"o.rs\");\n"),
         [pair("crate", resolve::UNSUPPORTED)]
     );
     assert!(unlayered("pub use engine::context::ScanContext;\npub use rules::*;\n").is_empty());

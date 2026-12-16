@@ -76,8 +76,10 @@ impl Frame {
 pub enum End {
     Module,
     Item,
-    /// Outside the crate (std, a dependency, an unresolved bare name).
+    /// Outside the crate, through an opaque glob or `Self`.
     External,
+    /// Outside the crate (std, a dependency, an unbound name), by this path.
+    Extern(Vec<String>),
     /// A block-local item or parameter: no crate edge.
     Local,
     Diag(&'static str),
@@ -288,7 +290,7 @@ impl Crate {
                     rest = more;
                     vec![module_res(Vec::new())]
                 }
-                _ => vec![external()],
+                _ => vec![extern_res("::")],
             },
             name => {
                 let mut found = self.lookup_scope(scope, name, st);
@@ -299,7 +301,7 @@ impl Crate {
                     found.push(module_res(Vec::new()));
                 }
                 if found.is_empty() {
-                    vec![external()]
+                    vec![extern_res(name)]
                 } else {
                     found
                 }
@@ -308,6 +310,12 @@ impl Crate {
         let out = starts
             .into_iter()
             .flat_map(|r| self.walk(r, rest, st))
+            .map(|r| match &r.end {
+                End::Extern(p) if names_include(p) => {
+                    Res::diag(vec![scope.module.to_vec()], None, UNSUPPORTED)
+                }
+                _ => r,
+            })
             .collect();
         st.depth -= 1;
         out
@@ -331,6 +339,13 @@ impl Crate {
                     .collect()
             }
             End::Item | End::External => {
+                for hop in &mut res.hops {
+                    hop.extend(rest.iter().cloned());
+                }
+                vec![res]
+            }
+            End::Extern(ref mut path) => {
+                path.extend(rest.iter().cloned());
                 for hop in &mut res.hops {
                     hop.extend(rest.iter().cloned());
                 }
@@ -577,7 +592,16 @@ fn module_res(path: Vec<String>) -> Res {
     }
 }
 
-/// A path that leaves the crate (or names nothing in it).
+/// A path that leaves the crate through `first`.
+fn extern_res(first: &str) -> Res {
+    Res {
+        hops: Vec::new(),
+        end: End::Extern(vec![first.to_string()]),
+        ns: 0,
+    }
+}
+
+/// A path that leaves the crate by an unknown route.
 fn external() -> Res {
     Res {
         hops: Vec::new(),
