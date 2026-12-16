@@ -58,6 +58,7 @@ fn each_line(
 /// Parses JSONL from `reader` with [`parse_line`], skipping lines that don't
 /// start with `{` and the target summary. Per-file lines are unchanged across
 /// schema versions, so an older base build still compares.
+#[cfg(test)]
 pub fn parse_jsonl(reader: impl BufRead) -> Result<Vec<ScanResult>> {
     let mut out = Vec::new();
     each_line(reader, |_, _, line| {
@@ -142,8 +143,8 @@ pub struct Scan {
     pub targets: Vec<TargetCoverage>,
 }
 
-/// Like [`parse_jsonl`], but also keeps each target summary as a
-/// [`TargetCoverage`]. A v2+ summary without a string `target` or boolean
+/// Parses JSONL from `reader` with [`parse_line`] into its file rows and each
+/// target summary as a [`TargetCoverage`]. A v2+ summary without a string `target` or boolean
 /// `coverage_complete` is an error; a targetless v1 summary is skipped.
 pub fn parse_scan(reader: impl BufRead) -> Result<Scan> {
     let mut scan = Scan::default();
@@ -166,6 +167,7 @@ pub fn load_scan(path: &Path) -> Result<Scan> {
 }
 
 /// [`parse_jsonl`] over the file at `path`.
+#[cfg(test)]
 pub fn load(path: &Path) -> Result<Vec<ScanResult>> {
     let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     parse_jsonl(std::io::BufReader::new(f)).with_context(|| path.display().to_string())

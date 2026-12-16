@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.130 (2026-12-16):** §11.1a: the malware benchmark gate also fails when a sample loses target coverage (#619). `malware diff` and `malware compare` read only per-file rows, so a sample whose scan newly stopped short (a depth or file budget, unreadable entries, a mount gap) passed whenever the rows it did produce were unchanged: the gap #591 closed for `corpus diff`. Both now read target summaries and compare them the same way. A target complete in base and incomplete or unknown in new fails the sample it lies under, naming the target and cause; one under no manifest sample fails the run; one under a sample left out by `--id` is ignored, as its rows are. Output without summaries compares as before.
+
+---
+
 **Changelog from v1.129 (2026-12-16):** §11.1b: the corpus diff gate also fails when one path has rows with differing verdicts in either scan (#592). It kept the last row for a duplicated path, and the worker pool writes rows in completion order, so a complete and a partial row for one file passed or failed the gate depending on which finished last. Identical duplicate rows (overlapping roots) still collapse with a warning. For differing rows the report keeps the worst verdict, so its text does not depend on row order either, and lists the path. `corpus compare` and `benign vm compare` gate the same way.
 
 ---
