@@ -26,6 +26,8 @@ pub const UNSUPPORTED: &str = "unsupported: #[path]/include!";
 
 /// A crate-relative module or item path.
 type Segs = Vec<String>;
+/// A module a glob imports, and whether it was reached conditionally.
+type Target = (Segs, bool);
 
 /// Longest re-export chain followed before it counts as unresolved.
 const MAX_HOPS: usize = 16;
@@ -154,9 +156,10 @@ pub struct Crate {
     /// Extern-prelude names for the crate itself (`extern crate self as x;`
     /// in lib.rs): `x::..` and `::x::..` name the root from any module.
     extern_self: BTreeSet<String>,
-    /// Modules each glob imports, keyed (frame key, glob index): module
-    /// frames settled at load, a block frame's on its first lookup.
-    glob_cache: RefCell<BTreeMap<(Segs, usize), Vec<Segs>>>,
+    /// Modules each glob imports (and whether conditionally), keyed (frame
+    /// key, glob index): module frames settled at load, a block frame's on
+    /// its first lookup.
+    glob_cache: RefCell<BTreeMap<(Segs, usize), Vec<Target>>>,
     next_frame: Cell<usize>,
     /// Calls to `resolve`, for cost bounds in tests.
     #[cfg(test)]
@@ -478,11 +481,15 @@ impl Crate {
             blocked |= here;
             let importer = scope.module;
             for (gi, g) in frame.globs.iter().enumerate() {
-                for q in self.glob_modules(inner, &key, gi) {
+                for (q, q_cond) in self.glob_modules(inner, &key, gi) {
                     let sub = self.glob_lookup(&q, n, vec![q.clone()], importer, st);
                     let sub: Vec<_> = sub
                         .into_iter()
                         .filter(|r| visible_ns(r.ns, blocked))
+                        .map(|r| Res {
+                            cond: r.cond || q_cond,
+                            ..r
+                        })
                         .collect();
                     type_bound |= !g.cond && sub.iter().any(takes_type);
                     out.extend(sub);
@@ -493,8 +500,9 @@ impl Crate {
     }
 
     /// Modules glob `gi` of the frame keyed `key` (the last of `scope`'s
-    /// locals, or its module frame) imports.
-    fn glob_modules(&self, scope: Scope, key: &[String], gi: usize) -> Vec<Segs> {
+    /// locals, or its module frame) imports, each with whether its path was
+    /// reached conditionally.
+    fn glob_modules(&self, scope: Scope, key: &[String], gi: usize) -> Vec<Target> {
         let k = (key.to_vec(), gi);
         if let Some(done) = self.glob_cache.borrow().get(&k) {
             return done.clone();
@@ -527,11 +535,11 @@ impl Crate {
             let mut changed = false;
             for (scope, key, f) in frames {
                 for (gi, g) in f.globs.iter().enumerate() {
-                    let mut found: Vec<Segs> = self
+                    let mut found: Vec<Target> = self
                         .resolve_import(*scope, &g.path, &mut State::default())
                         .into_iter()
                         .filter(|r| r.end == End::Module)
-                        .filter_map(|r| r.hops.last().cloned())
+                        .filter_map(|r| Some((r.hops.last()?.clone(), r.cond)))
                         .collect();
                     found.sort();
                     found.dedup();
@@ -655,7 +663,7 @@ impl Crate {
             }
             let qs = self.glob_modules(scope, p, gi);
             opaque |= qs.is_empty();
-            for q in qs {
+            for (q, q_cond) in qs {
                 let mut via = hops.clone();
                 via.push(q.clone());
                 let sub = self.glob_lookup(&q, n, via, p, st);
@@ -663,7 +671,7 @@ impl Crate {
                     sub.into_iter()
                         .filter(|r| visible_ns(r.ns, blocked))
                         .map(|r| Res {
-                            cond: r.cond || g.cond,
+                            cond: r.cond || g.cond || q_cond,
                             ..r
                         }),
                 );
