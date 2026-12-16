@@ -3,8 +3,9 @@
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{
-    Block, ExprClosure, ExprPath, FnArg, GenericParam, Generics, ImplItem, ImplItemFn, Item,
-    ItemMod, ItemUse, Macro, Pat, Path, Signature, Stmt, TraitItem, TraitItemFn, TypePath,
+    Block, ExprClosure, ExprForLoop, ExprIf, ExprPath, ExprWhile, FnArg, GenericParam, Generics,
+    ImplItem, ImplItemFn, Item, ItemMod, ItemUse, Macro, Pat, Path, Signature, Stmt, TraitItem,
+    TraitItemFn, TypePath,
 };
 
 use super::collect::{self, item_attrs, skipped};
@@ -162,6 +163,37 @@ impl Walker<'_> {
         }
     }
 
+    /// Pushes a frame of the names pattern `p` binds, if any; the caller
+    /// truncates `locals` to drop it.
+    fn bind_pat(&mut self, p: &Pat, cond: bool) {
+        let mut frame = Frame::default();
+        pat_binds(p, cond, &mut frame);
+        if !frame.is_empty() {
+            self.krate.number(&mut frame);
+            self.locals.push(frame);
+        }
+    }
+
+    /// Visits an `if`/`while` condition. Each `let` in a `&&` chain binds
+    /// for the operands after it; its frames stay pushed for the body.
+    fn condition(&mut self, e: &syn::Expr) {
+        if skipped(collect::expr_attrs(e)) {
+            return;
+        }
+        match e {
+            syn::Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
+                self.condition(&b.left);
+                self.condition(&b.right);
+            }
+            syn::Expr::Let(l) => {
+                self.visit_expr(&l.expr);
+                self.visit_pat(&l.pat);
+                self.bind_pat(&l.pat, false);
+            }
+            _ => self.visit_expr(e),
+        }
+    }
+
     fn use_item(&mut self, u: &ItemUse) {
         for leaf in collect::leaves(&u.tree, u.leading_colon.is_some()) {
             self.record_use(&leaf.path, leaf.line);
@@ -218,6 +250,7 @@ fn pat_binds(p: &Pat, cond: bool, out: &mut Frame) {
                 pat_binds(sub, cond, out);
             }
         }
+        Pat::Guard(g) => pat_binds(&g.pat, cond, out),
         Pat::Or(o) => o.cases.iter().for_each(|c| pat_binds(c, cond, out)),
         Pat::Paren(x) => pat_binds(&x.pat, cond, out),
         Pat::Reference(x) => pat_binds(&x.pat, cond, out),
@@ -337,9 +370,47 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_arm(&mut self, a: &'ast syn::Arm) {
-        if !skipped(&a.attrs) {
-            visit::visit_arm(self, a);
+        if skipped(&a.attrs) {
+            return;
         }
+        let (pat, guard) = match &a.pat {
+            Pat::Guard(g) => (&*g.pat, Some(&*g.guard)),
+            p => (p, None),
+        };
+        self.visit_pat(pat);
+        let depth = self.locals.len();
+        self.bind_pat(pat, false);
+        if let Some(guard) = guard {
+            self.visit_expr(guard);
+        }
+        self.visit_expr(&a.body);
+        self.locals.truncate(depth);
+    }
+
+    fn visit_expr_if(&mut self, e: &'ast ExprIf) {
+        let depth = self.locals.len();
+        self.condition(&e.cond);
+        self.visit_block(&e.then_branch);
+        self.locals.truncate(depth);
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast ExprWhile) {
+        let depth = self.locals.len();
+        self.condition(&e.cond);
+        self.visit_block(&e.body);
+        self.locals.truncate(depth);
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
+        self.visit_pat(&e.pat);
+        self.visit_expr(&e.expr);
+        let depth = self.locals.len();
+        self.bind_pat(&e.pat, false);
+        self.visit_block(&e.body);
+        self.locals.truncate(depth);
     }
 
     fn visit_fn_arg(&mut self, a: &'ast FnArg) {
@@ -380,13 +451,8 @@ impl<'ast> Visit<'ast> for Walker<'_> {
             self.visit_stmt(s);
             // A `let` binds from the next statement on, over what it shadows.
             if let Stmt::Local(l) = s {
-                let mut lets = Frame::default();
                 if !skipped(&l.attrs) {
-                    pat_binds(&l.pat, collect::conditional(&l.attrs), &mut lets);
-                }
-                if !lets.is_empty() {
-                    self.krate.number(&mut lets);
-                    self.locals.push(lets);
+                    self.bind_pat(&l.pat, collect::conditional(&l.attrs));
                 }
             }
         }

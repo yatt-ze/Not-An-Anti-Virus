@@ -1212,6 +1212,21 @@ fn hidden_picks() {
         .map(|v| v.line)
         .collect();
     assert_eq!(lines, [3, 4]);
+    // Match arms, `if let` chains, `while let` and `for` bind their patterns
+    // over the body only; the line-3 call is outside each binding.
+    for bind in [
+        "match x { Some(pick) if pick() == () => pick(),\n None => pick() }",
+        "if let Some(pick) = x && pick() == () { pick() } else {\n pick() }",
+        "while let Some(pick) = x { pick() }\n pick()",
+        "for pick in x { pick() }\n pick()",
+    ] {
+        let src = format!("{glob}fn f(x: Option<fn()>) {{ {bind} }}\n");
+        let lines: Vec<_> = run_on(&[SCAN_PICK, (TARGET, &src)])
+            .into_iter()
+            .map(|v| v.line)
+            .collect();
+        assert_eq!(lines, [3], "{bind}");
+    }
     let src = body("crate::engine::scan", "pick");
     assert_eq!(
         edges(&[SCAN_PICK, (TARGET, &src)]),
