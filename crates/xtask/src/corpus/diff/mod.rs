@@ -175,17 +175,15 @@ fn severity(v: &Verdict) -> (usize, usize, i32, &[(String, i32)]) {
     )
 }
 
-/// Rows for one path: the smallest spelling seen, the row count and the
-/// distinct verdicts.
+/// The rows seen for one path.
 struct Group<'a> {
     path: &'a PathBuf,
     rows: usize,
     verdicts: Vec<Verdict>,
 }
 
-/// Keys results by path, independent of row order. Returns the map (a path
-/// with differing rows keeps its worst verdict), the number of rows beyond
-/// the first per path, and the paths whose rows differ.
+/// Keys results by path, independent of row order; returns the map, the
+/// duplicate row count and the paths whose rows differ (§11.1b).
 fn index(results: &[ScanResult]) -> (BTreeMap<&PathBuf, Verdict>, usize, Vec<PathBuf>) {
     let mut groups: BTreeMap<&Path, Group> = BTreeMap::new();
     for r in results {
@@ -391,7 +389,7 @@ pub fn render(r: &DiffReport, all: bool) -> String {
         }
         let _ = writeln!(
             s,
-            "\nFAIL: {} path(s) with conflicting rows in {name} (worst kept above):",
+            "\nFAIL: {} path(s) with conflicting rows in {name} (the diff uses each one's worst verdict):",
             paths.len()
         );
         for p in paths.iter().take(cap) {
