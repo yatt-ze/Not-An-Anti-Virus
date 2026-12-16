@@ -903,6 +903,28 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert!(fx.bin.is_dir());
     }
 
+    /// The same round trip for an install dir without spaces.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn plain_roundtrip() {
+        let fx = Fx::new("plainrt");
+        fx.release(ARM);
+        let dir = fx.root.join("plain");
+        expect_ok(&run(zsh(&fx)
+            .env("NAV_MODIFY_PATH", "1")
+            .env("NAV_INSTALL_DIR", &dir)));
+        let line = format!("{MARKER}\nexport PATH=\"{}:$PATH\"\n", dir.display());
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), line);
+        let o = run(Command::new(dir.join("navctl"))
+            .arg("uninstall")
+            .env_clear()
+            .env("HOME", &fx.home)
+            .env("NAV_TEST_SERVICE_ROOT", fx.root.join("no-service")));
+        assert!(o.status.success(), "{}{}", out(&o), err(&o));
+        assert!(out(&o).contains("Removed the PATH line"), "{}", out(&o));
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), "");
+    }
+
     const EARLIER: &str = "An earlier install added ";
     const UNCHECKED: &str = "Couldn't check the PATH line";
 
@@ -1240,7 +1262,7 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
             .is_symlink());
     }
 
-    /// A FIFO as the startup file is refused, never appended to.
+    /// A FIFO or a directory as the startup file is refused, never appended to.
     #[test]
     fn fifo_rc() {
         let fx = Fx::new("rcfifo");
@@ -1249,6 +1271,38 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         let (o, timed_out) = bounded(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
         assert!(!timed_out, "installer hung on the FIFO");
         not_edited(&fx, &o, "~/.zshrc", "it isn't a regular file");
+        fs::remove_file(rc(&fx)).unwrap();
+        fs::create_dir(rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        not_edited(&fx, &o, "~/.zshrc", "it isn't a regular file");
+    }
+
+    /// A folder whose name is the home's plus a trailing newline isn't the home.
+    #[test]
+    fn zdotdir_newline() {
+        let fx = Fx::new("znl");
+        fx.release(ARM);
+        let twin = fx.root.join("h ome\n");
+        fs::create_dir_all(&twin).unwrap();
+        symlink(&twin, fx.home.join("link")).unwrap();
+        let o = run(zsh(&fx)
+            .env("NAV_MODIFY_PATH", "1")
+            .env("ZDOTDIR", fx.home.join("link")));
+        not_edited(&fx, &o, "~/link/.zshrc", "it is outside your home folder");
+        assert!(!twin.join(".zshrc").exists());
+    }
+
+    /// A startup file owned by someone else is refused: a hard link to a
+    /// root-owned file the user can't write (skipped if the link fails).
+    #[test]
+    fn foreign_rc() {
+        let fx = Fx::new("rcowner");
+        fx.release(ARM);
+        if common::is_root() || fs::hard_link("/private/etc/hosts", rc(&fx)).is_err() {
+            return;
+        }
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        not_edited(&fx, &o, "~/.zshrc", "it belongs to another user");
     }
 
     #[test]

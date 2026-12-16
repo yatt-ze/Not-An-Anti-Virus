@@ -342,15 +342,27 @@ append_block() {
     printf '%s%s\n%s\n' "$_sep" "$PATH_MARKER" "$2" 2>/dev/null >>"$1"
 }
 
+# Sets PHYS to directory $1 with every symlink resolved; fails if it can't be
+# entered. The x keeps a trailing newline in a name, which $(...) would strip.
+phys_dir() {
+    PHYS=$(cd -P "$1" 2>/dev/null && pwd -P && printf x) || return 1
+    PHYS=${PHYS%?x}
+}
+
 # True if `navctl uninstall` could undo an append to startup file $1; else sets
-# RC_WHY. Mirrors its checks, except ownership, which uninstall checks only
-# under sudo: a missing file is created by us, so only an existing one is checked.
+# RC_WHY. Uses its checks, and requires the user to own an existing file even
+# without sudo. A missing file is fine: the append creates it.
 rc_editable() {
-    _parent=$(cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || {
+    _dir=$(dirname "$1")
+    if [ ! -d "$_dir" ]; then
+        RC_WHY="its folder doesn't exist"
+        return 1
+    fi
+    phys_dir "$_dir" || {
         RC_WHY="its folder can't be checked"
         return 1
     }
-    case $_parent/ in
+    case $PHYS/ in
         "$HOME_CANON"/*) ;;
         *)
             RC_WHY="it is outside your home folder"
@@ -508,7 +520,8 @@ main() {
         *) die "HOME must be an absolute path (got $HOME)" "Set HOME to your home directory and rerun." ;;
     esac
     check_path_chars HOME "$HOME"
-    HOME_CANON=$(cd -P "$HOME" 2>/dev/null && pwd -P) || HOME_CANON=$HOME
+    HOME_CANON=$HOME
+    if phys_dir "$HOME"; then HOME_CANON=$PHYS; fi
     RECEIPT=$HOME/.local/share/nav/install-receipt.json
 
     case ${NAV_MODIFY_PATH:-} in
