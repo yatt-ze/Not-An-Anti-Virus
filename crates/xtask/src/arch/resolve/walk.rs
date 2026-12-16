@@ -22,7 +22,7 @@ pub enum Route {
 
 pub(super) struct Walker<'c> {
     krate: &'c Crate,
-    module: Vec<String>,
+    pub(super) module: Vec<String>,
     locals: Vec<Frame>,
     refs: Vec<Ref>,
     pub(super) route: Route,
@@ -82,7 +82,7 @@ impl Walker<'_> {
         res
     }
 
-    fn diag(&mut self, path: Vec<String>, line: usize) {
+    pub(super) fn diag(&mut self, path: Vec<String>, line: usize) {
         self.refs.push(Ref {
             line,
             module: self.module.clone(),

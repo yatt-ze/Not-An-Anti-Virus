@@ -234,7 +234,10 @@ fn scan(w: &mut Walker, ts: TokenStream) {
         }
         let mut segs = vec![id.clone()];
         i = path_rest(&toks, i + 1, &mut segs);
-        if segs.len() > 1 || !KEYWORDS.contains(&id.as_str()) {
+        if segs == ["include"] && punct(toks.get(i), '!') {
+            let module = w.module.clone();
+            w.diag(module, at);
+        } else if segs.len() > 1 || !KEYWORDS.contains(&id.as_str()) {
             w.record(&segs, at);
         }
     }

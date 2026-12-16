@@ -899,6 +899,15 @@ fn path_attr() {
         diags(&reexport, "engine/target/x.rs"),
         ["!unsupported: #[path]/include! crate::engine::target"]
     );
+    for src in [
+        "macro_rules! m { ($x:expr) => { ($x, include!(\"x.inc\")) } }\n",
+        "macro_rules! m { ($x:expr) => { ($x, std::include!(\"x.inc\")) } }\n",
+        "macro_rules! m { ($x:expr) => { ($x, ::core::include!(\"x.inc\")) } }\n",
+    ] {
+        assert_eq!(diags(&[(TARGET, src)], TARGET), [unsupported], "{src}");
+    }
+    let concat = "macro_rules! m { ($x:expr) => { ($x, concat!(\"a\"), include) } }\n";
+    assert!(run_on(&[(TARGET, concat)]).is_empty());
     let other = "use std::println as say;\nfn f() { say!(\"x\"); std::concat!(\"a\"); }\n";
     assert!(run_on(&[(TARGET, other)]).is_empty());
 }
@@ -924,6 +933,10 @@ fn root_unsupported() {
     assert_eq!(
         unlayered("use std::include as splice;\nsplice!(\"other.rs\");\n"),
         vec![pair("crate", resolve::UNSUPPORTED); 2]
+    );
+    assert_eq!(
+        unlayered("macro_rules! m { ($x:expr) => { ($x, include!(\"o.rs\")) } }\n"),
+        [pair("crate", resolve::UNSUPPORTED)]
     );
     assert!(unlayered("pub use engine::context::ScanContext;\npub use rules::*;\n").is_empty());
 }
