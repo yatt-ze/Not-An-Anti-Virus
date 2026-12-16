@@ -293,20 +293,34 @@ pub(super) fn conditional(attrs: &[Attribute]) -> bool {
         .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
 }
 
-/// `#[path]` on a `mod`, directly or anywhere inside a `#[cfg_attr]`.
+/// `#[path]` on a `mod`, directly or inside a (nested) `#[cfg_attr]`.
 pub(super) fn has_path_attr(attrs: &[Attribute]) -> bool {
-    fn names_path(ts: TokenStream) -> bool {
-        ts.into_iter().any(|t| match t {
-            TokenTree::Ident(i) => i == "path",
-            TokenTree::Group(g) => names_path(g.stream()),
-            _ => false,
-        })
-    }
     attrs.iter().any(|a| {
         a.path().is_ident("path")
             || (a.path().is_ident("cfg_attr")
-                && matches!(&a.meta, Meta::List(l) if names_path(l.tokens.clone())))
+                && matches!(&a.meta, Meta::List(l) if cfg_attr_sets_path(l.tokens.clone())))
     })
+}
+
+/// Whether the attributes a `cfg_attr(pred, ..)` applies (`ts`, without the
+/// `cfg_attr`) include `path = ..`.
+fn cfg_attr_sets_path(ts: TokenStream) -> bool {
+    let toks: Vec<TokenTree> = ts.into_iter().collect();
+    toks.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+        .skip(1)
+        .any(sets_path)
+}
+
+/// Whether one attribute's tokens (inside `#[..]`) are `path = ..` or a
+/// `cfg_attr` that applies one.
+pub(super) fn sets_path(toks: &[TokenTree]) -> bool {
+    match toks {
+        [TokenTree::Ident(i), TokenTree::Punct(p), ..] if i == "path" => p.as_char() == '=',
+        [TokenTree::Ident(i), TokenTree::Group(g), ..] if i == "cfg_attr" => {
+            cfg_attr_sets_path(g.stream())
+        }
+        _ => false,
+    }
 }
 
 /// One leaf of a `use` tree.

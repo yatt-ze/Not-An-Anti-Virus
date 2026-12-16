@@ -900,12 +900,21 @@ fn path_attr() {
         "#[path = \"other.rs\"]\nmod x;\n",
         "#[cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
         "#[cfg_attr(unix, cfg_attr(all(), path = \"other.rs\"))]\nmod x;\n",
+        "#[cfg_attr(unix, doc = \"x\", path = \"other.rs\")]\nmod x;\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
             ["!unsupported: #[path]/include! crate::engine::target::x"],
             "{src}"
         );
+    }
+    // Only an attribute named `path` counts, not the word elsewhere.
+    for src in [
+        "#[cfg_attr(unix, doc = stringify!(path))]\nmod x;\n",
+        "#[cfg_attr(path = \"x\", doc = \"x\")]\nmod x;\n",
+        "#[cfg_attr(unix, cfg_attr(all(), doc = stringify!(path = 1)))]\nmod x;\n",
+    ] {
+        assert!(diags(&[(TARGET, src)], TARGET).is_empty(), "{src}");
     }
     let inc = "fn f() { include!(\"x.rs\"); }\n";
     assert_eq!(
