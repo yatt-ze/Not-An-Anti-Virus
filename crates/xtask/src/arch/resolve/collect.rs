@@ -1,7 +1,7 @@
 //! Bindings a list of items makes, and the attribute and `use`-tree
 //! readers the walk shares.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -9,6 +9,22 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, Expr, Fields, ForeignItem, Item, Meta, Token, UseTree, Visibility};
 
 use super::{Bind, Frame, Glob, Kind, MACRO, TYPE, VALUE};
+
+/// Adds to `out` each module under `module` that `items` declare with a
+/// test-only `mod`, looking inside inline modules.
+pub(super) fn gated_mods(module: &[String], items: &[Item], out: &mut BTreeSet<Vec<String>>) {
+    for item in items {
+        if let Item::Mod(m) = item {
+            let mut path = module.to_vec();
+            path.push(ident(&m.ident));
+            if skipped(&m.attrs) {
+                out.insert(path);
+            } else if let Some((_, inner)) = &m.content {
+                gated_mods(&path, inner, out);
+            }
+        }
+    }
+}
 
 /// Binds module `module`'s `items` into `mods`, and each inline `mod`'s
 /// items under its own path. `#[macro_export]` macros go to `exported` as

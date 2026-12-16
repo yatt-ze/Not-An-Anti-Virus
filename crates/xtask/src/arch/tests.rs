@@ -312,6 +312,22 @@ fn test_only_code() {
         .map(|v| (v.file, v.target, v.rule))
         .collect();
     assert_eq!(found.len(), 2, "{found:?}");
+    // So is one declared by a test-only `mod`, and every module under it.
+    let pick = "pub fn h() { crate::rules::default_ruleset(); }\n";
+    let deep = [
+        ("engine/target/helper/mod.rs", "mod deep;\n"),
+        ("engine/target/helper/deep.rs", pick),
+        ("engine/target/outer/inner.rs", pick),
+    ];
+    let decl = |gate: &str| format!("{gate}mod helper;\nmod outer {{ {gate}mod inner; }}\n");
+    for gate in ["#[cfg(test)] ", "#[cfg(all(unix, test))] "] {
+        let parent = decl(gate);
+        let files = [&[(TARGET, parent.as_str())][..], &deep].concat();
+        assert!(run_on(&files).is_empty(), "{parent}");
+    }
+    let parent = decl("");
+    let files = [&[(TARGET, parent.as_str())][..], &deep].concat();
+    assert_eq!(run_on(&files).len(), 2);
     let arg = format!("pub fn f(_ctx: {ctx}) {{}}\n");
     assert_eq!(edges(&[("formats/mod.rs", &arg)]).len(), 1, "{arg}");
     for checked in [
