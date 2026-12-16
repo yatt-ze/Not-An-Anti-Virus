@@ -498,9 +498,11 @@ dependencies = [
  "libc",
  "nav-core",
  "nav-service",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha2",
+ "syn",
  "toml",
 ]
 
