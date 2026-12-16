@@ -10,7 +10,7 @@ use syn::{Block, Expr, Stmt, Token};
 
 use super::collect;
 use super::walk::{Route, Walker};
-use super::Frame;
+use super::{Frame, Glob, Kind, Vis};
 
 /// A `macro_rules!` body: each arm's transcriber is a macro body. A body
 /// not shaped as arms is read token by token.
@@ -68,8 +68,7 @@ pub(super) fn body(w: &mut Walker, ts: TokenStream) {
         w.scoped_always(frame, |w| file.items.iter().for_each(|i| w.visit_item(i)));
     } else {
         w.route = Route::Tokens;
-        // Holds the body's `use` bindings, so later token paths see them.
-        w.scoped_always(Frame::default(), |w| scan(w, ts));
+        w.scoped_always(use_frame(ts.clone()), |w| scan(w, ts));
     }
     w.route = saved;
     w.field = field;
@@ -241,11 +240,8 @@ fn scan(w: &mut Walker, ts: TokenStream) {
         if id == "use" {
             let mut leaves = Vec::new();
             i = use_tree(&toks, i + 1, &[], &mut leaves);
-            for (segs, name) in leaves {
+            for (segs, _, _) in leaves {
                 w.record_use(&segs, at);
-                if let Some(name) = name {
-                    w.bind_use(name, segs);
-                }
             }
             continue;
         }
@@ -278,14 +274,54 @@ fn path_rest(toks: &[TokenTree], mut i: usize, segs: &mut Vec<String>) -> usize 
     i
 }
 
-/// Reads one use tree from `i` under `prefix`, pushing each leaf's path and
-/// the name it binds, if literal; returns the index after it.
-fn use_tree(
-    toks: &[TokenTree],
-    mut i: usize,
-    prefix: &[String],
-    out: &mut Vec<(Vec<String>, Option<String>)>,
-) -> usize {
+/// A `use` leaf: its path, the name it binds if literal, and whether it is
+/// a glob.
+type UseLeaf = (Vec<String>, Option<String>, bool);
+
+/// The imports of a token-read macro body `ts`, wherever they appear in it:
+/// literal names and globs, all conditional, since the scan does not track
+/// blocks or order.
+fn use_frame(ts: TokenStream) -> Frame {
+    fn uses(ts: TokenStream, out: &mut Vec<(UseLeaf, usize)>) {
+        let toks: Vec<TokenTree> = ts.into_iter().collect();
+        let mut i = 0;
+        while i < toks.len() {
+            match &toks[i] {
+                TokenTree::Group(g) => uses(g.stream(), out),
+                TokenTree::Ident(id) if id == "use" && !blocked(&toks, i) => {
+                    let mut leaves = Vec::new();
+                    let next = use_tree(&toks, i + 1, &[], &mut leaves);
+                    let at = line(&toks[i]);
+                    out.extend(leaves.into_iter().map(|l| (l, at)));
+                    i = next.max(i + 1);
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    let mut leaves = Vec::new();
+    uses(ts, &mut leaves);
+    let mut frame = Frame::default();
+    for ((path, name, glob), line) in leaves {
+        if glob {
+            frame.globs.push(Glob {
+                path,
+                vis: Vis::Up(0),
+                cond: true,
+                line,
+            });
+        } else if let Some(name) = name {
+            frame.bind(name, Kind::Use(path), true, Vis::Up(0));
+        }
+    }
+    frame
+}
+
+/// Reads one use tree from `i` under `prefix`, pushing each leaf; returns
+/// the index after it.
+fn use_tree(toks: &[TokenTree], mut i: usize, prefix: &[String], out: &mut Vec<UseLeaf>) -> usize {
     let mut path = prefix.to_vec();
     if path.is_empty() && colon2(toks, i) {
         path.push("::".into());
@@ -305,7 +341,7 @@ fn use_tree(
                 }
             }
             Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
-                out.push((path, None));
+                out.push((path, None, true));
                 return i + 1;
             }
             Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
@@ -325,7 +361,7 @@ fn use_tree(
                 let id = id.unraw().to_string();
                 if id == "self" && path.len() == prefix.len() && !prefix.is_empty() {
                     let (next, name) = rename(toks, i + 1, path.last());
-                    out.push((path, name));
+                    out.push((path, name, false));
                     return next;
                 }
                 path.push(id);
@@ -335,7 +371,7 @@ fn use_tree(
                     continue;
                 }
                 let (next, name) = rename(toks, i, path.last());
-                out.push((path, name));
+                out.push((path, name, false));
                 return next;
             }
             _ => return i,

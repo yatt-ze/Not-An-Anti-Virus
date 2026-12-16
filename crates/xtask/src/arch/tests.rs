@@ -978,6 +978,12 @@ fn path_attr() {
     assert_eq!(diags(&[(TARGET, body)], TARGET), [unsupported]);
     let body = "macro_rules! m { ($x:expr) => {{ use std as s; ($x, s::concat!(\"a\")) }} }\n";
     assert!(run_on(&[(TARGET, body)]).is_empty());
+    // Also an import written after its use.
+    let later = |m: &str| {
+        format!("macro_rules! m {{ ($x:expr) => {{{{ let v = s::{m}!(\"x.inc\"); use std as s; ($x, v) }}}} }}\n")
+    };
+    assert_eq!(diags(&[(TARGET, &later("include"))], TARGET), [unsupported]);
+    assert!(run_on(&[(TARGET, &later("concat"))]).is_empty());
     let pick =
         "macro_rules! m { ($x:expr) => {{ use crate::rules as r; ($x, r::default_ruleset()) }} }\n";
     assert_eq!(
@@ -1154,6 +1160,18 @@ fn hidden_picks() {
     for (src, want) in cases.into_iter().chain(params).chain(chained) {
         assert_eq!(edges(&[SCAN_PICK, (TARGET, &src)]), want, "{src}");
     }
+    // A glob import in a macro body read token by token.
+    let body = |glob: &str, call: &str| {
+        format!("macro_rules! m {{ ($x:expr) => {{{{ use {glob}::*; ($x, {call}()) }}}} }}\n")
+    };
+    let via = "crate::engine::scan::pick via crate::rules::default_ruleset";
+    let src = body("crate::engine::scan", "pick");
+    assert_eq!(
+        edges(&[SCAN_PICK, (TARGET, &src)]),
+        [pair(via, PICKS)].into()
+    );
+    let src = body("std::mem", "drop");
+    assert!(run_on(&[SCAN_PICK, (TARGET, &src)]).is_empty());
 }
 
 /// lib.rs's `extern crate self as nav;` puts `nav` in the extern prelude:
