@@ -829,6 +829,61 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert!(!fx.receipt().exists());
     }
 
+    /// Output for an install dir with a colon: full-path commands only.
+    fn colon_only(o: &Output, dir: &Path) {
+        expect_ok(o);
+        let text = out(o);
+        let dir = fs::canonicalize(dir).unwrap();
+        let q = format!("'{}/navctl'", dir.display()).replace("it's", r"it'\''s");
+        assert!(text.contains("contains a colon"), "{text}");
+        assert!(text.contains(&format!("Get started: {q} scan ")), "{text}");
+        assert!(text.contains(&format!("({q} --help")), "{text}");
+        for bad in ["export PATH", "fish_add_path", " navctl scan", "[Y/n]"] {
+            assert!(!text.contains(bad), "{bad}: {text}");
+        }
+    }
+
+    /// A dir with a colon can't be a PATH entry: no edit, even when PATH
+    /// holds it as two adjacent entries, and under fish.
+    #[test]
+    fn colon_dir() {
+        let fx = Fx::new("colon");
+        fx.release(ARM);
+        let dir = fx.root.join("it's bin:tools");
+        let adjacent = format!("{}:{}:/usr/bin:/bin", fx.shims.display(), dir.display());
+        for (shell, path) in [
+            ("/bin/zsh", None),
+            ("/bin/zsh", Some(&adjacent)),
+            ("/usr/bin/fish", None),
+        ] {
+            let mut c = fx.cmd();
+            c.env("SHELL", shell)
+                .env("NAV_MODIFY_PATH", "1")
+                .env("NAV_INSTALL_DIR", &dir);
+            if let Some(p) = path {
+                c.env("PATH", p);
+            }
+            colon_only(&run(&mut c), &dir);
+            assert!(dir.join("navctl").exists() && !rc(&fx).exists());
+            assert_eq!(path_edit(&fx), "null");
+        }
+    }
+
+    /// A HOME with a colon spoils the default `$HOME/.local/bin` the same way.
+    #[test]
+    fn colon_home() {
+        let fx = Fx::new("colonhome");
+        fx.release(ARM);
+        let home = fx.root.join("h:ome");
+        fs::create_dir_all(&home).unwrap();
+        let o = run(zsh(&fx)
+            .env("HOME", &home)
+            .env_remove("NAV_INSTALL_DIR")
+            .env("NAV_MODIFY_PATH", "1"));
+        colon_only(&o, &home.join(".local/bin"));
+        assert!(!home.join(".zshrc").exists());
+    }
+
     /// What install.sh wrote (receipt, PATH block) is what `uninstall` removes.
     #[cfg(debug_assertions)]
     #[test]
@@ -846,6 +901,28 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), "");
         assert!(!fx.installed().exists() && !fx.receipt().exists());
         assert!(fx.bin.is_dir());
+    }
+
+    /// The same round trip for an install dir without spaces.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn plain_roundtrip() {
+        let fx = Fx::new("plainrt");
+        fx.release(ARM);
+        let dir = fx.root.join("plain");
+        expect_ok(&run(zsh(&fx)
+            .env("NAV_MODIFY_PATH", "1")
+            .env("NAV_INSTALL_DIR", &dir)));
+        let line = format!("{MARKER}\nexport PATH=\"{}:$PATH\"\n", dir.display());
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), line);
+        let o = run(Command::new(dir.join("navctl"))
+            .arg("uninstall")
+            .env_clear()
+            .env("HOME", &fx.home)
+            .env("NAV_TEST_SERVICE_ROOT", fx.root.join("no-service")));
+        assert!(o.status.success(), "{}{}", out(&o), err(&o));
+        assert!(out(&o).contains("Removed the PATH line"), "{}", out(&o));
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), "");
     }
 
     const EARLIER: &str = "An earlier install added ";
@@ -1100,7 +1177,7 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
     fn zdotdir_used() {
         let fx = Fx::new("zdot");
         fx.release(ARM);
-        let z = fx.root.join("z dot");
+        let z = fx.home.join("z dot");
         fs::create_dir_all(&z).unwrap();
         expect_ok(&run(zsh(&fx)
             .env("NAV_MODIFY_PATH", "1")
@@ -1108,6 +1185,134 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_to_string(z.join(".zshrc")).unwrap(), block(&fx));
         assert!(!rc(&fx).exists());
         assert_eq!(path_edit(&fx), rc_quoted(&z.join(".zshrc")));
+        undo_empties(&fx, &z.join(".zshrc"));
+    }
+
+    /// An install that declined startup file `file` for `why`: hint only.
+    fn not_edited(fx: &Fx, o: &Output, file: &str, why: &str) {
+        expect_ok(o);
+        let note = format!("Not changing {file} automatically: {why}");
+        assert!(out(o).contains(&note), "{}", out(o));
+        assert!(out(o).contains(&format!("Add this line to {file}:")));
+        assert!(!out(o).contains("[Y/n]"), "{}", out(o));
+        assert_eq!(path_edit(fx), "null");
+    }
+
+    /// Uninstall skips a file outside the home, so the installer doesn't edit it.
+    #[test]
+    fn zdotdir_outside() {
+        let fx = Fx::new("zout");
+        fx.release(ARM);
+        let z = fx.root.join("z dot");
+        fs::create_dir_all(&z).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1").env("ZDOTDIR", &z));
+        not_edited(
+            &fx,
+            &o,
+            &z.join(".zshrc").display().to_string(),
+            "it is outside your home folder",
+        );
+        assert!(!z.join(".zshrc").exists());
+    }
+
+    /// `$HOME/link/..` is judged where it lands, not by its spelling.
+    #[test]
+    fn zdotdir_dotdot() {
+        let fx = Fx::new("zdotdot");
+        fx.release(ARM);
+        let outside = fx.root.join("outside");
+        fs::create_dir_all(outside.join("child")).unwrap();
+        symlink(outside.join("child"), fx.home.join("link")).unwrap();
+        let z = fx.home.join("link/..");
+        let shown = "~/link/../.zshrc";
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1").env("ZDOTDIR", &z));
+        not_edited(&fx, &o, shown, "it is outside your home folder");
+        let (ok, text) = run_pty(zsh(&fx).env("NO_COLOR", "1").env("ZDOTDIR", &z), "\n");
+        assert!(
+            ok && text.contains(shown) && !text.contains("[Y/n]"),
+            "{text}"
+        );
+        assert!(!outside.join(".zshrc").exists() && !rc(&fx).exists());
+        assert_eq!(path_edit(&fx), "null");
+    }
+
+    /// Uninstall won't edit through a symlink, so neither does the installer.
+    #[test]
+    fn symlinked_rc() {
+        let fx = Fx::new("rclink");
+        fx.release(ARM);
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, "").unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        not_edited(
+            &fx,
+            &run(zsh(&fx).env("NAV_MODIFY_PATH", "1")),
+            "~/.zshrc",
+            "it is a symlink",
+        );
+        let (ok, text) = run_pty(zsh(&fx).env("NO_COLOR", "1"), "\n");
+        assert!(
+            ok && text.contains("it is a symlink") && !text.contains("[Y/n]"),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "");
+        assert!(fs::symlink_metadata(rc(&fx))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    /// A FIFO or a directory as the startup file is refused, never appended to.
+    #[test]
+    fn fifo_rc() {
+        let fx = Fx::new("rcfifo");
+        fx.release(ARM);
+        expect_ok(&run(Command::new("/usr/bin/mkfifo").arg(rc(&fx))));
+        let (o, timed_out) = bounded(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        assert!(!timed_out, "installer hung on the FIFO");
+        not_edited(&fx, &o, "~/.zshrc", "it isn't a regular file");
+        fs::remove_file(rc(&fx)).unwrap();
+        fs::create_dir(rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        not_edited(&fx, &o, "~/.zshrc", "it isn't a regular file");
+    }
+
+    /// A folder whose name is the home's plus a trailing newline isn't the home.
+    #[test]
+    fn zdotdir_newline() {
+        let fx = Fx::new("znl");
+        fx.release(ARM);
+        let twin = fx.root.join("h ome\n");
+        fs::create_dir_all(&twin).unwrap();
+        symlink(&twin, fx.home.join("link")).unwrap();
+        let o = run(zsh(&fx)
+            .env("NAV_MODIFY_PATH", "1")
+            .env("ZDOTDIR", fx.home.join("link")));
+        not_edited(&fx, &o, "~/link/.zshrc", "it is outside your home folder");
+        assert!(!twin.join(".zshrc").exists());
+    }
+
+    /// A startup file owned by someone else is refused: a hard link to a
+    /// root-owned file. Skipped unless the link is foreign-owned and can't be
+    /// opened for writing, so the host's file can never be changed.
+    #[test]
+    fn foreign_rc() {
+        use std::os::unix::fs::MetadataExt;
+        let fx = Fx::new("rcowner");
+        fx.release(ARM);
+        if fs::hard_link("/private/etc/hosts", rc(&fx)).is_err() {
+            return;
+        }
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let foreign = fs::metadata(rc(&fx)).unwrap().uid() != me;
+        if !foreign || fs::OpenOptions::new().append(true).open(rc(&fx)).is_ok() {
+            return;
+        }
+        let before = fs::read(rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        not_edited(&fx, &o, "~/.zshrc", "it belongs to another user");
+        assert_eq!(fs::read(rc(&fx)).unwrap(), before);
     }
 
     #[test]
@@ -1139,23 +1344,11 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_dir(&fx.home).unwrap().count(), 1, "only .local");
     }
 
-    /// An rc file that can't be written falls back to the hint, exit 0.
+    /// A read-only rc file falls back to the hint, exit 0.
     #[test]
     fn rc_unwritable() {
         let fx = Fx::new("rcfail");
         fx.release(ARM);
-        fs::create_dir(rc(&fx)).unwrap();
-        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
-        expect_ok(&o);
-        assert!(out(&o).contains("Couldn't change ~/.zshrc"), "{}", out(&o));
-        assert!(
-            out(&o).contains("isn't on your PATH yet. Add this line"),
-            "{}",
-            out(&o)
-        );
-        assert_eq!(path_edit(&fx), "null");
-
-        fs::remove_dir(rc(&fx)).unwrap();
         fs::write(rc(&fx), "keep\n").unwrap();
         fs::set_permissions(rc(&fx), fs::Permissions::from_mode(0o444)).unwrap();
         let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));

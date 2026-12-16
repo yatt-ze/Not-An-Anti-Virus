@@ -342,6 +342,49 @@ append_block() {
     printf '%s%s\n%s\n' "$_sep" "$PATH_MARKER" "$2" 2>/dev/null >>"$1"
 }
 
+# Sets PHYS to directory $1 with every symlink resolved; fails if it can't be
+# entered. The x keeps a trailing newline in a name, which $(...) would strip.
+phys_dir() {
+    PHYS=$(cd -P "$1" 2>/dev/null && pwd -P && printf x) || return 1
+    PHYS=${PHYS%?x}
+}
+
+# True if `navctl uninstall` could undo an append to startup file $1; else sets
+# RC_WHY. Uses its checks, and requires the user to own an existing file even
+# without sudo. A missing file is fine: the append creates it.
+rc_editable() {
+    _dir=$(dirname "$1")
+    if [ ! -d "$_dir" ]; then
+        RC_WHY="its folder doesn't exist"
+        return 1
+    fi
+    phys_dir "$_dir" || {
+        RC_WHY="its folder can't be checked"
+        return 1
+    }
+    case $PHYS/ in
+        "$HOME_CANON"/*) ;;
+        *)
+            RC_WHY="it is outside your home folder"
+            return 1
+            ;;
+    esac
+    # macOS-only script, and every /bin/sh macOS can select (bash, dash, zsh) has test -O.
+    # shellcheck disable=SC3067
+    if [ -L "$1" ]; then
+        RC_WHY="it is a symlink"
+    elif [ ! -e "$1" ]; then
+        return 0
+    elif [ ! -f "$1" ]; then
+        RC_WHY="it isn't a regular file"
+    elif [ ! -O "$1" ]; then
+        RC_WHY="it belongs to another user"
+    else
+        return 0
+    fi
+    return 1
+}
+
 # Sets PREV_STATE for $1, the startup file an earlier install edited: gone (no
 # block left to undo), held (marker present) or unknown (couldn't check).
 prev_edit_state() {
@@ -407,6 +450,11 @@ offer_path() {
         PATH_EDIT=$_rc
         return
     fi
+    if ! rc_editable "$_rc"; then
+        note "Not changing $(pretty "$_rc") automatically: $RC_WHY"
+        path_hint "$1" nointro "$_rc"
+        return
+    fi
     _asked=
     _yes=
     if [ "$_mode" = 1 ]; then
@@ -429,6 +477,10 @@ offer_path() {
     fi
     if [ -z "$_yes" ]; then
         path_hint "$1" nointro "$_rc"
+    elif ! rc_editable "$_rc"; then
+        # Replaced while the prompt was open.
+        note "Not changing $(pretty "$_rc") automatically: $RC_WHY"
+        path_hint "$1" nointro "$_rc"
     elif append_block "$_rc" "$_export"; then
         step "Added $(pretty "$1") to PATH in $(pretty "$_rc")"
         printf 'Open a new terminal to start using navctl.\n\n'
@@ -437,6 +489,14 @@ offer_path() {
         note "Couldn't change $(pretty "$_rc")"
         if [ -n "$_asked" ]; then path_hint "$1" nointro "$_rc"; else path_hint "$1" "" "$_rc"; fi
     fi
+}
+
+# For install dir $1 containing a colon, which no PATH entry can: prints how to
+# run binary $2 by its full path, in place of the PATH steps and footer.
+colon_hint() {
+    _q="'$(printf '%s' "$2" | sed "s/'/'\\\\''/g")'"
+    printf "%s!%s %s contains a colon, which separates PATH entries, so it can't go on PATH.\n" "$YEL" "$Z" "$(pretty "$1")"
+    printf 'Get started: %s%s scan <file or .app>%s  (%s%s --help%s for more)\n' "$CYN" "$_q" "$Z" "$CYN" "$_q" "$Z"
 }
 
 # Warns when another navctl earlier on PATH would run instead of the one in $1.
@@ -462,7 +522,8 @@ main() {
         *) die "HOME must be an absolute path (got $HOME)" "Set HOME to your home directory and rerun." ;;
     esac
     check_path_chars HOME "$HOME"
-    HOME_CANON=$(cd "$HOME" 2>/dev/null && pwd -P) || HOME_CANON=$HOME
+    HOME_CANON=$HOME
+    if phys_dir "$HOME"; then HOME_CANON=$PHYS; fi
     RECEIPT=$HOME/.local/share/nav/install-receipt.json
 
     case ${NAV_MODIFY_PATH:-} in
@@ -537,6 +598,12 @@ main() {
         result="Updated navctl $PREV_VERSION $ARROW $version"
     fi
     printf '%s%s%s in %s\n\n' "$B" "$result" "$Z" "$(pretty "$canon")"
+    case $dir in
+        *:*)
+            colon_hint "$dir" "$dest"
+            return
+            ;;
+    esac
     case ":${PATH:-}:" in
         *":$dir:"* | *":$canon:"*) shadow_hint "$canon" ;;
         *) offer_path "$dir" ;;
