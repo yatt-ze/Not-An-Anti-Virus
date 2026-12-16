@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.131 (2026-12-17):** §13: the minor/patch line is redrawn. The minor bumped for any behaviour change, so a batch of fixes and corrections (an exit code put right, a missing list entry, installer guards) forced a minor release that signalled new product work that wasn't there. Now the minor marks additions (a rule, format, command or option), any change to detection or scoring (a false-positive fix that moves scores included), and a deliberate new meaning for an existing contract. The patch covers fixes and corrections, a correction being a return to intended or documented behaviour, even when users can see it. Pre-1.0 behaviour is still settling, so release notes name every script-visible change with its old and new behaviour. §8's `schema_version` and rule-ID stability are unchanged. `AGENTS.md` matches.
+
+---
+
 **Changelog from v1.130 (2026-12-16):** §11.1a: the malware benchmark gate also fails when a sample loses target coverage (#619). `malware diff` and `malware compare` read only per-file rows, so a sample whose scan newly stopped short (a depth or file budget, unreadable entries, a mount gap) passed whenever the rows it did produce were unchanged: the gap #591 closed for `corpus diff`. Both now read target summaries and compare them the same way. A target complete in base and incomplete or unknown in new fails the sample it lies under, naming the target and cause; one under no manifest sample fails the run; one under a sample left out by `--id` is ignored, as its rows are. Output without summaries compares as before.
 
 ---
