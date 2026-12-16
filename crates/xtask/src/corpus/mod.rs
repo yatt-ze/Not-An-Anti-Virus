@@ -20,7 +20,7 @@ pub enum CorpusCommand {
     /// failed on a chunk.
     Scan(ScanArgs),
     /// Diff two JSONL scans; exit 2 on a regression, a missing file, lost
-    /// target coverage or an empty base.
+    /// target coverage, conflicting rows for one path or an empty base.
     Diff(DiffArgs),
     /// Build base and new navctl, scan both, diff.
     Compare(CompareArgs),
