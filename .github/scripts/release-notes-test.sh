@@ -30,6 +30,10 @@ expect bounded 0 $'- kept\n' \
   $'## Changes\n- kept\n## Testing\n- not notes\n'
 expect crlf 0 $'- kept\n' $'## Changes\r\n- kept\r\nCloses #3\r\n'
 expect only-fixes 1 '' $'## Changes\nFixes #1\nCloses #2\n'
+# #604: every spelling staging-issues.sh reads is bookkeeping.
+expect spellings 1 '' $'## Changes\nFixes #1\nResolved #2\nFIXES #3\nFixes: #4\n'
+expect mixed 0 $'- Faster zip scans (#612)\n- fixes a hang in #5 handling\nFixes #1, #2\n' \
+  $'## Changes\n- Faster zip scans (#612)\nClosed #7\n* ReSoLvEs\t#8\n- fixes a hang in #5 handling\nFixes #1, #2\nfix:  #9 \n'
 expect no-section 1 '' $'## Summary\n- a change\n'
 expect empty-section 1 '' $'## Changes\n\n## Testing\n- x\n'
 expect other-heading 1 '' $'## Changes extra\n- x\n'
