@@ -288,7 +288,7 @@ impl ScanContext {
         self.read_range_cow(offset, len).map(Cow::into_owned)
     }
 
-    /// Core of [`Self::read_at`] and [`ByteSource::read_range`]: borrows
+    /// Core of [`Self::read_at`] and [`crate::formats::source::ByteSource::read_range`]: borrows
     /// straight from `content` when the whole range is already held there,
     /// so a caller making many small ranged reads (`macho::scan_ranged`)
     /// doesn't copy on every one of them (§5.2).

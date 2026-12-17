@@ -242,7 +242,7 @@ impl HighEntropyRule {
         self.eval_macho_images_with(ctx, content, images, true, || false)
     }
 
-    /// [`Self::eval_macho_images`] with the Apple-anchor check injected. A
+    /// `Self::eval_macho_images` with the Apple-anchor check injected. A
     /// payload region that reaches weight 15 only by non-standard name plus
     /// small `__text` (not writable+executable) is demoted to corroboration
     /// when the file verifies to an Apple anchor (§5.2). `anchored` runs at

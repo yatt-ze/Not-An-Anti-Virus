@@ -33,7 +33,7 @@ pub(super) fn join_pieces(pieces: &[String]) -> Vec<u8> {
     kept.join("\n").into_bytes()
 }
 
-/// The walker behind [`distribution_js`], over UTF-8 or 8-bit bytes;
+/// The walker behind `distribution_js`, over UTF-8 or 8-bit bytes;
 /// `transcoded` says they came out of [`utf16_to_utf8`]. Pieces collected
 /// before a failure stay in `pieces`; an unterminated `<script>` contributes
 /// its body so far.

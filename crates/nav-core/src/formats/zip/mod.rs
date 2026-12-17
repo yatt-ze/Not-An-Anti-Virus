@@ -213,7 +213,7 @@ pub struct Unmasked {
 /// What [`read`] could not inspect, and how many members it visited.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ZipRead {
-    /// The first [`MAX_GAPS`] distinct gaps.
+    /// The first `MAX_GAPS` distinct gaps.
     pub gaps: Vec<Gap>,
     /// Distinct gaps past those.
     pub more_gaps: usize,
