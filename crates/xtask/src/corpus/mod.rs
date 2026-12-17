@@ -67,7 +67,7 @@ pub struct CompareArgs {
     /// Git revision of the base build.
     #[arg(long, default_value = "origin/main")]
     base: String,
-    /// Output directory (default: target/xtask-corpus/<unix-seconds>).
+    /// Output directory (default: `target/xtask-corpus/<unix-seconds>`).
     #[arg(long)]
     out_dir: Option<PathBuf>,
     #[command(flatten)]
