@@ -164,8 +164,8 @@ pub(crate) fn can_stream(ctx: &ScanContext) -> bool {
 }
 
 /// Whether `evaluate` streams the whole file: it is truncated and
-/// streamable. A truncated capture is never read as a zip, so it is never
-/// scored through members.
+/// streamable. A truncated capture is never read as a zip (`zip_inspection`'s
+/// `inspect` returns `None` for one), so it is never scored through members.
 pub(crate) fn streams_truncated(ctx: &ScanContext) -> bool {
     ctx.truncated && can_stream(ctx)
 }
