@@ -29,7 +29,7 @@ if ! out=$(cargo test --quiet --workspace 2>&1); then
     exit 1
 fi
 cargo run --quiet -p xtask -- arch >/dev/null || {
-    cargo run --quiet -p xtask -- arch >&2
+    cargo run --quiet -p xtask -- arch >&2 || true
     echo "pre-commit: cargo xtask arch failed (§2.1 layering)" >&2
     exit 1
 }
