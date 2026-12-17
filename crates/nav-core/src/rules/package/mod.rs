@@ -14,7 +14,7 @@
 
 use super::{
     embedded_content_ruleset, uninspected_container_ruleset, zip_member_ruleset,
-    LAUNCHD_PERSISTENCE_ID,
+    LAUNCHD_PERSISTENCE_ID, UNINSPECTED_CONTAINER_ID,
 };
 use crate::engine::context::{MemberLabel, ScanContext};
 use crate::engine::evaluate::{scan_context, scan_embedded_bytes};

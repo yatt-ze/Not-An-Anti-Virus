@@ -347,9 +347,14 @@ impl ScriptsScanned {
         }
         // Reads the zip cached by `zips.inspect`, never again.
         let container = scan_context(&ctx, &uninspected_container_ruleset());
-        // Any outcome but a clean one; ByteBudget is ctx-wide, from earlier runs.
+        // The container rule's own outcome only: ByteBudget and other rules'
+        // incomplete marks are ctx-wide, from the scans above.
         self.nested_gap |= !container.signals.is_empty()
-            || (container.coverage_gaps.iter()).any(|gap| *gap != CoverageGap::ByteBudget);
+            || (container.coverage_gaps.iter()).any(|gap| match gap {
+                CoverageGap::ByteBudget => false,
+                CoverageGap::RuleIncomplete { rule } => rule == UNINSPECTED_CONTAINER_ID,
+                _ => true,
+            });
         zips.decoded = zips.decoded.saturating_add(ctx.decoded_bytes() as usize);
     }
 }

@@ -124,7 +124,7 @@ pub(crate) fn inspection_with<'c>(
 /// content rules skip it or scan [`masked_content`] rather than count a
 /// stored member twice (§6.2). A prefixed zip keeps its raw scan, as its
 /// leading text may run. Embedded zips are decided by their container
-/// (`package::scan_member`).
+/// (`ScriptsScanned::scan_member` in `rules/package/scripts.rs`).
 pub(crate) fn scored_through_members(ctx: &ScanContext, rules: MemberRules) -> bool {
     ctx.is_file_backed()
         && ctx
