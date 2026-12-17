@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ci.yml's dedupe step (§13, #527): writes tree= and skip= to $GITHUB_OUTPUT.
-# skip=true only when this tree already passed in a valid same-repo run; any
-# lookup failure, or a re-run (ATTEMPT > 1), runs the matrix. Always exits 0.
-# Env: GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_OUTPUT, ATTEMPT, GH_TOKEN.
+# skip=true only when a successful push run here tested this tree; any
+# lookup failure, or a re-run (ATTEMPT > 1), runs the matrix. Exits 0 once
+# its env is set: GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_OUTPUT, ATTEMPT, GH_TOKEN.
 set -uo pipefail
 repo=$GITHUB_REPOSITORY
 done_with() { echo "$1"; echo "skip=$2" >> "$GITHUB_OUTPUT"; exit 0; }
@@ -23,9 +23,11 @@ for id in $runs; do
   head=$(gh api "repos/$repo/actions/runs/$id" -q 'select(
       .path == ".github/workflows/ci.yml" and .conclusion == "success"
       and .event == "push"
-      and .head_repository.full_name == .repository.full_name) | .head_sha') || continue
+      and .head_repository.full_name == .repository.full_name) | .head_sha') \
+    || done_with "::warning::run $id lookup failed; running CI" false
   [[ -n $head ]] || continue
-  theirs=$(gh api "repos/$repo/git/commits/$head" -q .tree.sha) || continue
+  theirs=$(gh api "repos/$repo/git/commits/$head" -q .tree.sha) \
+    || done_with "::warning::run $id head lookup failed; running CI" false
   [[ $theirs == "$tree" ]] && done_with "tree $tree passed in run $id; skipping the matrix" true
 done
 [[ -z $runs ]] || echo "::warning::markers for $tree found, none from a valid run"

@@ -101,11 +101,13 @@ ours; markers "$TA" "[$(marker 11 false),$(marker 12 false)]"
 run_record 11 push success h1
 run_record 12 push success h2; commit h2 "$TA"
 run
-check "skips on the second" skips true
+check "runs CI" skips false
+check "warns" warns
 
 n=0
 for bad in "push failure h1" "push success h1 fork/r" \
-  "push success h1 o/r .github/workflows/other.yml" "schedule success h1"; do
+  "push success h1 o/r .github/workflows/other.yml" "schedule success h1" \
+  "workflow_dispatch success h1"; do
   # shellcheck disable=SC2086 # word-split on purpose
   set -- $bad
   n=$((n + 1))
@@ -134,7 +136,8 @@ case_dir run-lookup-fails
 ours; markers "$TA" "[$(marker 11 false),$(marker 12 false)]"
 run_record 12 push success h2; commit h2 "$TA"
 run
-check "skips on the second" skips true
+check "runs CI" skips false
+check "warns" warns
 
 case_dir re-run
 ours; markers "$TA" "[$(marker 11 false)]"
