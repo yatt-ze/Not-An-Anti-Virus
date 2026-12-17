@@ -1056,6 +1056,27 @@ fn unparsed_plist_member_partial() {
     ));
 }
 
+/// Another rule's gap on a script member doesn't make the package partial:
+/// only the container check's own outcome counts (§6.2, §11.8).
+#[test]
+fn member_rule_gap_ignored() {
+    use crate::rules::helpers::text_scan::quarantine_strip_exec::MAX_TRACKED;
+    let junk: String = (0..MAX_TRACKED + 1)
+        .map(|i| format!("curl -o /tmp/j{i} U\n"))
+        .collect();
+    let body = format!("curl -o /tmp/x U\n{junk}xattr -c /tmp/x\nchmod +x /tmp/x\n/tmp/x\n");
+    let alone = ScanContext::from_embedded_bytes("helper.sh", body.clone().into_bytes(), false);
+    let gaps =
+        crate::engine::evaluate::scan_context(&alone, &embedded_content_ruleset()).coverage_gaps;
+    assert!(gaps.contains(&CoverageGap::RuleIncomplete {
+        rule: "quarantine-strip-exec".into()
+    }));
+    let pkg = pkg_with_script_member(("helper.sh", body.as_bytes()), false);
+    let c = ctx("d.pkg", &pkg);
+    assert!(InstallerScriptRule.evaluate(&c).is_ok());
+    assert!(!c.marked_incomplete("installer-script-suspicious"));
+}
+
 /// A ZIP read in full inside `Scripts` stays a clean read.
 #[test]
 fn a_readable_zip_in_scripts_stays_complete() {
