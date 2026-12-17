@@ -66,7 +66,7 @@ Exit codes: `0` clean, `1` suspicious, `2` high risk, `3` not fully checked,
 
 ## Status
 
-NAV is in **early development** (v0.26.0). `navctl scan` and `navctl rules
+NAV is in **early development** (v0.26.1). `navctl scan` and `navctl rules
 test` work and run as your own user. `navd`, the background service, is only a
 stub: automatic scanning of downloads, persistence and network monitoring, and
 notifications are planned, not built.
