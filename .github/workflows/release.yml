@@ -1,7 +1,8 @@
 # Release (§13, #250): publishes navctl for both macOS targets when CI passes
 # on a push to main whose workspace version has no vX.Y.Z tag yet. It builds
 # the exact commit CI passed on (workflow_run.head_sha), never the branch tip;
-# that run may have skipped the matrix for a tree that already passed (#527).
+# that run may have skipped the matrix for a tree that already passed in a
+# push run (#527, #646).
 # Manual dispatch runs on main only and publishes only when asked; a PR that
 # edits this file runs the build as a dry run and smoke-tests the latest
 # published release. The smoke job also updates to it from the release before.

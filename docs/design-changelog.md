@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.132 (2026-12-17):** §13: CI reuses a passed tree only from a push run that tested it (#646). The `dedupe` job accepted a `ci-passed-<tree>` marker from any successful same-repo push or PR run carrying the same `ci.yml`, but nothing tied the marker to the tree that run tested: any step of such a run could upload a marker under another tree's name, and a later run of that tree skipped the matrix, `release.yml` included. A marker now counts only from a successful push run whose head commit has the looked-up tree; for a push run that commit is both the tested tree and the workflow's source. Pull-request runs are no longer sources, since they test a merge ref the runs API doesn't record, so their logs can't be checked against it; `record` uploads on push runs only. A push to `staging` after a PR merge now runs the full matrix. A release PR and main's merge commit still skip when the release branch has staging's tree. The dedupe logic moved to `.github/scripts/ci-dedupe.sh` with an offline test, and a failed checkout of it runs the matrix.
+
+---
+
 **Changelog from v1.131 (2026-12-17):** §13: the minor/patch line is redrawn. The minor bumped for any behaviour change, so a batch of fixes and corrections (an exit code put right, a missing list entry, installer guards) forced a minor release that signalled new product work that wasn't there. Now the minor marks additions (a rule, format, command or option), any change to detection or scoring (a false-positive fix that moves scores included), and a deliberate new meaning for an existing contract. The patch covers fixes and corrections, a correction being a return to intended or documented behaviour, even when users can see it. Pre-1.0 behaviour is still settling, so release notes name every script-visible change with its old and new behaviour. §8's `schema_version` and rule-ID stability are unchanged. `AGENTS.md` matches.
 
 ---

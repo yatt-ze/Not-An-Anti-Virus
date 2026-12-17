@@ -15,19 +15,18 @@ echo "tree=$tree" >> "$GITHUB_OUTPUT"
 runs=$(gh api "repos/$repo/actions/artifacts?name=ci-passed-$tree&per_page=100" \
   -q '.artifacts[] | select(.expired == false) | .workflow_run.id') \
   || done_with "::warning::marker lookup failed; running CI" false
-# A marker counts only from a successful push/PR run in this repo
-# whose head carries this run's ci.yml: fork PRs can upload any
-# artifact name, and a branch could edit ci.yml to record any tree.
-ours=$(gh api "repos/$repo/contents/.github/workflows/ci.yml?ref=$GITHUB_SHA" -q .sha) \
-  || done_with "::warning::ci.yml lookup failed; running CI" false
+# A marker counts only from a successful push run in this repo whose head
+# commit has this tree. Anything in a run can upload an artifact under any
+# name; a push run's head_sha is the commit it tested, workflow included. A
+# PR run tests its merge ref, which the runs API doesn't record (#646).
 for id in $runs; do
   head=$(gh api "repos/$repo/actions/runs/$id" -q 'select(
       .path == ".github/workflows/ci.yml" and .conclusion == "success"
-      and (.event == "push" or .event == "pull_request")
+      and .event == "push"
       and .head_repository.full_name == .repository.full_name) | .head_sha') || continue
   [[ -n $head ]] || continue
-  theirs=$(gh api "repos/$repo/contents/.github/workflows/ci.yml?ref=$head" -q .sha) || continue
-  [[ $theirs == "$ours" ]] && done_with "tree $tree passed in run $id; skipping the matrix" true
+  theirs=$(gh api "repos/$repo/git/commits/$head" -q .tree.sha) || continue
+  [[ $theirs == "$tree" ]] && done_with "tree $tree passed in run $id; skipping the matrix" true
 done
 [[ -z $runs ]] || echo "::warning::markers for $tree found, none from a valid run"
 done_with "tree $tree has no passing run; running CI" false

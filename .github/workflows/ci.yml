@@ -7,8 +7,8 @@
 # covered by --all/--workspace), a
 # supply-chain advisory-DB check (§11, NAV-017), and cargo xtask verify
 # --fake (install/uninstall/residue orchestration, §11.10) on both runners.
-# A tree that already passed in a same-repo run skips everything but audit
-# (`dedupe` / `record`, §13, #527).
+# A tree that already passed in a push run here skips everything but audit
+# (`dedupe` / `record`, §13, #527, #646).
 name: CI
 
 on:
@@ -47,11 +47,10 @@ env:
   FUZZ_TOOLCHAIN: nightly-2026-11-17
 
 jobs:
-  # Skips the matrix when this exact tree already passed in a same-repo CI
-  # run: a PR's merge ref, then the identical merge commit pushed after it,
-  # or a release branch cut from staging's tip. Any lookup failure runs it;
-  # so does "Re-run all jobs" (attempt > 1). "Re-run failed jobs" keeps this
-  # job's old output.
+  # Skips the matrix when this exact tree already passed in a push run of
+  # this repo: a release PR's merge ref and main's merge commit, when the
+  # release branch has staging's tree. Any lookup failure runs it; so does
+  # "Re-run all jobs" (attempt > 1). "Re-run failed jobs" keeps its output.
   dedupe:
     name: skip a tree that already passed
     if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -154,14 +153,14 @@ jobs:
       - run: cargo check --workspace --all-targets --locked
 
   # Marks this tree as passed for `dedupe`, before audit finishes: dedupe
-  # also requires the run's conclusion. Fork PRs don't record.
+  # also requires the run's conclusion. Only push runs record, since only
+  # their head_sha names the tree they tested.
   record:
     name: record a passing tree
     needs: [dedupe, fmt, test, msrv, fuzz-build]
     if: >-
       needs.dedupe.outputs.skip != 'true' && needs.dedupe.outputs.tree != ''
-      && (github.event_name == 'push'
-          || github.event.pull_request.head.repo.full_name == github.repository)
+      && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - run: echo "$TREE" > "$RUNNER_TEMP/tree"

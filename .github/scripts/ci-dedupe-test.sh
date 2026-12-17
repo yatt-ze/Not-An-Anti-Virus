@@ -33,7 +33,6 @@ reply() { # reply PATH JSON
   printf '%s\n' "$2" >"$STUB/api/$(printf '%s' "$1" | tr '/?&=.' '_____')"
 }
 commit() { reply "repos/o/r/git/commits/$1" "{\"sha\":\"$1\",\"tree\":{\"sha\":\"$2\"}}"; }
-workflow() { reply "repos/o/r/contents/.github/workflows/ci.yml?ref=$1" "{\"sha\":\"$2\"}"; }
 markers() { # markers TREE JSON-ARTIFACTS
   reply "repos/o/r/actions/artifacts?name=ci-passed-$1&per_page=100" "{\"artifacts\":$2}"
 }
@@ -44,8 +43,8 @@ run_record() { # run_record ID EVENT CONCLUSION HEAD_SHA [HEAD_REPO] [PATH]
     '{path: $path, conclusion: $c, event: $event, head_sha: $head,
       head_repository: {full_name: $hr}, repository: {full_name: "o/r"}}')"
 }
-# The run under test: commit "me" with tree A and ci.yml blob "wf".
-ours() { commit me "$TA"; workflow me wf; }
+# The run under test: commit "me" with tree A.
+ours() { commit me "$TA"; }
 run() {
   set +e
   PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_SHA=me \
@@ -75,23 +74,34 @@ check "no warning" quiet
 
 case_dir push
 ours; markers "$TA" "[$(marker 11 false)]"
-run_record 11 push success h1; workflow h1 wf
+run_record 11 push success h1; commit h1 "$TA"
 run
 check "skips" skips true
 check "tree set" has_tree
 
+# A PR run tests its merge ref, not its head: never a source, even when
+# its head has this tree.
 case_dir pull-request
 ours; markers "$TA" "[$(marker 11 false)]"
-run_record 11 pull_request success h1; workflow h1 wf
-run
-check "skips" skips true
-
-case_dir workflow-differs
-ours; markers "$TA" "[$(marker 11 false)]"
-run_record 11 push success h1; workflow h1 other
+run_record 11 pull_request success h1; commit h1 "$TA"
 run
 check "runs CI" skips false
 check "warns" warns
+
+# #646: a successful push run of tree B uploaded a marker named for tree A.
+case_dir other-tree
+ours; markers "$TA" "[$(marker 11 false)]"
+run_record 11 push success h1; commit h1 "$TB"
+run
+check "runs CI" skips false
+check "warns" warns
+
+case_dir head-lookup-fails
+ours; markers "$TA" "[$(marker 11 false),$(marker 12 false)]"
+run_record 11 push success h1
+run_record 12 push success h2; commit h2 "$TA"
+run
+check "skips on the second" skips true
 
 n=0
 for bad in "push failure h1" "push success h1 fork/r" \
@@ -101,14 +111,14 @@ for bad in "push failure h1" "push success h1 fork/r" \
   n=$((n + 1))
   case_dir "invalid-$n"
   ours; markers "$TA" "[$(marker 11 false)]"
-  run_record 11 "$@"; workflow h1 wf
+  run_record 11 "$@"; commit h1 "$TA"
   run
   check "runs CI" skips false
 done
 
 case_dir expired
 ours; markers "$TA" "[$(marker 11 true)]"
-run_record 11 push success h1; workflow h1 wf
+run_record 11 push success h1; commit h1 "$TA"
 run
 check "runs CI" skips false
 check "no warning" quiet
@@ -116,19 +126,19 @@ check "no warning" quiet
 case_dir second-valid
 ours; markers "$TA" "[$(marker 11 false),$(marker 12 false)]"
 run_record 11 push failure h1
-run_record 12 push success h2; workflow h2 wf
+run_record 12 push success h2; commit h2 "$TA"
 run
 check "skips" skips true
 
 case_dir run-lookup-fails
 ours; markers "$TA" "[$(marker 11 false),$(marker 12 false)]"
-run_record 12 push success h2; workflow h2 wf
+run_record 12 push success h2; commit h2 "$TA"
 run
 check "skips on the second" skips true
 
 case_dir re-run
 ours; markers "$TA" "[$(marker 11 false)]"
-run_record 11 push success h1; workflow h1 wf
+run_record 11 push success h1; commit h1 "$TA"
 ATTEMPT=2 run
 check "runs CI" skips false
 check "tree set" has_tree
