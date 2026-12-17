@@ -2,6 +2,7 @@
 #   cargo fmt --all -- --check
 #   cargo clippy --workspace --all-targets -- -D warnings
 #   cargo test --workspace
+#   cargo xtask arch
 # plus fmt, clippy and a build of the nightly-only fuzz targets
 # (crates/nav-core/fuzz is a separate workspace by design, so it is not
 # covered by --all/--workspace), a
