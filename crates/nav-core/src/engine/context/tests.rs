@@ -567,3 +567,11 @@ fn a_tool_is_not_run_without_allowance_for_the_file() {
     assert!(!ctx.allowance_hit());
     let _ = std::fs::remove_file(&path);
 }
+
+/// `formats/` can't import `MAX_CONTENT_BYTES` (§2.1), so the zip member cap
+/// is a literal copy of it (§6.2, #645).
+#[test]
+fn zip_member_cap_matches_content_prefix() {
+    let limits = crate::formats::zip::ZipLimits::default();
+    assert_eq!(limits.max_member_bytes, MAX_CONTENT_BYTES);
+}
