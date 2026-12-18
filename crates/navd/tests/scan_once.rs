@@ -168,6 +168,13 @@ fn deep_empty_tree_reports_budget_stop() {
         std::process::id(),
         Instant::now()
     ));
+    struct Cleanup<'a>(&'a Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _cleanup = Cleanup(&root);
     let mut leaf = root.clone();
     for _ in 0..70 {
         leaf.push("d");
@@ -185,7 +192,6 @@ fn deep_empty_tree_reports_budget_stop() {
         assert!(stderr.contains(BUDGET_NOTE), "{args:?}: {stderr}");
         assert!(out.stdout.is_empty(), "{args:?}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
