@@ -11,14 +11,16 @@ pub(crate) mod scan;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Subcommand};
 
 #[derive(Subcommand)]
 pub enum CorpusCommand {
-    /// Scan roots with one navctl build into a JSONL file.
+    /// Scan roots with one navctl build into a JSONL file; exit 2 if navctl
+    /// failed on a chunk.
     Scan(ScanArgs),
-    /// Diff two JSONL scans; exit 2 on a regression, a missing file or an empty base.
+    /// Diff two JSONL scans; exit 2 on a regression, a missing file, lost
+    /// target coverage, conflicting rows for one path or an empty base.
     Diff(DiffArgs),
     /// Build base and new navctl, scan both, diff.
     Compare(CompareArgs),
@@ -80,27 +82,16 @@ pub fn run(cmd: CorpusCommand) -> Result<ExitCode> {
                 navctl: &a.navctl,
                 out: &a.out,
             };
-            scan::run(&[target], &planned, a.tuning.jobs)?;
-            Ok(ExitCode::SUCCESS)
+            let summaries = scan::run(&[target], &planned, a.tuning.jobs)?;
+            Ok(diff::gate_exit(scan::all_clean(&summaries)))
         }
         CorpusCommand::Diff(a) => {
-            let base = parse::load(&a.base)?;
-            let new = parse::load(&a.new)?;
-            let report = diff::diff(&base, &new);
+            let base = parse::load_scan(&a.base)?;
+            let new = parse::load_scan(&a.new)?;
+            let report = diff::diff_scans(&base, &new);
             print!("{}", diff::render(&report, a.all));
             Ok(report.exit_code())
         }
         CorpusCommand::Compare(a) => compare::run(a),
     }
-}
-
-/// `path` joined onto the current directory if relative (no symlink
-/// resolution, no existence check).
-pub fn absolute(path: &std::path::Path) -> Result<PathBuf> {
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-    Ok(std::env::current_dir()
-        .context("reading current directory")?
-        .join(path))
 }

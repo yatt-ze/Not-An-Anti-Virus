@@ -1,35 +1,55 @@
 {
-  "benign/CHANGELOG.md": {
+  "benign/archives/compressed_archive.tar.gz": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/ElectronDemo.app": {
+  "benign/archives/ditto_streamed_ordinary.zip": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/FrameworkOwnResources.app": {
+  "benign/archives/document_ordinary.docx": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/Hello.class": {
+  "benign/archives/nested_archive_ordinary.zip": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/NamedDiff.app": {
+  "benign/archives/unsigned_tools_ordinary.zip": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "zip-member-unsigned"
+    ],
+    "completeness": "complete"
+  },
+  "benign/bundles/ElectronDemo.app": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/SampleHelper.app": {
+  "benign/bundles/FrameworkOwnResources.app": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/bundles/NamedDiff.app": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/bundles/SampleHelper.app": {
     "score": 8,
     "recommendation": "no-action",
     "rule_ids": [
@@ -37,79 +57,13 @@
     ],
     "completeness": "complete"
   },
-  "benign/admin_filevault_prompt.sh": {
-    "score": 2,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "benign/admin_reset_prefs.sh": {
+  "benign/data/Hello.class": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/admin_toggle_wifi.sh": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/app_settings.json": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/browser_profile_paths.txt": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/build.sh": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/com.example.devtool.plist": {
-    "score": 8,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "launchd-persistence-plist"
-    ],
-    "completeness": "complete"
-  },
-  "benign/com.example.helper.plist": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/com.example.menubar.plist": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/compressed_archive.tar.gz": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/coursier_style_install.sh": {
-    "score": 2,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "benign/crlset_header_then_hashes": {
+  "benign/data/crlset_header_then_hashes": {
     "score": 5,
     "recommendation": "no-action",
     "rule_ids": [
@@ -117,19 +71,47 @@
     ],
     "completeness": "complete"
   },
-  "benign/csv_report.py": {
+  "benign/data/pdf_with_binary_stream.pdf": {
+    "score": 5,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "high-entropy-content"
+    ],
+    "completeness": "complete"
+  },
+  "benign/data/png_with_text_metadata.png": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/ditto_streamed_ordinary.zip": {
+  "benign/data/protobuf_model_header.onnx": {
+    "score": 5,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "high-entropy-content"
+    ],
+    "completeness": "complete"
+  },
+  "benign/docs/CHANGELOG.md": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/docs_install_instructions.html": {
+  "benign/docs/app_settings.json": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/docs/browser_profile_paths.txt": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/docs/docs_install_instructions.html": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -137,39 +119,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/document_ordinary.docx": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/formula.rb": {
-    "score": 2,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "benign/formula_cmake.rb": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/formula_git_clone.rb": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/inline_image_data_uri.js": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/install_guide.md": {
+  "benign/docs/install_guide.md": {
     "score": 9,
     "recommendation": "no-action",
     "rule_ids": [
@@ -177,7 +127,13 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_comment.sh": {
+  "benign/docs/readme.txt": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/installer/installer_comment.sh": {
     "score": 13,
     "recommendation": "no-action",
     "rule_ids": [
@@ -185,7 +141,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_distribution_js_bzip2_ordinary.pkg": {
+  "benign/installer/installer_distribution_js_bzip2_ordinary.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -193,7 +149,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_distribution_js_ordinary.pkg": {
+  "benign/installer/installer_distribution_js_ordinary.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -201,7 +157,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_download_run.sh": {
+  "benign/installer/installer_download_run.sh": {
     "score": 2,
     "recommendation": "no-action",
     "rule_ids": [
@@ -209,7 +165,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_mktemp_no_strip.sh": {
+  "benign/installer/installer_mktemp_no_strip.sh": {
     "score": 2,
     "recommendation": "no-action",
     "rule_ids": [
@@ -217,7 +173,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_nested.pkg": {
+  "benign/installer/installer_nested.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -225,7 +181,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_no_scripts.pkg": {
+  "benign/installer/installer_no_scripts.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -233,7 +189,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_ordinary.pkg": {
+  "benign/installer/installer_ordinary.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -241,7 +197,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_scripts_large_members_ordinary.pkg": {
+  "benign/installer/installer_scripts_large_members_ordinary.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -249,7 +205,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/installer_utf8_header.sh": {
+  "benign/installer/installer_utf8_header.sh": {
     "score": 2,
     "recommendation": "no-action",
     "rule_ids": [
@@ -257,13 +213,39 @@
     ],
     "completeness": "complete"
   },
-  "benign/launchd_identical_repeated_key.plist": {
+  "benign/launchd/com.example.devtool.plist": {
+    "score": 8,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "launchd-persistence-plist"
+    ],
+    "completeness": "complete"
+  },
+  "benign/launchd/com.example.helper.plist": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/macho_adhoc_debug_get_task_allow": {
+  "benign/launchd/com.example.menubar.plist": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/launchd/launchd_identical_repeated_key.plist": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/launchd/openstep_store_init.plist": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/macho/macho_adhoc_debug_get_task_allow": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -271,7 +253,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_compressed_const_tables": {
+  "benign/macho/macho_compressed_const_tables": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -279,7 +261,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_dense_simd_text": {
+  "benign/macho/macho_dense_simd_text": {
     "score": 8,
     "recommendation": "no-action",
     "rule_ids": [
@@ -288,7 +270,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_dyld_insert_runtime": {
+  "benign/macho/macho_dyld_insert_runtime": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -296,7 +278,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_embedded_install_command": {
+  "benign/macho/macho_embedded_install_command": {
     "score": 14,
     "recommendation": "no-action",
     "rule_ids": [
@@ -304,7 +286,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_leaked_build_rpath": {
+  "benign/macho/macho_leaked_build_rpath": {
     "score": 9,
     "recommendation": "no-action",
     "rule_ids": [
@@ -313,7 +295,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_like_but_incomplete": {
+  "benign/macho/macho_like_but_incomplete": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -321,7 +303,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_normal_loader": {
+  "benign/macho/macho_normal_loader": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -329,7 +311,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_text_with_encrypted_block": {
+  "benign/macho/macho_text_with_encrypted_block": {
     "score": 8,
     "recommendation": "no-action",
     "rule_ids": [
@@ -338,13 +320,13 @@
     ],
     "completeness": "complete"
   },
-  "benign/macho_universal_unsigned_x86_slice": {
+  "benign/macho/macho_universal_unsigned_x86_slice": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/macho_wheel_dylibs_climb": {
+  "benign/macho/macho_wheel_dylibs_climb": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -352,45 +334,13 @@
     ],
     "completeness": "complete"
   },
-  "benign/nested_archive_ordinary.zip": {
+  "benign/macho/tiny_hello_arm64": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/openstep_store_init.plist": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/pdf_with_binary_stream.pdf": {
-    "score": 5,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "high-entropy-content"
-    ],
-    "completeness": "complete"
-  },
-  "benign/pem_bundle.sh": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/pipe_to_checksum.sh": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/png_with_text_metadata.png": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/postinstall_dialogs.sh": {
+  "benign/scripts/admin_filevault_prompt.sh": {
     "score": 2,
     "recommendation": "no-action",
     "rule_ids": [
@@ -398,7 +348,85 @@
     ],
     "completeness": "complete"
   },
-  "benign/privacy_cleaner.sh": {
+  "benign/scripts/admin_reset_prefs.sh": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/admin_toggle_wifi.sh": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/build.sh": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/coursier_style_install.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "benign/scripts/csv_report.py": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/formula.rb": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "benign/scripts/formula_cmake.rb": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/formula_git_clone.rb": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/inline_image_data_uri.js": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/pem_bundle.sh": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/pipe_to_checksum.sh": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [],
+    "completeness": "complete"
+  },
+  "benign/scripts/postinstall_dialogs.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "benign/scripts/privacy_cleaner.sh": {
     "score": 10,
     "recommendation": "no-action",
     "rule_ids": [
@@ -406,15 +434,7 @@
     ],
     "completeness": "complete"
   },
-  "benign/protobuf_model_header.onnx": {
-    "score": 5,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "high-entropy-content"
-    ],
-    "completeness": "complete"
-  },
-  "benign/quarantine_strip_sticky_chmod.sh": {
+  "benign/scripts/quarantine_strip_sticky_chmod.sh": {
     "score": 2,
     "recommendation": "no-action",
     "rule_ids": [
@@ -422,43 +442,37 @@
     ],
     "completeness": "complete"
   },
-  "benign/readme.txt": {
+  "benign/scripts/self_installer_home_bin.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "benign/scripts/self_installer_output_dir.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "benign/scripts/self_installer_variable.sh": {
+    "score": 2,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "benign/scripts/shell_word_list.js": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [],
     "completeness": "complete"
   },
-  "benign/self_installer_home_bin.sh": {
-    "score": 2,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "benign/self_installer_output_dir.sh": {
-    "score": 2,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "benign/self_installer_variable.sh": {
-    "score": 2,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "benign/shell_word_list.js": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/terminal_prefs_setup.sh": {
+  "benign/scripts/terminal_prefs_setup.sh": {
     "score": 5,
     "recommendation": "no-action",
     "rule_ids": [
@@ -466,21 +480,23 @@
     ],
     "completeness": "complete"
   },
-  "benign/tiny_hello_arm64": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [],
-    "completeness": "complete"
-  },
-  "benign/unsigned_tools_ordinary.zip": {
-    "score": 4,
+  "suspicious/archives/unicode_path_script_in_zip.zip": {
+    "score": 5,
     "recommendation": "no-action",
     "rule_ids": [
-      "zip-member-unsigned"
+      "zip-member-suspicious"
     ],
     "completeness": "complete"
   },
-  "suspicious/DisguisedResources.app": {
+  "suspicious/archives/unparsed_plist_in_zip.zip": {
+    "score": 0,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "uninspected-container"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/bundles/DisguisedResources.app": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -488,7 +504,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/ResourcesLoad.app": {
+  "suspicious/bundles/ResourcesLoad.app": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -496,7 +512,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/RpathLoad.app": {
+  "suspicious/bundles/RpathLoad.app": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -504,7 +520,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/ZippedResources.app": {
+  "suspicious/bundles/ZippedResources.app": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -512,25 +528,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/adhoc_named_flags=0x20000": {
-    "score": 8,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "adhoc-signed-binary",
-      "invalid-code-signature"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/com.apple.softwareupdate.plist": {
-    "score": 41,
-    "recommendation": "notify",
-    "rule_ids": [
-      "launchd-persistence-plist",
-      "suspicious-strings"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/dropper.sh": {
+  "suspicious/dropper/dropper.sh": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -538,7 +536,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_base64_exec.sh": {
+  "suspicious/dropper/dropper_base64_exec.sh": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -546,7 +544,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_base64_narrow_wrap.sh": {
+  "suspicious/dropper/dropper_base64_narrow_wrap.sh": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -555,7 +553,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_base64_packed.sh": {
+  "suspicious/dropper/dropper_base64_packed.sh": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -564,7 +562,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_base64_unquoted_assign.sh": {
+  "suspicious/dropper/dropper_base64_unquoted_assign.sh": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -573,7 +571,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_bash_process_subst.sh": {
+  "suspicious/dropper/dropper_bash_process_subst.sh": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -581,7 +579,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_bin_bash_curl.sh": {
+  "suspicious/dropper/dropper_bin_bash_curl.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -589,7 +587,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_curl_pipe_bash.sh": {
+  "suspicious/dropper/dropper_curl_pipe_bash.sh": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -597,7 +595,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_curl_pipe_osascript.sh": {
+  "suspicious/dropper/dropper_curl_pipe_osascript.sh": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -605,7 +603,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_exec_curl.js": {
+  "suspicious/dropper/dropper_exec_curl.js": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -613,7 +611,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_heredoc_comment_line.sh": {
+  "suspicious/dropper/dropper_heredoc_comment_line.sh": {
     "score": 13,
     "recommendation": "no-action",
     "rule_ids": [
@@ -621,7 +619,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_disk_image.dmg": {
+  "suspicious/dropper/dropper_in_disk_image.dmg": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [
@@ -629,7 +627,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/dropper_in_encrypted_disk_image.dmg": {
+  "suspicious/dropper/dropper_in_encrypted_disk_image.dmg": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [
@@ -637,7 +635,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/dropper_in_encrypted_zip.zip": {
+  "suspicious/dropper/dropper_in_encrypted_zip.zip": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [
@@ -645,7 +643,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/dropper_in_nested_zip.zip": {
+  "suspicious/dropper/dropper_in_nested_zip.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -653,7 +651,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_nested_zip_split_line.zip": {
+  "suspicious/dropper/dropper_in_nested_zip_split_line.zip": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -661,7 +659,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_padded_zip_zero_count.zip": {
+  "suspicious/dropper/dropper_in_padded_zip_zero_count.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -669,7 +667,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_prefixed_zip_zero_count.zip": {
+  "suspicious/dropper/dropper_in_prefixed_zip_zero_count.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -677,7 +675,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_stored_zip.zip": {
+  "suspicious/dropper/dropper_in_stored_zip.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -685,7 +683,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip.zip": {
+  "suspicious/dropper/dropper_in_zip.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -693,7 +691,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_behind_pk_junk.zip": {
+  "suspicious/dropper/dropper_in_zip_behind_pk_junk.zip": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -701,7 +699,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_comment.zip": {
+  "suspicious/dropper/dropper_in_zip_comment.zip": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -709,7 +707,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_dangling_locator.zip": {
+  "suspicious/dropper/dropper_in_zip_dangling_locator.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -717,7 +715,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_forward_scan.zip": {
+  "suspicious/dropper/dropper_in_zip_forward_scan.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -725,7 +723,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_junk_between_members.zip": {
+  "suspicious/dropper/dropper_in_zip_junk_between_members.zip": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -733,7 +731,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_member_name.zip": {
+  "suspicious/dropper/dropper_in_zip_member_name.zip": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -741,7 +739,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_negative_shift.zip": {
+  "suspicious/dropper/dropper_in_zip_negative_shift.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -749,7 +747,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_oversized_directory.zip": {
+  "suspicious/dropper/dropper_in_zip_oversized_directory.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -757,7 +755,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_past_count_cut_record.zip": {
+  "suspicious/dropper/dropper_in_zip_past_count_cut_record.zip": {
     "score": 0,
     "recommendation": "no-action",
     "rule_ids": [
@@ -765,7 +763,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/dropper_in_zip_past_entry_count.zip": {
+  "suspicious/dropper/dropper_in_zip_past_entry_count.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -773,7 +771,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_split_line.zip": {
+  "suspicious/dropper/dropper_in_zip_split_line.zip": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -781,7 +779,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_trailing_bytes.zip": {
+  "suspicious/dropper/dropper_in_zip_trailing_bytes.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -789,7 +787,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_trailing_decoy_end.zip": {
+  "suspicious/dropper/dropper_in_zip_trailing_decoy_end.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -797,7 +795,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_unshifted_header.zip": {
+  "suspicious/dropper/dropper_in_zip_unshifted_header.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -805,7 +803,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_unsigned_zip64.zip": {
+  "suspicious/dropper/dropper_in_zip_unsigned_zip64.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -813,7 +811,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_zip64_decoy.zip": {
+  "suspicious/dropper/dropper_in_zip_zip64_decoy.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -821,7 +819,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_in_zip_zip64_no_size.zip": {
+  "suspicious/dropper/dropper_in_zip_zip64_no_size.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -829,7 +827,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_osascript_fetch.sh": {
+  "suspicious/dropper/dropper_osascript_fetch.sh": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -837,7 +835,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_polyglot_nul": {
+  "suspicious/dropper/dropper_polyglot_nul": {
     "score": 22,
     "recommendation": "notify",
     "rule_ids": [
@@ -846,7 +844,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_args.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_args.sh": {
     "score": 12,
     "recommendation": "no-action",
     "rule_ids": [
@@ -855,7 +853,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_continued.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_continued.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -864,7 +862,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_crlf.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_crlf.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -873,7 +871,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_crossed.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_crossed.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -882,7 +880,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_mktemp.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_mktemp.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -891,7 +889,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_named_env.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_named_env.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -900,7 +898,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_noargs.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_noargs.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -909,7 +907,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_outdir.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_outdir.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -918,7 +916,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_utf8_header.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_utf8_header.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -927,7 +925,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_variable.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_variable.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -936,7 +934,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_wget_prefix.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_wget_prefix.sh": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -944,7 +942,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_quarantine_strip_wrapper.sh": {
+  "suspicious/dropper/dropper_quarantine_strip_wrapper.sh": {
     "score": 17,
     "recommendation": "notify",
     "rule_ids": [
@@ -953,7 +951,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_shebang_doc_extension.md": {
+  "suspicious/dropper/dropper_shebang_doc_extension.md": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -961,7 +959,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_spoofed_data_uri.sh": {
+  "suspicious/dropper/dropper_spoofed_data_uri.sh": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -970,7 +968,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/dropper_terminal_kill.sh": {
+  "suspicious/dropper/dropper_terminal_kill.sh": {
     "score": 24,
     "recommendation": "notify",
     "rule_ids": [
@@ -979,7 +977,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_applescript_preinstall.pkg": {
+  "suspicious/installer/installer_applescript_preinstall.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -988,7 +986,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_choices_unreachable_component.pkg": {
+  "suspicious/installer/installer_choices_unreachable_component.pkg": {
     "score": 23,
     "recommendation": "notify",
     "rule_ids": [
@@ -997,7 +995,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1006,7 +1004,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_base64_name.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_base64_name.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1015,7 +1013,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_cdata_name.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_cdata_name.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1024,7 +1022,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_char_ref_offset.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_char_ref_offset.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1033,7 +1031,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_comment_decoy.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_comment_decoy.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1042,7 +1040,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_depth_limit.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_depth_limit.pkg": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1050,7 +1048,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_curl_pipe_preinstall_entry_limit.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_entry_limit.pkg": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1058,7 +1056,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_curl_pipe_preinstall_gzip_cut_midstream.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_gzip_cut_midstream.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1067,7 +1065,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_curl_pipe_preinstall_gzip_trailerless.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_gzip_trailerless.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1076,7 +1074,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_curl_pipe_preinstall_namespaced_toc.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_namespaced_toc.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1085,7 +1083,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_nested_data_decoy.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_nested_data_decoy.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1094,7 +1092,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_nested_toc_decoy.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_nested_toc_decoy.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1103,7 +1101,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_octal_offset.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_octal_offset.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1112,7 +1110,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_open_at_halt.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_open_at_halt.pkg": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1120,7 +1118,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_curl_pipe_preinstall_repeated_enctype.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_repeated_enctype.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1129,7 +1127,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_self_closing_file.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_self_closing_file.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1138,7 +1136,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_curl_pipe_preinstall_unlisted_files.pkg": {
+  "suspicious/installer/installer_curl_pipe_preinstall_unlisted_files.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1147,7 +1145,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_distribution_js_bzip2_dropper.pkg": {
+  "suspicious/installer/installer_distribution_js_bzip2_dropper.pkg": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1156,7 +1154,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_distribution_js_doctype_decoy.pkg": {
+  "suspicious/installer/installer_distribution_js_doctype_decoy.pkg": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1165,7 +1163,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_distribution_js_dropper.pkg": {
+  "suspicious/installer/installer_distribution_js_dropper.pkg": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1174,7 +1172,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_distribution_js_mixed_utf16_dropper.pkg": {
+  "suspicious/installer/installer_distribution_js_mixed_utf16_dropper.pkg": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1183,7 +1181,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_distribution_js_shell_launch.pkg": {
+  "suspicious/installer/installer_distribution_js_shell_launch.pkg": {
     "score": 14,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1192,7 +1190,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_distribution_js_zlib_trailerless_dropper.pkg": {
+  "suspicious/installer/installer_distribution_js_zlib_trailerless_dropper.pkg": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1201,7 +1199,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_padded_referenced_dropper.pkg": {
+  "suspicious/installer/installer_padded_referenced_dropper.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1210,7 +1208,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_reachable_components_exceed_budget.pkg": {
+  "suspicious/installer/installer_reachable_components_exceed_budget.pkg": {
     "score": 16,
     "recommendation": "notify",
     "rule_ids": [
@@ -1219,7 +1217,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_scripts_bzip2_preinstall_behind_large_member.pkg": {
+  "suspicious/installer/installer_scripts_bzip2_preinstall_behind_large_member.pkg": {
     "score": 16,
     "recommendation": "notify",
     "rule_ids": [
@@ -1228,7 +1226,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_scripts_disk_image_member.pkg": {
+  "suspicious/installer/installer_scripts_disk_image_member.pkg": {
     "score": 6,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1236,7 +1234,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_scripts_inner_gzip_past_work_cap.pkg": {
+  "suspicious/installer/installer_scripts_inner_gzip_past_work_cap.pkg": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1245,7 +1243,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_scripts_later_gzip_member.pkg": {
+  "suspicious/installer/installer_scripts_later_gzip_member.pkg": {
     "score": 23,
     "recommendation": "notify",
     "rule_ids": [
@@ -1254,7 +1252,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_scripts_preinstall_behind_large_member.pkg": {
+  "suspicious/installer/installer_scripts_preinstall_behind_large_member.pkg": {
     "score": 23,
     "recommendation": "notify",
     "rule_ids": [
@@ -1263,7 +1261,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_scripts_repeated_range.pkg": {
+  "suspicious/installer/installer_scripts_repeated_range.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1272,7 +1270,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/installer_scripts_zlib_inner_gzip_trailerless.pkg": {
+  "suspicious/installer/installer_scripts_zlib_inner_gzip_trailerless.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1281,7 +1279,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/installer_spoofed_signature.pkg": {
+  "suspicious/installer/installer_spoofed_signature.pkg": {
     "score": 25,
     "recommendation": "notify",
     "rule_ids": [
@@ -1290,7 +1288,16 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/launch_agent_in_zip.zip": {
+  "suspicious/launchd/com.apple.softwareupdate.plist": {
+    "score": 41,
+    "recommendation": "notify",
+    "rule_ids": [
+      "launchd-persistence-plist",
+      "suspicious-strings"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/launchd/launch_agent_in_zip.zip": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -1298,7 +1305,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/launchd_cdata_program.plist": {
+  "suspicious/launchd/launchd_cdata_program.plist": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -1306,7 +1313,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/launchd_differing_repeated_program.plist": {
+  "suspicious/launchd/launchd_differing_repeated_program.plist": {
     "score": 16,
     "recommendation": "notify",
     "rule_ids": [
@@ -1314,7 +1321,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/launchd_nested_plist_program.plist": {
+  "suspicious/launchd/launchd_nested_plist_program.plist": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -1322,7 +1329,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/launchd_nul_and_caseless_keys.plist": {
+  "suspicious/launchd/launchd_nul_and_caseless_keys.plist": {
     "score": 26,
     "recommendation": "notify",
     "rule_ids": [
@@ -1330,7 +1337,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/launchd_program_upper_tmp.plist": {
+  "suspicious/launchd/launchd_program_upper_tmp.plist": {
     "score": 20,
     "recommendation": "notify",
     "rule_ids": [
@@ -1338,16 +1345,31 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_adhoc_disable_lib_validation": {
-    "score": 22,
+  "suspicious/launchd/persistence_beacon.plist": {
+    "score": 26,
     "recommendation": "notify",
     "rule_ids": [
-      "macho-loader-anomaly",
-      "unsigned-binary"
+      "launchd-persistence-plist"
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_adhoc_modified_after_signing": {
+  "suspicious/launchd/persistence_beacon_utf16le.plist": {
+    "score": 26,
+    "recommendation": "notify",
+    "rule_ids": [
+      "launchd-persistence-plist"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/launchd/persistence_repeated_keys.plist": {
+    "score": 28,
+    "recommendation": "notify",
+    "rule_ids": [
+      "launchd-persistence-plist"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/adhoc_named_flags=0x20000": {
     "score": 8,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1356,93 +1378,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_custom_segment_payload": {
-    "score": 19,
-    "recommendation": "notify",
-    "rule_ids": [
-      "high-entropy-content",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_data_payload_stub": {
-    "score": 8,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "high-entropy-content",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_der_behind_xml_decoy": {
-    "score": 34,
-    "recommendation": "notify",
-    "rule_ids": [
-      "macho-loader-anomaly",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_der_entitlements_only": {
-    "score": 34,
-    "recommendation": "notify",
-    "rule_ids": [
-      "macho-loader-anomaly",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_duplicate_code_signature": {
-    "score": 4,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "unsigned-binary"
-    ],
-    "completeness": "partial"
-  },
-  "suspicious/macho_dyld_environment_tmp": {
-    "score": 19,
-    "recommendation": "notify",
-    "rule_ids": [
-      "macho-loader-anomaly",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_dyld_insert_bundle": {
-    "score": 14,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "macho-loader-anomaly",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_fat_adhoc_native_self_signed_slice": {
-    "score": 5,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "unanchored-signing-identity"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_fat_malformed_slice": {
-    "score": 4,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "unsigned-binary"
-    ],
-    "completeness": "partial"
-  },
-  "suspicious/macho_fat_many_arches": {
-    "score": 4,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "unsigned-binary"
-    ],
-    "completeness": "partial"
-  },
-  "suspicious/macho_identity_claim_without_cms": {
+  "suspicious/macho/macho_adhoc_disable_lib_validation": {
     "score": 22,
     "recommendation": "notify",
     "rule_ids": [
@@ -1451,25 +1387,16 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_many_load_commands": {
-    "score": 19,
-    "recommendation": "notify",
+  "suspicious/macho/macho_adhoc_modified_after_signing": {
+    "score": 8,
+    "recommendation": "no-action",
     "rule_ids": [
-      "macho-loader-anomaly",
-      "unsigned-binary"
+      "adhoc-signed-binary",
+      "invalid-code-signature"
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_packed_text": {
-    "score": 19,
-    "recommendation": "notify",
-    "rule_ids": [
-      "high-entropy-content",
-      "unsigned-binary"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/macho_packed_text_nul_segname": {
+  "suspicious/macho/macho_custom_segment_payload": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1478,7 +1405,42 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_rpath_climbs_to_tmp": {
+  "suspicious/macho/macho_data_payload_stub": {
+    "score": 8,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "high-entropy-content",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_der_behind_xml_decoy": {
+    "score": 34,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_der_entitlements_only": {
+    "score": 34,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_duplicate_code_signature": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unsigned-binary"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/macho/macho_dyld_environment_tmp": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1487,7 +1449,49 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_rpath_folded_shared": {
+  "suspicious/macho/macho_dyld_insert_bundle": {
+    "score": 14,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_fat_adhoc_native_self_signed_slice": {
+    "score": 5,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unanchored-signing-identity"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_fat_malformed_slice": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unsigned-binary"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/macho/macho_fat_many_arches": {
+    "score": 4,
+    "recommendation": "no-action",
+    "rule_ids": [
+      "unsigned-binary"
+    ],
+    "completeness": "partial"
+  },
+  "suspicious/macho/macho_identity_claim_without_cms": {
+    "score": 22,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_many_load_commands": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1496,7 +1500,43 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_rpath_install_command": {
+  "suspicious/macho/macho_packed_text": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "high-entropy-content",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_packed_text_nul_segname": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "high-entropy-content",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_rpath_climbs_to_tmp": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_rpath_folded_shared": {
+    "score": 19,
+    "recommendation": "notify",
+    "rule_ids": [
+      "macho-loader-anomaly",
+      "unsigned-binary"
+    ],
+    "completeness": "complete"
+  },
+  "suspicious/macho/macho_rpath_install_command": {
     "score": 23,
     "recommendation": "notify",
     "rule_ids": [
@@ -1506,7 +1546,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_rpath_past_cap": {
+  "suspicious/macho/macho_rpath_past_cap": {
     "score": 4,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1514,7 +1554,7 @@
     ],
     "completeness": "partial"
   },
-  "suspicious/macho_self_signed_corrupt_cms": {
+  "suspicious/macho/macho_self_signed_corrupt_cms": {
     "score": 5,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1522,7 +1562,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_self_signed_corrupt_cms_header": {
+  "suspicious/macho/macho_self_signed_corrupt_cms_header": {
     "score": 5,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1530,7 +1570,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_self_signed_identity": {
+  "suspicious/macho/macho_self_signed_identity": {
     "score": 5,
     "recommendation": "no-action",
     "rule_ids": [
@@ -1538,7 +1578,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_tmp_rpath_disable_lib_validation": {
+  "suspicious/macho/macho_tmp_rpath_disable_lib_validation": {
     "score": 29,
     "recommendation": "notify",
     "rule_ids": [
@@ -1547,7 +1587,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_tmpdir_dylib": {
+  "suspicious/macho/macho_tmpdir_dylib": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1556,7 +1596,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_unanchored_identity_jvm_entitlements": {
+  "suspicious/macho/macho_unanchored_identity_jvm_entitlements": {
     "score": 24,
     "recommendation": "notify",
     "rule_ids": [
@@ -1565,7 +1605,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/macho_wx_segment_payload": {
+  "suspicious/macho/macho_wx_segment_payload": {
     "score": 19,
     "recommendation": "notify",
     "rule_ids": [
@@ -1574,7 +1614,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/packed_payload.sh": {
+  "suspicious/packed/packed_payload.sh": {
     "score": 34,
     "recommendation": "notify",
     "rule_ids": [
@@ -1583,7 +1623,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/packed_payload_variant.py": {
+  "suspicious/packed/packed_payload_variant.py": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -1591,31 +1631,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/persistence_beacon.plist": {
-    "score": 26,
-    "recommendation": "notify",
-    "rule_ids": [
-      "launchd-persistence-plist"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/persistence_beacon_utf16le.plist": {
-    "score": 26,
-    "recommendation": "notify",
-    "rule_ids": [
-      "launchd-persistence-plist"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/persistence_repeated_keys.plist": {
-    "score": 28,
-    "recommendation": "notify",
-    "rule_ids": [
-      "launchd-persistence-plist"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/stealer_password_phish.applescript": {
+  "suspicious/stealer/stealer_password_phish.applescript": {
     "score": 15,
     "recommendation": "notify",
     "rule_ids": [
@@ -1623,7 +1639,7 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/stealer_store_upload.sh": {
+  "suspicious/stealer/stealer_store_upload.sh": {
     "score": 22,
     "recommendation": "notify",
     "rule_ids": [
@@ -1632,28 +1648,12 @@
     ],
     "completeness": "complete"
   },
-  "suspicious/tcc_keychain_exfil.sh": {
+  "suspicious/stealer/tcc_keychain_exfil.sh": {
     "score": 24,
     "recommendation": "notify",
     "rule_ids": [
       "suspicious-strings"
     ],
     "completeness": "complete"
-  },
-  "suspicious/unicode_path_script_in_zip.zip": {
-    "score": 5,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "zip-member-suspicious"
-    ],
-    "completeness": "complete"
-  },
-  "suspicious/unparsed_plist_in_zip.zip": {
-    "score": 0,
-    "recommendation": "no-action",
-    "rule_ids": [
-      "uninspected-container"
-    ],
-    "completeness": "partial"
   }
 }

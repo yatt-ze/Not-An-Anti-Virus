@@ -141,9 +141,8 @@ dependencies = [
 
 [[package]]
 name = "nav-core"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
- "libc",
  "rustix",
  "serde",
  "serde_json",

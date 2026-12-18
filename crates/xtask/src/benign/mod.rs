@@ -11,10 +11,11 @@ pub(crate) mod vm;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use manifest::{Item, Manifest};
+use crate::paths::or_home;
+use manifest::Manifest;
 
 #[derive(Subcommand)]
 pub enum BenignCommand {
@@ -85,57 +86,49 @@ impl CommonArgs {
     }
 
     fn cache_dir(&self) -> Result<PathBuf> {
-        match &self.cache {
-            Some(c) => Ok(c.clone()),
-            None => Ok(home()?.join("nav-benign-cache")),
-        }
+        or_home(self.cache.clone(), "nav-benign-cache")
     }
 }
 
-fn home() -> Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("HOME").context("HOME is not set")?,
-    ))
+/// Design section cited when a command refuses to run outside the VM.
+const SECTION: &str = "§11.1b";
+
+fn ensure_vm() -> Result<()> {
+    crate::vm::ensure_vm(SECTION)
 }
 
 pub fn run(cmd: BenignCommand) -> Result<ExitCode> {
     match cmd {
         BenignCommand::Fetch(a) => {
-            crate::vm::ensure_vm("§11.1b")?;
+            ensure_vm()?;
             let path = a.common.manifest_path();
             let manifest = Manifest::load(&path)?;
-            let items: Vec<&Item> = manifest.items.iter().collect();
+            let items = manifest.refs();
             let record = fetch::Record { manifest: &path };
             let cache = a.common.cache_dir()?;
             let summary = fetch::fetch(&items, &cache, &fetch::REAL, a.record.then_some(&record))?;
             Ok(summary.finish())
         }
         BenignCommand::Verify(a) => {
-            crate::vm::ensure_vm("§11.1b")?;
+            ensure_vm()?;
             let manifest = Manifest::load(&a.manifest_path())?;
-            let items: Vec<&Item> = manifest.items.iter().collect();
+            let items = manifest.refs();
             Ok(fetch::verify(&items, &a.cache_dir()?)?.finish())
         }
         BenignCommand::Prepare(a) => {
-            crate::vm::ensure_vm("§11.1b")?;
+            ensure_vm()?;
             let manifest = Manifest::load(&a.common.manifest_path())?;
-            let items: Vec<&Item> = manifest.items.iter().collect();
-            let out = match a.out {
-                Some(o) => o,
-                None => home()?.join("nav-benign"),
-            };
+            let items = manifest.refs();
+            let out = or_home(a.out, "nav-benign")?;
             let report = prepare::prepare(&items, &a.common.cache_dir()?, &out)?;
             println!("{} ok, {} failed", report.ok, report.failed);
             Ok(ExitCode::from(if report.failed > 0 { 2 } else { 0 }))
         }
         BenignCommand::Compare(a) => {
-            crate::vm::ensure_vm("§11.1b")?;
+            ensure_vm()?;
             let manifest = Manifest::load(&a.common.manifest_path())?;
-            let items: Vec<&Item> = manifest.items.iter().collect();
-            let stage_dir = match &a.stage {
-                Some(s) => s.clone(),
-                None => home()?.join("nav-benign-scan"),
-            };
+            let items = manifest.refs();
+            let stage_dir = or_home(a.stage.clone(), "nav-benign-scan")?;
             compare::run(&compare::CompareOpts {
                 items: &items,
                 cache: &a.common.cache_dir()?,

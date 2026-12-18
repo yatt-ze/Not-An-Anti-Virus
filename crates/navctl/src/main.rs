@@ -6,10 +6,12 @@
 
 mod diskimage;
 mod exit;
+mod fsutil;
 mod lifecycle;
 mod output;
 mod render;
 mod service;
+mod shellquote;
 mod ui;
 mod uninstall;
 mod update;
@@ -306,8 +308,21 @@ fn not_yet_implemented(feature: &str) -> ExitCode {
     exit::code(exit::OPERATIONAL_ERROR)
 }
 
+/// Prints clap's message for `err`; exits 0 for `--help`/`--version`, else 4 (§8).
+fn usage_exit(err: clap::Error) -> ExitCode {
+    let _ = err.print();
+    if err.use_stderr() {
+        exit::code(exit::OPERATIONAL_ERROR)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => return usage_exit(err),
+    };
 
     match cli.command {
         Command::Scan {

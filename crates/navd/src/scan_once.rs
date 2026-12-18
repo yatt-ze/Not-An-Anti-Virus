@@ -109,7 +109,7 @@ fn print_summary(result: &ScanResult) {
 
 // Local, deliberately not shared with nav-core or navctl: this whole module
 // is a throwaway spike instrument (see the module doc comment), and these
-// just mirror navctl/src/output.rs's spellings so an operator sees identical
+// just mirror the spellings in navctl/src/output/ so an operator sees identical
 // tokens from either binary.
 
 fn confidence_str(c: EvidenceConfidence) -> &'static str {

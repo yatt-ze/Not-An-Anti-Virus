@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write structurally distinct seeds for parse_cpio (§11.9, #199).
 
-testdata/cpio/ covers header abuse and odc truncation; these add newc
+fixtures/formats/cpio/ covers header abuse and odc truncation; these add newc
 alignment residues, the 070702 magic, mixed formats, non-file modes, names
 past the header lookahead, newc padding truncation, the byte-ceiling
 boundary, and valid archives padded so the harness's XOR-of-bytes chunk size

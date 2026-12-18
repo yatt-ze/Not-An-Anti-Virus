@@ -8,7 +8,8 @@
 #   NAV_INSTALL_DIR    install directory (default: $HOME/.local/bin)
 #   NAV_FORCE=1        overwrite a navctl that this script did not install
 #   NAV_MODIFY_PATH    1: add the install dir to PATH in ~/.zshrc or ~/.bash_profile
-#                      without asking; 0: never; unset: ask when run in a terminal
+#                      without asking; 0: never; unset: ask when run in a terminal.
+#                      Never a second file while an earlier install's edit remains.
 #   NO_COLOR           disable colour
 #   NAV_DOWNLOAD_BASE  tests only: replaces the release download URL (https or
 #                      file); requires NAV_VERSION
@@ -134,7 +135,7 @@ path_chars_ok() {
 
 check_platform() {
     _os=$(uname -s)
-    [ "$_os" = Darwin ] || die "navctl is macOS-only (detected $_os)" "Build from source instead; see the README."
+    [ "$_os" = Darwin ] || die "navctl is macOS-only (detected $_os)" "Build from source instead: https://github.com/yatt-ze/Not-An-Anti-Virus/blob/main/docs/usage.md#build-from-source"
     [ "$(id -u)" -ne 0 ] || die "this script must not run as root" "Rerun it as your normal user; it never needs sudo."
 }
 
@@ -300,6 +301,7 @@ path_value() {
 }
 
 # Prints how to put $1 on PATH; "nointro" skips the "isn't on your PATH" sentence.
+# $3, if set, is the startup file to name instead of the shell's usual one.
 path_hint() {
     path_value "$1"
     _line="export PATH=\"$PVAL:\$PATH\""
@@ -314,6 +316,7 @@ path_hint() {
             ;;
         *) _how="Add this line to your shell's startup file:" ;;
     esac
+    [ -z "${3:-}" ] || _how="Add this line to $(pretty "$3"):"
     if [ "${2:-}" = nointro ]; then
         printf '%s\n  %s%s%s\n' "$_how" "$CYN" "$_line" "$Z"
     else
@@ -325,6 +328,7 @@ path_hint() {
 
 # True if file $1 has the marker line directly followed by line $2.
 rc_has_block() {
+    [ -f "$1" ] || return 1 # a FIFO would block the read
     grep -Fx -A1 -- "$PATH_MARKER" "$1" 2>/dev/null | grep -Fxq -- "$2"
 }
 
@@ -338,8 +342,84 @@ append_block() {
     printf '%s%s\n%s\n' "$_sep" "$PATH_MARKER" "$2" 2>/dev/null >>"$1"
 }
 
+# Sets PHYS to directory $1 with every symlink resolved; fails if it can't be
+# entered. The x keeps a trailing newline in a name, which $(...) would strip.
+phys_dir() {
+    PHYS=$(cd -P "$1" 2>/dev/null && pwd -P && printf x) || return 1
+    PHYS=${PHYS%?x}
+}
+
+# True if `navctl uninstall` could undo an append to startup file $1; else sets
+# RC_WHY. Uses its checks, and requires the user to own an existing file even
+# without sudo. A missing file is fine: the append creates it.
+rc_editable() {
+    _dir=$(dirname "$1")
+    if [ ! -d "$_dir" ]; then
+        RC_WHY="its folder doesn't exist"
+        return 1
+    fi
+    phys_dir "$_dir" || {
+        RC_WHY="its folder can't be checked"
+        return 1
+    }
+    case $PHYS/ in
+        "$HOME_CANON"/*) ;;
+        *)
+            RC_WHY="it is outside your home folder"
+            return 1
+            ;;
+    esac
+    # macOS-only script, and every /bin/sh macOS can select (bash, dash, zsh) has test -O.
+    # shellcheck disable=SC3067
+    if [ -L "$1" ]; then
+        RC_WHY="it is a symlink"
+    elif [ ! -e "$1" ]; then
+        return 0
+    elif [ ! -f "$1" ]; then
+        RC_WHY="it isn't a regular file"
+    elif [ ! -O "$1" ]; then
+        RC_WHY="it belongs to another user"
+    else
+        return 0
+    fi
+    return 1
+}
+
+# Sets PREV_STATE for $1, the startup file an earlier install edited: gone (no
+# block left to undo), held (marker present) or unknown (couldn't check).
+prev_edit_state() {
+    PREV_STATE=unknown
+    if [ -f "$1" ]; then
+        _st=0
+        grep -Fxq -- "$PATH_MARKER" "$1" 2>/dev/null || _st=$?
+        case $_st in
+            0) PREV_STATE=held ;;
+            1) PREV_STATE=gone ;;
+        esac
+    elif [ ! -e "$1" ] && [ ! -L "$1" ] && (cd "$(dirname "$1")") 2>/dev/null; then
+        PREV_STATE=gone
+    fi
+}
+
+# Keeps an earlier install's PATH edit in $PREV_PATH_EDIT instead of adding
+# a second one to $2: the receipt names one file, which uninstall undoes (§13).
+keep_prev_edit() {
+    if rc_has_block "$2" "$3"; then
+        note "$(pretty "$1") is already added to PATH in $(pretty "$2")"
+        printf 'Open a new terminal to start using navctl.\n\n'
+        return
+    fi
+    if [ "$PREV_STATE" = held ]; then
+        note "An earlier install added $(pretty "$1") to PATH in $(pretty "$PREV_PATH_EDIT"); not editing a second file"
+    else
+        note "Couldn't check the PATH line an earlier install added to $(pretty "$PREV_PATH_EDIT"); not editing a second file"
+    fi
+    path_hint "$1" nointro "$2"
+}
+
 # Puts $1 on PATH in the user's zsh or bash startup file, after asking
 # unless NAV_MODIFY_PATH says otherwise; else prints how. Sets PATH_EDIT.
+# While an earlier install's edit in another file remains, only prints how.
 offer_path() {
     _mode=${NAV_MODIFY_PATH:-}
     _rc=
@@ -352,15 +432,27 @@ offer_path() {
         *) _rc= ;;
     esac
     if [ -z "$_rc" ] || [ "$_mode" = 0 ]; then
-        path_hint "$1"
+        path_hint "$1" "" "$_rc"
         return
     fi
     path_value "$1"
     _export="export PATH=\"$PVAL:\$PATH\""
+    if [ -n "$PREV_PATH_EDIT" ] && [ "$PREV_PATH_EDIT" != "$_rc" ]; then
+        prev_edit_state "$PREV_PATH_EDIT"
+        if [ "$PREV_STATE" != gone ]; then
+            keep_prev_edit "$1" "$_rc" "$_export"
+            return
+        fi
+    fi
     if rc_has_block "$_rc" "$_export"; then
         note "$(pretty "$1") is already added to PATH in $(pretty "$_rc")"
         printf 'Open a new terminal to start using navctl.\n\n'
         PATH_EDIT=$_rc
+        return
+    fi
+    if ! rc_editable "$_rc"; then
+        note "Not changing $(pretty "$_rc") automatically: $RC_WHY"
+        path_hint "$1" nointro "$_rc"
         return
     fi
     _asked=
@@ -380,19 +472,31 @@ offer_path() {
             printf '\n'
         fi
     else
-        path_hint "$1"
+        path_hint "$1" "" "$_rc"
         return
     fi
     if [ -z "$_yes" ]; then
-        path_hint "$1" nointro
+        path_hint "$1" nointro "$_rc"
+    elif ! rc_editable "$_rc"; then
+        # Replaced while the prompt was open.
+        note "Not changing $(pretty "$_rc") automatically: $RC_WHY"
+        path_hint "$1" nointro "$_rc"
     elif append_block "$_rc" "$_export"; then
         step "Added $(pretty "$1") to PATH in $(pretty "$_rc")"
         printf 'Open a new terminal to start using navctl.\n\n'
         PATH_EDIT=$_rc
     else
         note "Couldn't change $(pretty "$_rc")"
-        if [ -n "$_asked" ]; then path_hint "$1" nointro; else path_hint "$1"; fi
+        if [ -n "$_asked" ]; then path_hint "$1" nointro "$_rc"; else path_hint "$1" "" "$_rc"; fi
     fi
+}
+
+# For install dir $1 containing a colon, which no PATH entry can: prints how to
+# run binary $2 by its full path, in place of the PATH steps and footer.
+colon_hint() {
+    _q="'$(printf '%s' "$2" | sed "s/'/'\\\\''/g")'"
+    printf "%s!%s %s contains a colon, which separates PATH entries, so it can't go on PATH.\n" "$YEL" "$Z" "$(pretty "$1")"
+    printf 'Get started: %s%s scan <file or .app>%s  (%s%s --help%s for more)\n' "$CYN" "$_q" "$Z" "$CYN" "$_q" "$Z"
 }
 
 # Warns when another navctl earlier on PATH would run instead of the one in $1.
@@ -418,7 +522,8 @@ main() {
         *) die "HOME must be an absolute path (got $HOME)" "Set HOME to your home directory and rerun." ;;
     esac
     check_path_chars HOME "$HOME"
-    HOME_CANON=$(cd "$HOME" 2>/dev/null && pwd -P) || HOME_CANON=$HOME
+    HOME_CANON=$HOME
+    if phys_dir "$HOME"; then HOME_CANON=$PHYS; fi
     RECEIPT=$HOME/.local/share/nav/install-receipt.json
 
     case ${NAV_MODIFY_PATH:-} in
@@ -493,6 +598,12 @@ main() {
         result="Updated navctl $PREV_VERSION $ARROW $version"
     fi
     printf '%s%s%s in %s\n\n' "$B" "$result" "$Z" "$(pretty "$canon")"
+    case $dir in
+        *:*)
+            colon_hint "$dir" "$dest"
+            return
+            ;;
+    esac
     case ":${PATH:-}:" in
         *":$dir:"* | *":$canon:"*) shadow_hint "$canon" ;;
         *) offer_path "$dir" ;;

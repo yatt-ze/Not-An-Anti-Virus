@@ -1,4 +1,4 @@
-# CI for NAV. Mirrors the "Before every commit" checklist in CLAUDE.md:
+# CI for NAV. Mirrors the "Before every commit" checklist in AGENTS.md:
 #   cargo fmt --all -- --check
 #   cargo clippy --workspace --all-targets -- -D warnings
 #   cargo test --workspace
@@ -7,6 +7,8 @@
 # covered by --all/--workspace), a
 # supply-chain advisory-DB check (§11, NAV-017), and cargo xtask verify
 # --fake (install/uninstall/residue orchestration, §11.10) on both runners.
+# A tree that already passed in a push run here skips everything but audit
+# (`dedupe` / `record`, §13, #527, #646).
 name: CI
 
 on:
@@ -45,9 +47,41 @@ env:
   FUZZ_TOOLCHAIN: nightly-2026-11-17
 
 jobs:
+  # Skips the matrix when this exact tree already passed in a push run of
+  # this repo: a release PR's merge ref and main's merge commit, when the
+  # release branch has staging's tree. Any lookup failure runs it; so does
+  # "Re-run all jobs" (attempt > 1). "Re-run failed jobs" keeps its output.
+  dedupe:
+    name: skip a tree that already passed
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.check.outputs.tree }}
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      # A failed checkout skips the check: empty outputs run the matrix and
+      # record nothing.
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/ci-dedupe.sh
+          sparse-checkout-cone-mode: false
+      - id: check
+        if: steps.checkout.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: .github/scripts/ci-dedupe.sh
+
   fmt:
     name: rustfmt
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,11 +92,15 @@ jobs:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
-      - run: shellcheck install.sh
+      - run: shellcheck install.sh .github/scripts/*.sh
+      - run: .github/scripts/staging-issues-test.sh
+      - run: .github/scripts/release-notes-test.sh
+      - run: .github/scripts/ci-dedupe-test.sh
 
   test:
     name: clippy + test (${{ matrix.os }})
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -85,10 +123,13 @@ jobs:
         run: cargo test --workspace --locked
       - name: verify install/uninstall (fake prefix)
         run: cargo run --locked -p xtask -- verify --fake
+      - name: nav-core layering (§2.1)
+        run: cargo run --locked -p xtask -- arch
 
   msrv:
     name: build on declared rust-version (${{ matrix.os }})
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -110,6 +151,28 @@ jobs:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-targets --locked
+
+  # Marks this tree as passed for `dedupe`, before audit finishes: dedupe
+  # also requires the run's conclusion. Only push runs record, since only
+  # their head_sha names the tree they tested.
+  record:
+    name: record a passing tree
+    needs: [dedupe, fmt, test, msrv, fuzz-build]
+    if: >-
+      needs.dedupe.outputs.skip != 'true' && needs.dedupe.outputs.tree != ''
+      && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$TREE" > "$RUNNER_TEMP/tree"
+        env:
+          TREE: ${{ needs.dedupe.outputs.tree }}
+      # A missed marker only costs a later full run.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: ci-passed-${{ needs.dedupe.outputs.tree }}
+          path: ${{ runner.temp }}/tree
+          retention-days: 7
 
   audit:
     name: cargo audit
@@ -139,7 +202,8 @@ jobs:
 
   fuzz-build:
     name: fuzz targets build (compile-only)
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    needs: dedupe
+    if: needs.dedupe.outputs.skip != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -169,6 +233,11 @@ jobs:
       # incompatible with ASan.
       - run: cargo fuzz build --target x86_64-unknown-linux-gnu
         working-directory: crates/nav-core
+      # The nightly run's seed step, run here so a fixture move that breaks
+      # it fails the PR rather than the next nightly.
+      - name: seed fuzz corpora
+        working-directory: crates/nav-core
+        run: fuzz/seeds/seed_corpora.sh
 
   fuzz-run:
     name: bounded fuzz run (nightly)
@@ -204,56 +273,11 @@ jobs:
           path: crates/nav-core/fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
-      # fuzz/corpus is gitignored, so seed every target from the committed
-      # vectors; an empty corpus spends the run rediscovering magic numbers.
-      # Seeds are named by content hash, as libFuzzer names its own, so
-      # same-named vectors (bomb.in, Info.plist) don't overwrite each other.
+      # Seeds every target from the committed vectors.
       - name: seed fuzz corpora
         id: seed
         working-directory: crates/nav-core
-        run: |
-          set -euo pipefail
-          seed() {
-            local target=$1; shift
-            mkdir -p "fuzz/corpus/${target}"
-            for f in "$@"; do
-              cp -- "$f" "fuzz/corpus/${target}/$(sha1sum < "$f" | cut -c1-40)"
-            done
-            echo "${target}: $(find "fuzz/corpus/${target}" -type f | wc -l) inputs"
-          }
-          # The multi-block vectors exceed bzip2's -max_len; these fit it.
-          small=$(mktemp -d)
-          python3 -I fuzz/seeds/gen_bzip2_small.py "${small}"
-          seed bzip2 testdata/bzip2/*.in "${small}"/*.in
-          # The inflate target tries raw deflate, zlib and gzip on each input.
-          seed inflate testdata/inflate/*.in testdata/gzip/*.in
-          cpio=$(mktemp -d)
-          python3 -I fuzz/seeds/gen_cpio_structural.py "${cpio}"
-          seed parse_cpio testdata/cpio/*.cpio "${cpio}"/*.cpio
-          seed parse_xar testdata/xar/*.xar testdata/xar/*.pkg fixtures/*/*.pkg
-          seed parse_zip testdata/zip/*.zip fixtures/*/*.zip
-          seed parse_png testdata/png/*.png fixtures/*/*.png
-          plists=()
-          while IFS= read -r -d '' f; do plists+=("$f"); done \
-            < <(find fixtures -name '*.plist' -print0)
-          seed parse_plist "${plists[@]}"
-          seed parse_der_entitlements testdata/der_entitlements/*.der
-          # Mach-O by magic (thin 32/64-bit either endian, fat 32/64), not by
-          # name. Java .class shares cafebabe; its bytes 4-7 are a version
-          # (>= 45) where a fat header has a small arch count.
-          machos=()
-          while IFS= read -r -d '' f; do
-            head8=$(od -An -tx1 -N8 "$f" | tr -d ' \n')
-            case "${head8:0:8}" in
-              feedface|cefaedfe|feedfacf|cffaedfe) machos+=("$f") ;;
-              cafebabe|cafebabf)
-                if [[ ${#head8} -eq 16 ]] && (( 16#${head8:8:8} < 45 )); then
-                  machos+=("$f")
-                fi
-                ;;
-            esac
-          done < <(find fixtures -type f -print0)
-          seed parse_macho "${machos[@]}"
+        run: fuzz/seeds/seed_corpora.sh
       # Built once up front so fuzzing time isn't spent compiling.
       - name: build fuzz targets
         working-directory: crates/nav-core

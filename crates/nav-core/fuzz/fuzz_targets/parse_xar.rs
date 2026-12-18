@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::xar::parse` (§11.9/§12) — the deepest
+//! libFuzzer target for `nav_core::formats::xar::parse` (§11.9/§12) — the deepest
 //! attacker-controlled path in the crate (header → zlib → XML → compressed
 //! heap entries).
 //!
@@ -17,12 +17,12 @@
 //! Run from `crates/nav-core/` (needs nightly + cargo-fuzz):
 //!   cargo +nightly fuzz run parse_xar
 //!
-//! Seed from `testdata/xar/` (real packages + adversarial set). Per §3, seed
+//! Seed from `fixtures/formats/xar/` (real packages + adversarial set). Per §3, seed
 //! the amplification shapes: a huge declared TOC, a tiny TOC expanding to
 //! deep nesting, a tiny heap entry declaring megabytes.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::xar::{self, NestedSink, XarLimits};
+use nav_core::formats::xar::{self, NestedSink, XarLimits};
 
 /// Counts what a nested read sends.
 #[derive(Default)]

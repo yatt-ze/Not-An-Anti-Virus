@@ -278,3 +278,32 @@ fn human_output_replaces_control_and_bidi_characters() {
         "{paths:?}"
     );
 }
+
+fn run_navd(args: &[&str]) -> Output {
+    Command::new(navd_bin())
+        .args(args)
+        .output()
+        .expect("navd spawns")
+}
+
+/// #594: an invalid command line exits 4, never a verdict code; help and version exit 0.
+#[test]
+fn usage_error_exit() {
+    let cases: [&[&str]; 4] = [
+        &["scan-once"],
+        &["scan-once", "--json"],
+        &["scan-once", "--bogus", "x"],
+        &["--bogus"],
+    ];
+    for args in cases {
+        let out = run_navd(args);
+        assert_eq!(out.status.code(), Some(4), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?} wrote stdout");
+        assert!(!out.stderr.is_empty(), "{args:?} has no diagnostic");
+    }
+    for args in [&["--version"][..], &["--help"]] {
+        let out = run_navd(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(!out.stdout.is_empty(), "{args:?} printed nothing");
+    }
+}

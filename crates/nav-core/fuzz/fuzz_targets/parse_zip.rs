@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::zip::read` (§11.9/§12). Property: no
+//! libFuzzer target for `nav_core::formats::zip::read` (§11.9/§12). Property: no
 //! panic, no OOB read, terminates; no member is longer than the member cap;
 //! a member handed on cut short comes with a gap; and the members' bytes
 //! stay within the read budget (decoded output is charged to it).
@@ -8,13 +8,13 @@
 //!   cargo +nightly fuzz run parse_zip
 //!
 //! Replay the corpus against unzip/ditto/bsdtar with the ignored
-//! `corpus_extractor_diff` test in `src/zip.rs` (`NAV_ZIP_DIFF_DIR`).
+//! `corpus_extractor_diff` test in `src/formats/zip/tests.rs` (`NAV_ZIP_DIFF_DIR`).
 //!
-//! Seed from `testdata/zip/` (both views disagreeing in each way the
+//! Seed from `fixtures/formats/zip/` (both views disagreeing in each way the
 //! differential tests cover) and the fixture zips.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::zip::{self, Member, ZipLimits};
+use nav_core::formats::zip::{self, Member, ZipLimits};
 
 fuzz_target!(|data: &[u8]| {
     let limits = ZipLimits {

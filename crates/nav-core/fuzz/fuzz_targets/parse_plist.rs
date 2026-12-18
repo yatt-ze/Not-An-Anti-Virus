@@ -1,5 +1,5 @@
 #![no_main]
-//! libFuzzer target for `nav_core::plist::parse` (§11.9/§12). Property: for
+//! libFuzzer target for `nav_core::formats::plist::parse` (§11.9/§12). Property: for
 //! any input, no panic, no OOB read, terminates — and anything returned
 //! respects the reader's structural ceilings.
 //!
@@ -12,7 +12,7 @@
 //! by mutation, both found by review rather than by an 800k-run session.
 
 use libfuzzer_sys::fuzz_target;
-use nav_core::plist::PlistValue;
+use nav_core::formats::plist::PlistValue;
 
 // Sanity ceilings, well above the reader's own limits (MAX_DEPTH = 32,
 // MAX_NODES = 100_000, MAX_TOTAL_BYTES = 16 MiB).
@@ -21,7 +21,7 @@ const NODE_CEILING: usize = 250_000;
 const BYTE_CEILING: usize = 32 * 1024 * 1024;
 
 fuzz_target!(|data: &[u8]| {
-    let Some(root) = nav_core::plist::parse(data) else {
+    let Some(root) = nav_core::formats::plist::parse(data) else {
         return;
     };
 
