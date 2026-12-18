@@ -49,7 +49,7 @@ pub struct TargetScan {
     /// For a `Bundle` target: the resolved main executable, if any.
     pub primary: Option<PathBuf>,
     /// Bundle members traversed but not scored (see
-    /// [`bundle::is_signature_manifest`]).
+    /// `bundle::is_signature_manifest`).
     pub skipped: Vec<PathBuf>,
     /// Directories whose listing failed in whole or in part (permission
     /// denied, race), sorted and deduped (§11.1). Traversal continues past

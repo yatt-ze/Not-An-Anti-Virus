@@ -23,7 +23,7 @@ pub enum BenignCommand {
     Fetch(FetchArgs),
     /// Re-hash the download cache; no network (VM only).
     Verify(CommonArgs),
-    /// Unpack cached items under ~/nav-benign/<id>/ for the survey script (VM only).
+    /// Unpack cached items under `~/nav-benign/<id>/` for the survey script (VM only).
     Prepare(PrepareArgs),
     /// Build base and new navctl, scan the cached set with both, diff (VM only).
     Compare(CompareArgs),
@@ -39,7 +39,7 @@ pub struct CompareArgs {
     /// Git revision of the base build.
     #[arg(long, default_value = "origin/main")]
     base: String,
-    /// Output directory (default: target/xtask-benign/<unix-seconds>).
+    /// Output directory (default: `target/xtask-benign/<unix-seconds>`).
     #[arg(long)]
     out_dir: Option<PathBuf>,
     /// Staging directory for the scanned files (default: ~/nav-benign-scan).
