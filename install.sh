@@ -445,9 +445,14 @@ offer_path() {
         fi
     fi
     if rc_has_block "$_rc" "$_export"; then
-        note "$(pretty "$1") is already added to PATH in $(pretty "$_rc")"
+        if rc_editable "$_rc"; then
+            note "$(pretty "$1") is already added to PATH in $(pretty "$_rc")"
+            PATH_EDIT=$_rc
+        else
+            # Uninstall would refuse this file, so the receipt keeps what it had.
+            note "$(pretty "$1") is already added to PATH in $(pretty "$_rc"); navctl uninstall won't remove that line: $RC_WHY"
+        fi
         printf 'Open a new terminal to start using navctl.\n\n'
-        PATH_EDIT=$_rc
         return
     fi
     if ! rc_editable "$_rc"; then
