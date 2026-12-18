@@ -155,7 +155,7 @@ All Detection: raising a threshold or lowering a weight hides content.
 | SHORT_INTERVAL_SECS | 300 s | nav-core/src/rules/persistence/launchd_persistence_plist.rs:30 | Beaconing interval |
 | Persistence weights (RunAtLoad+KeepAlive, unusual location, inline interpreter, short interval, staged location) | 8 / 12 / 12 / 6 / 10 | nav-core/src/rules/persistence/launchd_persistence_plist.rs:98-136 | launchd findings (literals in the rule body) |
 | DIFFERING_REPEAT_WEIGHT | 8 | nav-core/src/rules/persistence/launchd_persistence_plist.rs:33 | A launchd key repeated with differing values (corroboration only) |
-| MAX_SCRIPT / DISTRIBUTION_INTERPRETER / INSTALLER_SCRIPTS_STARVED / UNSIGNED_PACKAGE weights | 20 / 8 / 10 / 6 | nav-core/src/rules/package/installer_script_suspicious.rs:5, 12; rules/package/distribution.rs:8; rules/package/unsigned_installer_package.rs:6 | Packages |
+| MAX_SCRIPT / DISTRIBUTION_INTERPRETER / INSTALLER_SCRIPTS_STARVED / UNSIGNED_PACKAGE weights | 20 / 8 / 10 / 6 | nav-core/src/rules/package/installer_script_suspicious.rs:6, 13; rules/package/distribution.rs:8; rules/package/unsigned_installer_package.rs:6 | Packages |
 | MAX_ZIP_MEMBER_WEIGHT | 20 | nav-core/src/rules/zip_member/zip_member_suspicious.rs:5 | Zip members |
 | MISMATCH / MISMATCH_WEAK / NO_RUNTIME_BONUS / LOAD_FROM_RESOURCES / MAX_PER_MEMBER weights | 4 / 6 / 2 / 6 / 8 | nav-core/src/rules/bundle/mod.rs:20-31 | Bundle signer mismatch and load-from-Resources; `MAX_PER_MEMBER` caps what bundle signals add to one member |
 | ROOT / ROOT_UNSIGNED weights | 10 / 15 | nav-core/src/rules/container/disk_image_root_executable.rs:9, 12 | Executable at a disk image's root (unsigned) |
