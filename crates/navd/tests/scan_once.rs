@@ -153,6 +153,45 @@ fn empty_directory_is_indeterminate_not_clean_or_operational_error() {
         "an empty (but readable) target has nothing to inspect — that's \
          INDETERMINATE, distinct from both a clean scan and a tool failure"
     );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(BUDGET_NOTE), "{stderr}");
+}
+
+const BUDGET_NOTE: &str = "partial coverage — scan budget reached";
+
+/// A tree deeper than the default depth limit, with no files: the walk stops
+/// before any file, and that stop is still reported (#601).
+#[test]
+fn deep_empty_tree_reports_budget_stop() {
+    let root = std::env::temp_dir().join(format!(
+        "navd-scan-once-deep-{}-{:?}",
+        std::process::id(),
+        Instant::now()
+    ));
+    struct Cleanup<'a>(&'a Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _cleanup = Cleanup(&root);
+    let mut leaf = root.clone();
+    for _ in 0..70 {
+        leaf.push("d");
+    }
+    std::fs::create_dir_all(&leaf).unwrap();
+
+    for args in [&["--recursive"][..], &["--recursive", "--json"][..]] {
+        let out = run_scan_once(&root, args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(nav_core::INDETERMINATE)),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains(BUDGET_NOTE), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
 }
 
 #[cfg(unix)]
