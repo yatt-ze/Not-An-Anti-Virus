@@ -8,6 +8,7 @@ pub mod cpio;
 pub mod decode;
 pub mod der_entitlements;
 pub mod disk_image;
+pub(crate) mod distribution;
 pub mod inflate;
 pub mod macho;
 pub mod plist;

