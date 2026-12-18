@@ -1299,6 +1299,30 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
             .is_symlink());
     }
 
+    /// With edits off, an existing block is reported, not suggested again,
+    /// and nothing is recorded.
+    #[test]
+    fn block_held_edits_off() {
+        let fx = Fx::new("rcblkoff");
+        fx.release(ARM);
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, block(&fx)).unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "0"));
+        expect_ok(&o);
+        assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
+        assert!(!out(&o).contains("Add this line"), "{}", out(&o));
+        assert_eq!(path_edit(&fx), "null");
+        assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
+        fs::remove_file(rc(&fx)).unwrap();
+        fs::write(rc(&fx), block(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "0"));
+        expect_ok(&o);
+        assert!(out(&o).contains("is already added to PATH in ~/.zshrc"));
+        assert!(!out(&o).contains("won't remove") && !out(&o).contains("Add this line"));
+        assert_eq!(path_edit(&fx), "null");
+    }
+
     /// An owned startup file that already holds the block is recorded.
     #[test]
     fn existing_block_recorded() {
