@@ -1331,10 +1331,10 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
     }
 
-    /// An earlier edit of another file, since removed, is not carried when
-    /// the current file can't be recorded.
+    /// An earlier edit of another file stays in the receipt when the current
+    /// file can't be recorded, even once its block is gone (§13).
     #[test]
-    fn gone_edit_not_carried() {
+    fn gone_edit_carried() {
         let fx = Fx::new("rcgone");
         fx.release(ARM);
         expect_ok(&run(&mut bash(&fx)));
@@ -1346,7 +1346,8 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
         expect_ok(&o);
         assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
-        assert_eq!(path_edit(&fx), "null");
+        assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
     }
 
     /// A FIFO or a directory as the startup file is refused, never appended to.

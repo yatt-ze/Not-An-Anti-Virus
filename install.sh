@@ -449,8 +449,7 @@ offer_path() {
             note "$(pretty "$1") is already added to PATH in $(pretty "$_rc")"
             PATH_EDIT=$_rc
         else
-            # Uninstall would refuse this file: keep only a carried edit of it.
-            [ "$PATH_EDIT" = "$_rc" ] || PATH_EDIT=
+            # Uninstall would refuse this file; a carried edit stays (§13).
             note "$(pretty "$1") is already added to PATH in $(pretty "$_rc"); navctl uninstall won't remove that line: $RC_WHY"
         fi
         printf 'Open a new terminal to start using navctl.\n\n'
