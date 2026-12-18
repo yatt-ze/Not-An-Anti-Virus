@@ -1262,6 +1262,118 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
             .is_symlink());
     }
 
+    const NO_UNDO: &str = "navctl uninstall won't remove that line: it is a symlink";
+
+    /// A symlinked startup file that already holds the block is not recorded:
+    /// uninstall would refuse it.
+    #[test]
+    fn symlinked_rc_block() {
+        let fx = Fx::new("rclinkblk");
+        fx.release(ARM);
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, block(&fx)).unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        expect_ok(&o);
+        let text = out(&o);
+        assert!(
+            text.contains("is already added to PATH in ~/.zshrc"),
+            "{text}"
+        );
+        assert!(text.contains(NO_UNDO), "{text}");
+        assert!(text.contains("Open a new terminal to start using navctl."));
+        assert!(
+            !text.contains("Add this line") && !text.contains("[Y/n]"),
+            "{text}"
+        );
+        assert_eq!(path_edit(&fx), "null");
+        let (ok, text) = run_pty(zsh(&fx).env("NO_COLOR", "1"), "\n");
+        assert!(
+            ok && text.contains(NO_UNDO) && !text.contains("[Y/n]"),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
+        assert!(fs::symlink_metadata(rc(&fx))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    /// With edits off, an existing block is reported, not suggested again,
+    /// and nothing is recorded.
+    #[test]
+    fn block_held_edits_off() {
+        let fx = Fx::new("rcblkoff");
+        fx.release(ARM);
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, block(&fx)).unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "0"));
+        expect_ok(&o);
+        assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
+        assert!(!out(&o).contains("Add this line"), "{}", out(&o));
+        assert_eq!(path_edit(&fx), "null");
+        assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
+        fs::remove_file(rc(&fx)).unwrap();
+        fs::write(rc(&fx), block(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "0"));
+        expect_ok(&o);
+        assert!(out(&o).contains("is already added to PATH in ~/.zshrc"));
+        assert!(!out(&o).contains("won't remove") && !out(&o).contains("Add this line"));
+        assert_eq!(path_edit(&fx), "null");
+    }
+
+    /// An owned startup file that already holds the block is recorded.
+    #[test]
+    fn existing_block_recorded() {
+        let fx = Fx::new("rcblk");
+        fx.release(ARM);
+        fs::write(rc(&fx), block(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        expect_ok(&o);
+        assert!(out(&o).contains("is already added to PATH in ~/.zshrc"));
+        assert!(!out(&o).contains("won't remove"), "{}", out(&o));
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));
+    }
+
+    /// A recorded file later swapped for a symlink keeps its receipt entry.
+    #[test]
+    fn carried_edit_symlinked() {
+        let fx = Fx::new("rccarry");
+        fx.release(ARM);
+        expect_ok(&run(zsh(&fx).env("NAV_MODIFY_PATH", "1")));
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, block(&fx)).unwrap();
+        fs::remove_file(rc(&fx)).unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        expect_ok(&o);
+        assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
+    }
+
+    /// An earlier edit of another file stays in the receipt when the current
+    /// file can't be recorded, even once its block is gone (§13).
+    #[test]
+    fn gone_edit_carried() {
+        let fx = Fx::new("rcgone");
+        fx.release(ARM);
+        expect_ok(&run(&mut bash(&fx)));
+        assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        fs::remove_file(bash_rc(&fx)).unwrap();
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, block(&fx)).unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        expect_ok(&o);
+        assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
+        assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
+    }
+
     /// A FIFO or a directory as the startup file is refused, never appended to.
     #[test]
     fn fifo_rc() {
