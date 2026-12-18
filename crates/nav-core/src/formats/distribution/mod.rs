@@ -16,7 +16,7 @@ pub(crate) struct Unreadable;
 /// bodies as an XML parser would deliver them (see [`script_body_texts`]) and
 /// every attribute value (entity-decoded), joined with `\n`. Over-inclusive on
 /// purpose: any attribute can carry an expression. Empty if there is none.
-/// `NotApplicable` on malformed XML, an unterminated `<script>`, any `<!`
+/// `Unreadable` on malformed XML, an unterminated `<script>`, any `<!`
 /// declaration, or any document we could not read the way Installer's
 /// parser would (see [`check_faithfully_readable`], §11.8).
 #[cfg(test)]
@@ -90,8 +90,7 @@ pub(crate) fn distribution_pieces(
 
 /// Transcodes UTF-16 (BOM, or BOM-less starting `<\0` / `\0<`) to UTF-8
 /// bytes; `None` if `b` doesn't look like UTF-16. A trailing odd byte is dropped.
-/// Not in `formats::xml`: the BOM-less sniff and lossy decode are this
-/// reader's choices; the shared part is already [`xml::utf16_units`].
+/// The BOM-less sniff and lossy decode differ from `formats::xml` on purpose.
 pub(crate) fn utf16_to_utf8(b: &[u8]) -> Option<Vec<u8>> {
     let (big_endian, body) = match b {
         [0xFF, 0xFE, rest @ ..] => (false, rest),
@@ -159,7 +158,7 @@ fn script_body_texts(raw: &[u8]) -> Result<Vec<String>, Unreadable> {
     Ok(out)
 }
 
-/// `NotApplicable` unless the document would be read by Installer's parser as
+/// `Unreadable` unless the document would be read by Installer's parser as
 /// the characters we are scanning: it must start with `<` (after an optional
 /// UTF-8 BOM and whitespace), declare no unsupported `encoding`, and declare
 /// no entities. `transcoded` says `b` came out of [`utf16_to_utf8`]: a UTF-16
@@ -208,7 +207,7 @@ fn check_faithfully_readable(b: &[u8], transcoded: bool) -> Result<(), Unreadabl
     Ok(())
 }
 
-/// `NotApplicable` if `text` has a named entity reference other than the five
+/// `Unreadable` if `text` has a named entity reference other than the five
 /// predefined ones: a DTD could define it to be anything.
 fn check_entities(text: &[u8]) -> Result<(), Unreadable> {
     let mut from = 0usize;
