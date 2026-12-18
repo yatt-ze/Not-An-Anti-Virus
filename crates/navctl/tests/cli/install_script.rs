@@ -1331,6 +1331,24 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
     }
 
+    /// An earlier edit of another file, since removed, is not carried when
+    /// the current file can't be recorded.
+    #[test]
+    fn gone_edit_not_carried() {
+        let fx = Fx::new("rcgone");
+        fx.release(ARM);
+        expect_ok(&run(&mut bash(&fx)));
+        assert_eq!(path_edit(&fx), rc_quoted(&bash_rc(&fx)));
+        fs::remove_file(bash_rc(&fx)).unwrap();
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, block(&fx)).unwrap();
+        symlink(&target, rc(&fx)).unwrap();
+        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
+        expect_ok(&o);
+        assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
+        assert_eq!(path_edit(&fx), "null");
+    }
+
     /// A FIFO or a directory as the startup file is refused, never appended to.
     #[test]
     fn fifo_rc() {
