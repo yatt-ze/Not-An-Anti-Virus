@@ -440,3 +440,24 @@ fn git_cmd_strips() {
         assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
     }
 }
+
+/// The bundle lands in the named directory, not in the one spelt with U+FFFD.
+#[cfg(target_os = "linux")]
+#[test]
+fn bundle_bytes_path() {
+    let t = TempDir::new("bundle-bytes");
+    let repo = mk_repo(&t, "repo");
+    let sha = resolve_sha(&repo, "HEAD").unwrap();
+    let real = t.path().join(OsStr::from_bytes(b"o\xff"));
+    std::fs::create_dir(&real).unwrap();
+    let link = t.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let sibling = mk_out(&t, "o\u{FFFD}");
+    for (dir, name) in [(&real, "a.bundle"), (&link, "b.bundle")] {
+        std::fs::write(sibling.join(name), "keep").unwrap();
+        make_bundle(&repo, "x", &sha, &sha, &dir.join(name), 1).unwrap();
+        assert!(real.join(name).metadata().unwrap().len() > 0);
+        let kept = std::fs::read_to_string(sibling.join(name)).unwrap();
+        assert_eq!(kept, "keep");
+    }
+}

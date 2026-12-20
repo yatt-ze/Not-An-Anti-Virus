@@ -242,7 +242,7 @@ fn parse_root(raw: &[u8]) -> Result<PathBuf> {
     Ok(PathBuf::from(s))
 }
 
-/// Fails if `p` is not valid UTF-8 (the output writers are lossy).
+/// Fails if `p` is not valid UTF-8 (reports and some git arguments are text).
 fn require_utf8(what: &str, p: &Path) -> Result<()> {
     if p.to_str().is_none() {
         bail!("{what} is not valid UTF-8: {p:?}");
@@ -420,15 +420,11 @@ pub fn make_bundle(
     let _refs = BundleRefs(repo, [ref_new.clone(), ref_base.clone()]);
     git(repo, &["update-ref", &ref_new, new])?;
     git(repo, &["update-ref", &ref_base, base])?;
-    git(
-        repo,
-        &[
-            "bundle",
-            "create",
-            &path.to_string_lossy(),
-            &ref_new,
-            &ref_base,
-        ],
+    capture(
+        git_cmd(repo)
+            .args(["bundle", "create"])
+            .arg(path)
+            .args([&ref_new, &ref_base]),
     )?;
     Ok(())
 }
