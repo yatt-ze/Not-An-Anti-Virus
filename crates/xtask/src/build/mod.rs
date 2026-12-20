@@ -243,7 +243,7 @@ fn parse_root(raw: &[u8]) -> Result<PathBuf> {
 }
 
 /// Fails if `p` is not valid UTF-8 (reports and some git arguments are text).
-fn require_utf8(what: &str, p: &Path) -> Result<()> {
+pub fn require_utf8(what: &str, p: &Path) -> Result<()> {
     if p.to_str().is_none() {
         bail!("{what} is not valid UTF-8: {p:?}");
     }
