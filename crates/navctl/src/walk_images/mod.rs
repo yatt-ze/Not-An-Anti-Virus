@@ -213,8 +213,8 @@ fn stop_reason(
     }
 }
 
-/// Folds a mounted image's coverage into `scan` and `walk`, counts its
-/// files and bytes in `used`, and returns its results to splice in.
+/// Folds a mounted image's coverage and bytes into `scan` and `walk`, counts
+/// its files and bytes in `used`, and returns its results to splice in.
 fn merge_image(
     scan: &mut TargetScan,
     walk: &mut WalkImages,
@@ -225,6 +225,7 @@ fn merge_image(
     let image = report.scan;
     used.files = used.files - 1 + image.results.len() + image.skipped.len();
     used.bytes += image.bytes_used;
+    scan.bytes_used = used.bytes;
     if let BudgetOutcome::Exhausted(limits) = image.budget {
         limits.iter().for_each(|l| exhaust(scan, l));
     }
