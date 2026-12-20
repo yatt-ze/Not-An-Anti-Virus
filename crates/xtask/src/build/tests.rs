@@ -461,3 +461,58 @@ fn bundle_bytes_path() {
         assert_eq!(kept, "keep");
     }
 }
+
+/// Writes `text` as the built binary of `target`.
+fn fake_build(target: &Path, text: &str) -> Result<PathBuf> {
+    let bin = target.join("navctl");
+    std::fs::write(&bin, text)?;
+    Ok(bin)
+}
+
+/// The build lock is held when the build ends and released after the copy, so
+/// one run can use the same target dir for both builds. Release is checked by
+/// blocking: a child another test is forking can hold the lock until it execs.
+#[test]
+fn lock_spans_build() {
+    let t = TempDir::new("lock-span");
+    let target = t.path().join("new/target");
+    let free = || flock(&open_lock(&target).unwrap(), libc::LOCK_EX | libc::LOCK_NB);
+    for name in ["a", "b"] {
+        let dest = t.path().join(name);
+        let build = || {
+            assert!(!free().unwrap());
+            fake_build(&target, name)
+        };
+        build_into(&target, &dest, || (), build).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), name);
+        assert!(flock(&open_lock(&target).unwrap(), libc::LOCK_EX).unwrap());
+    }
+}
+
+/// A run that reaches the lock after another's build and before its copy
+/// waits, and each run copies its own binary.
+#[test]
+fn overlapping_builds() {
+    let t = TempDir::new("lock-two");
+    let (target, a, b) = (
+        t.path().join("target"),
+        t.path().join("a"),
+        t.path().join("b"),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let first = || {
+            let built = fake_build(&target, "a")?;
+            s.spawn(|| {
+                let on_wait = move || tx.send(()).unwrap();
+                build_into(&target, &b, on_wait, || fake_build(&target, "b")).unwrap();
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the second run should wait");
+            Ok(built)
+        };
+        build_into(&target, &a, || (), first).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
+}

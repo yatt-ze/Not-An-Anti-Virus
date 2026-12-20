@@ -2,6 +2,9 @@
 //! compare commands and the VM runners.
 
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -302,6 +305,55 @@ fn build_navctl(dir: &Path, target_dir: &Path) -> Result<PathBuf> {
     Ok(target_dir.join("release/navctl"))
 }
 
+/// `flock(2)` on `file`, retrying EINTR. False only if `op` has `LOCK_NB`
+/// and another holder has the lock.
+fn flock(file: &File, op: libc::c_int) -> io::Result<bool> {
+    loop {
+        // SAFETY: `file` keeps the descriptor open for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+            return Ok(true);
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(libc::EWOULDBLOCK) => return Ok(false),
+            _ => return Err(e),
+        }
+    }
+}
+
+/// Opens the build lock file of `target_dir`, creating both if missing. The
+/// file is never deleted, so every run locks the same one.
+fn open_lock(target_dir: &Path) -> Result<File> {
+    std::fs::create_dir_all(target_dir).with_context(|| target_dir.display().to_string())?;
+    let path = target_dir.join(".nav-xtask-build.lock");
+    File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| path.display().to_string())
+}
+
+/// Runs `build`, which returns a binary under `target_dir`, and copies that
+/// binary to `dest`. Holds the target dir's build lock throughout, so an
+/// overlapping run cannot replace the binary before the copy. `on_wait` is
+/// called once if another run holds the lock.
+fn build_into(
+    target_dir: &Path,
+    dest: &Path,
+    on_wait: impl FnOnce(),
+    build: impl FnOnce() -> Result<PathBuf>,
+) -> Result<()> {
+    let lock = open_lock(target_dir)?;
+    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB).context("locking the target dir")? {
+        on_wait();
+        flock(&lock, libc::LOCK_EX).context("locking the target dir")?;
+    }
+    let built = build()?;
+    std::fs::copy(&built, dest).with_context(|| format!("copying to {}", dest.display()))?;
+    Ok(())
+}
+
 /// Where a compare run builds and writes: the cargo target dir and the
 /// output dir (default `<repo>/target/<default_sub>/<unix-seconds>`).
 pub fn resolve_dirs(
@@ -343,19 +395,22 @@ pub struct PairSpec<'a> {
 }
 
 /// Builds navctl from the working tree, then from a detached worktree of
-/// `base_rev`, copying each binary into `out_dir` right after its build.
+/// `base_rev`, copying each binary into `out_dir` under the build lock of its
+/// target dir.
 /// Returns `(base, new)` binary paths.
 pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
     let repo = spec.repo;
     let git = |args: &[&str]| capture(git_cmd(repo).args(args));
-    if !git(&["status", "--porcelain"])?.is_empty() {
-        println!("note: working tree is dirty; the new build includes uncommitted changes");
-    }
-    let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
-    println!("new: HEAD {new_rev} (working tree)");
+    let waiting = || println!("waiting for another compare run's build");
     let navctl_new = spec.out_dir.join("navctl-new");
-    let built = build_navctl(repo, spec.new_target)?;
-    std::fs::copy(&built, &navctl_new).context("copying new navctl")?;
+    build_into(spec.new_target, &navctl_new, waiting, || {
+        if !git(&["status", "--porcelain"])?.is_empty() {
+            println!("note: working tree is dirty; the new build includes uncommitted changes");
+        }
+        let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
+        println!("new: HEAD {new_rev} (working tree)");
+        build_navctl(repo, spec.new_target)
+    })?;
 
     report_abandoned(repo, &[spec.stale_root, spec.out_dir])?;
     if spec.base_rev.starts_with("origin/") {
@@ -371,8 +426,9 @@ pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
         ));
     let wt = Worktree::add(repo, &dir, spec.base_rev)?;
     println!("base: {} ({})", spec.base_rev, wt.commit);
-    let built = build_navctl(&wt.dir, spec.base_target)?;
-    std::fs::copy(&built, &navctl_base).context("copying base navctl")?;
+    build_into(spec.base_target, &navctl_base, waiting, || {
+        build_navctl(&wt.dir, spec.base_target)
+    })?;
     Ok((navctl_base, navctl_new))
 }
 
