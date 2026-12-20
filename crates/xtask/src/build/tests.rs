@@ -575,7 +575,79 @@ fn pair_marks(t: &TempDir, repo: &Path, sub: &str, base: &str, out: &str) -> [St
         sub,
     })
     .unwrap();
-    [base, new].map(|b| String::from_utf8(Command::new(b).output().unwrap().stdout).unwrap())
+    [base, new].map(|b| {
+        let out = retry_busy(|| Command::new(&b).output(), BUSY_WAIT).unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    })
+}
+
+const BUSY_TRIES: u32 = 100;
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Calls `f` until it returns anything but `ExecutableFileBusy`, at most
+/// [`BUSY_TRIES`] times, sleeping `wait` between calls.
+// Linux: a child forked by another test thread holds a just-copied binary's
+// write fd until its exec, so exec'ing that binary meanwhile fails ETXTBSY.
+fn retry_busy<T>(
+    mut f: impl FnMut() -> std::io::Result<T>,
+    wait: std::time::Duration,
+) -> std::io::Result<T> {
+    let mut tries = 1;
+    loop {
+        match f() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(wait);
+            }
+            r => return r,
+        }
+    }
+}
+
+/// `retry_busy` retries only a busy executable, and only up to the cap.
+#[test]
+fn busy_retry_bounded() {
+    use std::io::{Error, ErrorKind};
+    let zero = std::time::Duration::ZERO;
+    let mut calls = 0;
+    let r = retry_busy(
+        || {
+            calls += 1;
+            if calls == 1 {
+                Err(Error::from(ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(7)
+            }
+        },
+        zero,
+    );
+    assert_eq!((r.unwrap(), calls), (7, 2));
+
+    calls = 0;
+    let r: std::io::Result<()> = retry_busy(
+        || {
+            calls += 1;
+            Err(Error::from(ErrorKind::PermissionDenied))
+        },
+        zero,
+    );
+    assert_eq!(
+        (r.unwrap_err().kind(), calls),
+        (ErrorKind::PermissionDenied, 1)
+    );
+
+    calls = 0;
+    let r: std::io::Result<()> = retry_busy(
+        || {
+            calls += 1;
+            Err(Error::from(ErrorKind::ExecutableFileBusy))
+        },
+        zero,
+    );
+    assert_eq!(
+        (r.unwrap_err().kind(), calls),
+        (ErrorKind::ExecutableFileBusy, BUSY_TRIES)
+    );
 }
 
 /// A run that waits while another base is built still compares its own base.
