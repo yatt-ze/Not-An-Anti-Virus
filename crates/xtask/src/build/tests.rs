@@ -585,9 +585,8 @@ const BUSY_TRIES: u32 = 100;
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Calls `f` until it returns anything but `ExecutableFileBusy`, at most
-/// [`BUSY_TRIES`] times, sleeping `wait` between calls.
-// Linux: a child forked by another test thread holds a just-copied binary's
-// write fd until its exec, so exec'ing that binary meanwhile fails ETXTBSY.
+/// [`BUSY_TRIES`] times, sleeping `wait` between calls. Linux children forked
+/// by other test threads hold a fresh copy's write fd until their exec.
 fn retry_busy<T>(
     mut f: impl FnMut() -> std::io::Result<T>,
     wait: std::time::Duration,
