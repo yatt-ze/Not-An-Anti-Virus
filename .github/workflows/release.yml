@@ -3,9 +3,11 @@
 # the exact commit CI passed on (workflow_run.head_sha), never the branch tip;
 # that run may have skipped the matrix for a tree that already passed in a
 # push run (#527, #646).
-# Manual dispatch runs on main only and publishes only when asked; a PR that
-# edits this file runs the build as a dry run and smoke-tests the latest
-# published release. The smoke job also updates to it from the release before.
+# A release is published as a pre-release, smoke-tested, and only then marked
+# latest (promote); a candidate that fails smoke goes back to a draft, its tag
+# kept and never reused. Manual dispatch runs on main only and publishes only
+# when asked; a PR that edits this file runs the build as a dry run and
+# smoke-tests the latest stable release instead.
 name: Release
 
 on:
@@ -173,6 +175,8 @@ jobs:
       id-token: write
       attestations: write
       pull-requests: read
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -214,28 +218,32 @@ jobs:
         # Creating the ref fails if it exists, so two runs can't both publish.
         run: gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null
       - name: create the release
+        id: release
         # Draft first, so nobody sees a release with only some assets. Later
         # calls use the release ID: a draft isn't reliably found by its tag.
+        # It goes public as a pre-release; promote makes it latest after smoke.
         run: |
           set -euo pipefail
           id=$(gh api "repos/$GH_REPO/releases" -f tag_name="$TAG" -f name="NAV $VERSION" \
                  -F draft=true -F body=@notes.md -q .id)
-          echo "RELEASE_ID=$id" >> "$GITHUB_ENV"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
           for f in dist/*; do
             gh api "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=${f##*/}" \
               -H 'Content-Type: application/octet-stream' --input "$f" >/dev/null
           done
-          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest=true >/dev/null
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true \
+            -f make_latest=false >/dev/null
       - name: remove a half-made release
+        # Deletes only a confirmed draft; see release-state.sh.
         if: failure() && steps.tag.outcome == 'success'
-        run: |
-          if [ -n "${RELEASE_ID:-}" ]; then gh api -X DELETE "repos/$GH_REPO/releases/$RELEASE_ID" || true; fi
-          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG" || true
+        env:
+          ID: ${{ steps.release.outputs.id }}
+        run: src/.github/scripts/release-state.sh cleanup "$ID" "$TAG"
 
   smoke:
-    name: install the published release
+    name: install the candidate
     needs: [plan, publish]
-    # A PR dry run publishes nothing, so it checks the current latest release.
+    # A PR dry run publishes nothing, so it checks the latest stable release.
     if: >-
       !cancelled() && needs.plan.result == 'success'
       && (needs.publish.result == 'success' || github.event_name == 'pull_request')
@@ -243,25 +251,163 @@ jobs:
     permissions:
       contents: read
       attestations: read
+    env:
+      # Without a token install.sh skips the attestation check.
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      EVENT: ${{ github.event_name }}
+      PLANNED: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (2026-10-15)
+        with:
+          toolchain: stable
+      - name: install.sh installs the pinned candidate
+        # Pinned, since releases/latest still names the previous release.
+        id: install
+        run: |
+          set -euo pipefail
+          VERSION=$PLANNED
+          if [ "$EVENT" = pull_request ]; then
+            VERSION=$(gh release view --json tagName -q .tagName)
+            VERSION=${VERSION#v}
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          dir="$RUNNER_TEMP/nav bin"
+          log="$RUNNER_TEMP/install.log"
+          NAV_VERSION="$VERSION" NAV_INSTALL_DIR="$dir" sh install.sh 2>&1 | tee "$log"
+          grep -q 'Verified build attestation' "$log" ||
+            { echo "::error::install.sh did not verify the build attestation"; exit 1; }
+          got=$("$dir/navctl" --version)
+          [ "$got" = "navctl $VERSION" ] || { echo "::error::installed '$got', expected 'navctl $VERSION'"; exit 1; }
+          [ -f "$HOME/.local/share/nav/install-receipt.json" ] || { echo "::error::no install receipt written"; exit 1; }
+      - name: navctl update from the previous release
+        # The shipped navctl update only follows releases/latest, which names
+        # the previous release until promotion. So this runs a debug build of
+        # the previous tag, whose NAV_TEST_LATEST names the candidate, until a
+        # shipped release can update to a pre-release (#661). Real downloads and
+        # attestation checks; its own HOME, so the receipt above is untouched.
+        env:
+          VERSION: ${{ steps.install.outputs.version }}
+        run: |
+          set -euo pipefail
+          prev=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName -q '.[].tagName' |
+            sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | { cat; echo "$VERSION"; } |
+            sort -u -t. -k1,1n -k2,2n -k3,3n |
+            awk -v v="$VERSION" '$0 == v && !done { print p; done = 1 } { p = $0 }')
+          if [ -z "$prev" ]; then
+            echo "::notice::no stable release before $VERSION, so nothing to update from"
+            exit 0
+          fi
+          # Built before HOME changes, so rustup and cargo keep their dirs.
+          src="$RUNNER_TEMP/previous"
+          git clone --quiet --depth 1 --branch "v$prev" "https://github.com/$GH_REPO" "$src"
+          (cd "$src" && cargo build --locked -p navctl)
+          export HOME="$RUNNER_TEMP/update home"
+          mkdir "$HOME"
+          NAV_VERSION="$prev" NAV_MODIFY_PATH=0 sh install.sh
+          bin="$HOME/.local/bin/navctl"
+          # Swap in the debug build and point the receipt at it.
+          cp "$src/target/debug/navctl" "$bin.new"
+          chmod +x "$bin.new"
+          mv -f "$bin.new" "$bin"
+          python3 -I - "$HOME/.local/share/nav/install-receipt.json" "$(shasum -a 256 "$bin" | cut -d' ' -f1)" <<'PY'
+          import json, sys
+          path, sha = sys.argv[1:]
+          with open(path) as f:
+              receipt = json.load(f)
+          receipt["binary_sha256"] = sha
+          with open(path, "w") as f:
+              f.write(json.dumps(receipt, indent=2) + "\n")
+          PY
+          got=$("$bin" --version)
+          [ "$got" = "navctl $prev" ] || { echo "::error::built '$got', expected 'navctl $prev'"; exit 1; }
+          # An ignored override would pass on a PR, where the candidate is already latest.
+          NAV_TEST_LATEST=0.0.1 "$bin" update --check --json | grep -Eq '"latest": *"0\.0\.1"' ||
+            { echo "::error::the previous build ignored NAV_TEST_LATEST"; exit 1; }
+          log="$RUNNER_TEMP/update.log"
+          NAV_TEST_LATEST="$VERSION" "$bin" update 2>&1 | tee "$log"
+          grep -q 'Verified build attestation' "$log" ||
+            { echo "::error::navctl update did not verify the build attestation"; exit 1; }
+          got=$("$bin" --version)
+          [ "$got" = "navctl $VERSION" ] || { echo "::error::updated to '$got', expected 'navctl $VERSION'"; exit 1; }
+
+  promote:
+    name: mark the release latest
+    needs: [plan, publish, smoke]
+    # Runs only when smoke passed; a PR dry run publishes nothing, so skips.
+    if: needs.plan.outputs.publish == 'true' && needs.smoke.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - run: .github/scripts/release-state.sh promote "$ID" "v$VERSION"
+        env:
+          ID: ${{ needs.publish.outputs.release_id }}
+          VERSION: ${{ needs.plan.outputs.version }}
+
+  withdraw:
+    name: return a failed candidate to a draft
+    needs: [plan, publish, smoke]
+    if: failure() && needs.publish.result == 'success' && needs.smoke.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - run: .github/scripts/release-state.sh withdraw "$ID" "v$VERSION"
+        env:
+          ID: ${{ needs.publish.outputs.release_id }}
+          VERSION: ${{ needs.plan.outputs.version }}
+
+  verify-latest:
+    name: check the release is latest
+    needs: [plan, smoke, promote]
+    # After promotion; a PR dry run has no promote and checks the current latest.
+    if: >-
+      !cancelled() && needs.smoke.result == 'success'
+      && (needs.promote.result == 'success' || github.event_name == 'pull_request')
+    runs-on: macos-26
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      EVENT: ${{ github.event_name }}
+      PLANNED: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: wait for releases/latest to name this release
-        # install.sh and navctl update both follow this redirect, which can lag publishing (#528).
-        # A PR dry run waits for the current latest release, so it runs the loop too.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          VERSION: ${{ needs.plan.outputs.version }}
+        # install.sh and navctl update both follow this redirect, which can lag promotion (#528).
+        id: wait
         run: |
           set -uo pipefail
+          VERSION=$PLANNED
           if [ "$EVENT" = pull_request ]; then
             VERSION=$(gh release view --json tagName -q .tagName) || exit 1
             VERSION=${VERSION#v}
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           deadline=$((SECONDS + 180))
           while :; do
             left=$((deadline - SECONDS))
@@ -274,23 +420,13 @@ jobs:
             left=$((deadline - SECONDS))
             [ "$left" -gt 0 ] && sleep $((left < 10 ? left : 10))
           done
-          echo "::error::after 3 minutes releases/latest points to '${tag:-nothing (last lookup failed)}', not v$VERSION"
+          echo "::error::after 3 minutes releases/latest points to '${tag:-nothing (last lookup failed)}', not v$VERSION. The release is already promoted; check it by hand rather than demoting it."
           exit 1
       - name: install.sh resolves, verifies and installs the latest release
-        id: install
         env:
-          # Without a token install.sh skips the attestation check.
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          VERSION: ${{ needs.plan.outputs.version }}
+          VERSION: ${{ steps.wait.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = pull_request ]; then
-            VERSION=$(gh release view --json tagName -q .tagName)
-            VERSION=${VERSION#v}
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           dir="$RUNNER_TEMP/nav bin"
           log="$RUNNER_TEMP/install.log"
           NAV_INSTALL_DIR="$dir" sh install.sh 2>&1 | tee "$log"
@@ -298,23 +434,18 @@ jobs:
             { echo "::error::install.sh did not verify the build attestation"; exit 1; }
           got=$("$dir/navctl" --version)
           [ "$got" = "navctl $VERSION" ] || { echo "::error::installed '$got', expected 'navctl $VERSION'"; exit 1; }
-          [ -f "$HOME/.local/share/nav/install-receipt.json" ] || { echo "::error::no install receipt written"; exit 1; }
       - name: navctl update from the previous release
-        # The previous release's update code against this release's assets,
-        # in its own HOME so the receipt above is untouched.
+        # The previous release's shipped update code, no override, in its own HOME.
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ steps.install.outputs.version }}
+          VERSION: ${{ steps.wait.outputs.version }}
         run: |
           set -euo pipefail
-          versions=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName -q '.[].tagName' |
-            sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n)
-          grep -Fqx "$VERSION" <<<"$versions" ||
-            { echo "::error::$VERSION is not among the published releases"; exit 1; }
-          prev=$(awk -v v="$VERSION" '$0 == v { print p } { p = $0 }' <<<"$versions")
+          prev=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName -q '.[].tagName' |
+            sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | { cat; echo "$VERSION"; } |
+            sort -u -t. -k1,1n -k2,2n -k3,3n |
+            awk -v v="$VERSION" '$0 == v && !done { print p; done = 1 } { p = $0 }')
           if [ -z "$prev" ]; then
-            echo "::notice::no release before $VERSION, so nothing to update from"
+            echo "::notice::no stable release before $VERSION, so nothing to update from"
             exit 0
           fi
           export HOME="$RUNNER_TEMP/update home"
