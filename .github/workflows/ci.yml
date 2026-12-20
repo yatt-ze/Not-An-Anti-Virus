@@ -96,6 +96,7 @@ jobs:
       - run: shellcheck install.sh .github/scripts/*.sh
       - run: .github/scripts/staging-issues-test.sh
       - run: .github/scripts/release-notes-test.sh
+      - run: .github/scripts/release-state-test.sh
       - run: .github/scripts/ci-dedupe-test.sh
 
   test:
