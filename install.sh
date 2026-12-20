@@ -417,16 +417,18 @@ keep_prev_edit() {
     path_hint "$1" nointro "$2"
 }
 
-# Reports that startup file $2 already puts $1 on PATH. True if uninstall
-# could remove the line; else says why not (a carried edit stays, §13).
+# Reports that startup file $2 already puts $1 on PATH. True if it may be
+# recorded; else says why uninstall won't remove the line, unless the receipt
+# already names $2 (§13): then uninstall decides.
 block_held() {
+    _why=
     if rc_editable "$2"; then
-        note "$(pretty "$1") is already added to PATH in $(pretty "$2")"
         _held=0
     else
-        note "$(pretty "$1") is already added to PATH in $(pretty "$2"); navctl uninstall won't remove that line: $RC_WHY"
         _held=1
+        [ "$PATH_EDIT" = "$2" ] || _why="; navctl uninstall won't remove that line: $RC_WHY"
     fi
+    note "$(pretty "$1") is already added to PATH in $(pretty "$2")$_why"
     printf 'Open a new terminal to start using navctl.\n\n'
     return $_held
 }

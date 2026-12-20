@@ -1337,7 +1337,9 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));
     }
 
-    /// A recorded file later swapped for a symlink keeps its receipt entry.
+    /// A recorded file later swapped for a symlink keeps its receipt entry,
+    /// with no claim about what uninstall will do. Other uneditable files (a
+    /// foreign-owned one needs root to set up) take the same branch.
     #[test]
     fn carried_edit_symlinked() {
         let fx = Fx::new("rccarry");
@@ -1348,10 +1350,20 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         fs::write(&target, block(&fx)).unwrap();
         fs::remove_file(rc(&fx)).unwrap();
         symlink(&target, rc(&fx)).unwrap();
-        let o = run(zsh(&fx).env("NAV_MODIFY_PATH", "1"));
-        expect_ok(&o);
-        assert!(out(&o).contains(NO_UNDO), "{}", out(&o));
-        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        for mode in ["1", "0"] {
+            let o = run(zsh(&fx).env("NAV_MODIFY_PATH", mode));
+            expect_ok(&o);
+            let text = out(&o);
+            assert!(
+                text.contains("is already added to PATH in ~/.zshrc"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("won't remove") && !text.contains("Add this line"),
+                "{text}"
+            );
+            assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        }
         assert_eq!(fs::read_to_string(&target).unwrap(), block(&fx));
     }
 
