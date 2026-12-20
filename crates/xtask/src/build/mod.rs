@@ -372,42 +372,29 @@ fn fresh_dir(parent: &Path, name: &str) -> Result<PathBuf> {
     bail!("no free directory named {name} under {}", parent.display())
 }
 
-/// Where a compare run builds and writes: the cargo target dir and the
-/// output dir. An explicit `out_dir` is made absolute and created if
+/// A run's output dir. An explicit `out_dir` is made absolute and created if
 /// missing (it may already exist). The default is a new
-/// `<repo>/target/<default_sub>/<unix-seconds>[-N]`, unique to this run.
-pub fn resolve_dirs(
-    repo: &Path,
-    out_dir: Option<&Path>,
-    default_sub: &str,
-) -> Result<(PathBuf, PathBuf)> {
-    let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(t) if !t.is_empty() => {
-            std::path::absolute(Path::new(&t)).context("reading current directory")?
-        }
-        _ => repo.join("target"),
-    };
-    require_utf8("target dir", &target_dir)?;
-    let out_dir = match out_dir {
+/// `<repo>/target/<sub>/<unix-seconds>[-N]`, unique to this run.
+pub fn resolve_out_dir(repo: &Path, out_dir: Option<&Path>, sub: &str) -> Result<PathBuf> {
+    match out_dir {
         Some(d) => {
             let d = std::path::absolute(d).context("reading current directory")?;
             require_utf8("out dir", &d)?;
             std::fs::create_dir_all(&d).with_context(|| d.display().to_string())?;
-            d
+            Ok(d)
         }
         None => {
-            let parent = repo.join("target").join(default_sub);
+            let parent = repo.join("target").join(sub);
             require_utf8("out dir", &parent)?;
             let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            fresh_dir(&parent, &secs.to_string())?
+            fresh_dir(&parent, &secs.to_string())
         }
-    };
-    Ok((target_dir, out_dir))
+    }
 }
 
 /// The `(new, base)` target dirs of `<repo>/target/<sub>`. Kept apart because
 /// cargo would reuse the base binary for an older working tree.
-pub fn pair_targets(repo: &Path, sub: &str) -> (PathBuf, PathBuf) {
+fn pair_targets(repo: &Path, sub: &str) -> (PathBuf, PathBuf) {
     let root = repo.join("target").join(sub);
     (root.join("new-target"), root.join("base-target"))
 }
@@ -419,11 +406,10 @@ pub struct PairSpec<'a> {
     pub base_rev: &'a str,
     /// Receives `navctl-new`, `navctl-base` and the temporary `base-src-<pid>-<secs>`.
     pub out_dir: &'a Path,
-    pub new_target: &'a Path,
-    pub base_target: &'a Path,
-    /// Abandoned worktrees under here (or under `out_dir`) from an
+    /// The command's directory under `<repo>/target`, holding its target
+    /// dirs. Abandoned worktrees under it (or under `out_dir`) from an
     /// interrupted run are reported, never removed.
-    pub stale_root: &'a Path,
+    pub sub: &'a str,
 }
 
 /// Builds navctl from the working tree, then from a detached worktree of
@@ -433,18 +419,19 @@ pub struct PairSpec<'a> {
 pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
     let repo = spec.repo;
     let git = |args: &[&str]| capture(git_cmd(repo).args(args));
+    let (new_target, base_target) = pair_targets(repo, spec.sub);
     let waiting = || println!("waiting for another compare run's build");
     let navctl_new = spec.out_dir.join("navctl-new");
-    build_into(spec.new_target, &navctl_new, waiting, || {
+    build_into(&new_target, &navctl_new, waiting, || {
         if !git(&["status", "--porcelain"])?.is_empty() {
             println!("note: working tree is dirty; the new build includes uncommitted changes");
         }
         let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
         println!("new: HEAD {new_rev} (working tree)");
-        build_navctl(repo, spec.new_target)
+        build_navctl(repo, &new_target)
     })?;
 
-    report_abandoned(repo, &[spec.stale_root, spec.out_dir])?;
+    report_abandoned(repo, &[&repo.join("target").join(spec.sub), spec.out_dir])?;
     if spec.base_rev.starts_with("origin/") {
         git(&["fetch", "origin"])?;
     }
@@ -456,12 +443,12 @@ pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
         ));
-    build_into(spec.base_target, &navctl_base, waiting, || {
+    build_into(&base_target, &navctl_base, waiting, || {
         // Checked out under the lock: cargo takes every checkout for the same
         // package and reuses the last build unless the sources are newer.
         let wt = Worktree::add(repo, &src, spec.base_rev)?;
         println!("base: {} ({})", spec.base_rev, wt.commit);
-        build_navctl(&wt.dir, spec.base_target)
+        build_navctl(&wt.dir, &base_target)
     })?;
     Ok((navctl_base, navctl_new))
 }

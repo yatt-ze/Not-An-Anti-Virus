@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 
 use super::fetch::{blob_path, bundle_path, check_blob, git_step, PIN_REF};
 use super::manifest::{Item, Kind};
-use crate::build::{build_pair, pair_targets, repo_root, resolve_dirs, PairSpec};
+use crate::build::{build_pair, repo_root, resolve_out_dir, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
 use crate::corpus::diff::{self, gate_exit, REGRESSION_EXIT};
 use crate::corpus::parse;
@@ -158,15 +158,12 @@ pub fn run(o: &CompareOpts) -> Result<ExitCode> {
         return Ok(ExitCode::from(REGRESSION_EXIT));
     }
     let repo = repo_root(Path::new("."))?;
-    let (_, out_dir) = resolve_dirs(&repo, o.out_dir, "xtask-benign")?;
-    let (new_target, base_target) = pair_targets(&repo, "xtask-benign");
+    let out_dir = resolve_out_dir(&repo, o.out_dir, "xtask-benign")?;
     let (navctl_base, navctl_new) = build_pair(&PairSpec {
         repo: &repo,
         base_rev: o.base,
         out_dir: &out_dir,
-        new_target: &new_target,
-        base_target: &base_target,
-        stale_root: &repo.join("target/xtask-benign"),
+        sub: "xtask-benign",
     })?;
     let (base_jsonl, new_jsonl) = (out_dir.join("base.jsonl"), out_dir.join("new.jsonl"));
     warm_up(&navctl_base, &out_dir, |t| scan(t, &plan, o.jobs))?;

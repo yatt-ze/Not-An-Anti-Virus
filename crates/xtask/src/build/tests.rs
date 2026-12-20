@@ -319,7 +319,7 @@ fn symlinked_out_dir() {
     drop(Worktree::add(&repo, &dir, "HEAD").unwrap());
     assert!(!dir.exists());
     assert!(!registered(&repo, &dir));
-    let (_, out) = resolve_dirs(&repo, Some(&link), "x").unwrap();
+    let out = resolve_out_dir(&repo, Some(&link), "x").unwrap();
     assert_eq!(out, link);
 }
 
@@ -399,12 +399,12 @@ fn fresh_names() {
 fn run_dirs() {
     let t = TempDir::new("rundirs");
     let repo = t.path().join("repo");
-    let (_, a) = resolve_dirs(&repo, None, "x").unwrap();
-    let (_, b) = resolve_dirs(&repo, None, "x").unwrap();
+    let a = resolve_out_dir(&repo, None, "x").unwrap();
+    let b = resolve_out_dir(&repo, None, "x").unwrap();
     assert!(a != b && a.is_dir() && b.is_dir());
     let named = mk_out(&t, "named");
     for _ in 0..2 {
-        assert_eq!(resolve_dirs(&repo, Some(&named), "x").unwrap().1, named);
+        assert_eq!(resolve_out_dir(&repo, Some(&named), "x").unwrap(), named);
     }
 }
 
@@ -419,8 +419,8 @@ fn resolve_rejects_bytes() {
     std::fs::write(sibling.join("warmup.jsonl.err"), "keep").unwrap();
     let plain = t.path().join(OsStr::from_bytes(b"p\xff"));
     let repo = t.path().join("repo");
-    assert!(resolve_dirs(&repo, Some(&bad), "x").is_err());
-    assert!(resolve_dirs(&repo, Some(&plain), "x").is_err());
+    assert!(resolve_out_dir(&repo, Some(&bad), "x").is_err());
+    assert!(resolve_out_dir(&repo, Some(&plain), "x").is_err());
     assert!(!plain.exists());
     let kept = std::fs::read_to_string(sibling.join("warmup.jsonl.err")).unwrap();
     assert_eq!(kept, "keep");
@@ -568,14 +568,11 @@ fn mark_repo(t: &TempDir, marks: &[&str]) -> (PathBuf, Vec<String>) {
 /// Runs [`build_pair`] into `t/<out>` with the dirs of `sub`; returns what the
 /// base and new binaries print.
 fn pair_marks(t: &TempDir, repo: &Path, sub: &str, base: &str, out: &str) -> [String; 2] {
-    let (new_target, base_target) = pair_targets(repo, sub);
     let (base, new) = build_pair(&PairSpec {
         repo,
         base_rev: base,
         out_dir: &mk_out(t, out),
-        new_target: &new_target,
-        base_target: &base_target,
-        stale_root: &repo.join("target"),
+        sub,
     })
     .unwrap();
     [base, new].map(|b| String::from_utf8(Command::new(b).output().unwrap().stdout).unwrap())

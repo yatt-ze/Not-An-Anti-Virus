@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use clap::{Args, Subcommand};
 
 use super::manifest::Manifest;
-use crate::build::{git, make_bundle, repo_root, resolve_dirs, resolve_sha};
+use crate::build::{git, make_bundle, repo_root, resolve_out_dir, resolve_sha};
 use crate::guest::{checkout, head};
 use crate::tmp::Cleanup;
 use crate::vm::{
@@ -175,7 +175,7 @@ fn survey(a: SurveyArgs) -> Result<ExitCode> {
     if !git(&repo, &["status", "--porcelain"])?.is_empty() {
         println!("note: working tree is dirty; uncommitted changes are NOT in the VM run");
     }
-    let (_, out_dir) = resolve_dirs(&repo, None, REF_NS)?;
+    let out_dir = resolve_out_dir(&repo, None, REF_NS)?;
     let bundle = out_dir.join("src.bundle");
     let _bundle_file = Cleanup::file(bundle.clone());
     make_bundle(&repo, REF_NS, &commit, &commit, &bundle, secs)?;

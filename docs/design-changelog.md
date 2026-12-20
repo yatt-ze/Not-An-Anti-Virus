@@ -7,7 +7,7 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
-**Changelog from v1.133 (2026-12-20):** §11.1a, §11.1b: `malware compare` and `benign compare` build base and new navctl in separate target directories (#609). They shared one. Cargo identifies a path package by its place in the workspace and judges staleness by file times, so a second run's unchanged working tree looked older than the first run's base build and cargo handed back the base binary as the new one. `corpus compare` already kept them apart. All three now also check the base out only once they hold the target directory's build lock, so its files are newer than any earlier build there. The cost is compiling dependencies twice in a fresh guest.
+**Changelog from v1.133 (2026-12-20):** §11.1, §11.1a, §11.1b: `corpus compare`, `malware compare` and `benign compare` build base and new navctl in target directories of their own, `target/xtask-<command>/{new,base}-target` (#609). The last two shared one. Cargo identifies a path package by its place in the workspace and judges staleness by file times, so a second run's unchanged working tree looked older than the first run's base build and cargo handed back the base binary as the new one. `corpus compare` built the new one in the repo's target directory, where an earlier malware or benign run could have left a base binary. All three now also check the base out only once they hold the target directory's build lock, so its files are newer than any earlier build there. The cost is compiling dependencies twice in a fresh checkout, and `CARGO_TARGET_DIR` no longer applies to these builds.
 
 ---
 
