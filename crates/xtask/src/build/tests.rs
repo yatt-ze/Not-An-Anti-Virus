@@ -538,3 +538,90 @@ fn overlapping_builds() {
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
 }
+
+/// Commits a `navctl` package printing `mark`; returns the commit.
+fn commit_mark(repo: &Path, mark: &str) -> String {
+    std::fs::write(
+        repo.join("src/main.rs"),
+        format!("fn main() {{ print!({mark:?}) }}"),
+    )
+    .unwrap();
+    tgit(repo, &["add", "Cargo.toml", "Cargo.lock", "src"]);
+    tgit(repo, &["commit", "--quiet", "-m", mark]);
+    tgit(repo, &["rev-parse", "HEAD"])
+}
+
+/// A repo with a dependency-free `navctl`, and its commits for `marks`; the
+/// last is checked out.
+fn mark_repo(t: &TempDir, marks: &[&str]) -> (PathBuf, Vec<String>) {
+    let repo = mk_repo(t, "repo");
+    std::fs::create_dir(repo.join("src")).unwrap();
+    let pkg = "name = \"navctl\"\nversion = \"0.1.0\"\n";
+    let toml = format!("[package]\n{pkg}edition = \"2021\"\n[workspace]\n");
+    std::fs::write(repo.join("Cargo.toml"), toml).unwrap();
+    let lock = format!("version = 3\n\n[[package]]\n{pkg}");
+    std::fs::write(repo.join("Cargo.lock"), lock).unwrap();
+    let shas = marks.iter().map(|m| commit_mark(&repo, m)).collect();
+    (repo, shas)
+}
+
+/// Runs [`build_pair`] into `t/<out>` with the dirs of `sub`; returns what the
+/// base and new binaries print.
+fn pair_marks(t: &TempDir, repo: &Path, sub: &str, base: &str, out: &str) -> [String; 2] {
+    let (new_target, base_target) = pair_targets(repo, sub);
+    let (base, new) = build_pair(&PairSpec {
+        repo,
+        base_rev: base,
+        out_dir: &mk_out(t, out),
+        new_target: &new_target,
+        base_target: &base_target,
+        stale_root: &repo.join("target"),
+    })
+    .unwrap();
+    [base, new].map(|b| String::from_utf8(Command::new(b).output().unwrap().stdout).unwrap())
+}
+
+/// A run that waits while another base is built still compares its own base.
+#[test]
+fn waiting_base_rebuilt() {
+    let t = TempDir::new("real-wait");
+    let (repo, shas) = mark_repo(&t, &["a", "b", "new"]);
+    let base_target = pair_targets(&repo, "x").1;
+    let lock = open_lock(&base_target).unwrap();
+    assert!(flock(&lock, libc::LOCK_EX).unwrap());
+    std::thread::scope(|s| {
+        let run = s.spawn(|| pair_marks(&t, &repo, "x", &shas[1], "out"));
+        let start = std::time::Instant::now();
+        while !t.path().join("out/navctl-new").exists() {
+            assert!(start.elapsed().as_secs() < 60 && !run.is_finished());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let wt = Worktree::add(&repo, &mk_out(&t, "o").join("a"), &shas[0]).unwrap();
+        build_navctl(&wt.dir, &base_target).unwrap();
+        drop(lock);
+        assert_eq!(run.join().unwrap(), ["b", "new"]);
+    });
+}
+
+/// Overlapping and repeated runs with different bases each get their own
+/// binaries, also after the repo target dir held new and base in turn.
+#[test]
+fn shared_targets_rebuilt() {
+    let t = TempDir::new("real-two");
+    let (repo, shas) = mark_repo(&t, &["a", "b", "new"]);
+    let legacy = repo.join("target");
+    build_navctl(&repo, &legacy).unwrap();
+    let wt = Worktree::add(&repo, &mk_out(&t, "o").join("a"), &shas[0]).unwrap();
+    build_navctl(&wt.dir, &legacy).unwrap();
+    for round in ["1", "2"] {
+        std::thread::scope(|s| {
+            let runs = [0, 1].map(|i| {
+                let (t, repo, sha) = (&t, &repo, &shas[i]);
+                s.spawn(move || pair_marks(t, repo, "x", sha, &format!("{round}-{i}")))
+            });
+            let got = runs.map(|r| r.join().unwrap());
+            assert_eq!(got, [["a", "new"], ["b", "new"]]);
+        });
+    }
+}

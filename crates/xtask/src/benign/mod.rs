@@ -40,7 +40,7 @@ pub struct CompareArgs {
     /// Git revision of the base build.
     #[arg(long, default_value = "origin/main")]
     base: String,
-    /// Output directory (default: `target/xtask-benign/<unix-seconds>`).
+    /// Output directory (default: `target/xtask-benign/<unix-seconds>[-N]`).
     #[arg(long)]
     out_dir: Option<PathBuf>,
     /// Staging directory for the scanned files (default: ~/nav-benign-scan).

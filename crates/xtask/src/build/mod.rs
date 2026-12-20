@@ -405,6 +405,13 @@ pub fn resolve_dirs(
     Ok((target_dir, out_dir))
 }
 
+/// The `(new, base)` target dirs of `<repo>/target/<sub>`. Kept apart because
+/// cargo would reuse the base binary for an older working tree.
+pub fn pair_targets(repo: &Path, sub: &str) -> (PathBuf, PathBuf) {
+    let root = repo.join("target").join(sub);
+    (root.join("new-target"), root.join("base-target"))
+}
+
 /// Inputs to [`build_pair`].
 pub struct PairSpec<'a> {
     pub repo: &'a Path,
@@ -442,16 +449,18 @@ pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
         git(&["fetch", "origin"])?;
     }
     let navctl_base = spec.out_dir.join("navctl-base");
-    let dir = std::fs::canonicalize(spec.out_dir)
+    let src = std::fs::canonicalize(spec.out_dir)
         .with_context(|| spec.out_dir.display().to_string())?
         .join(format!(
             "base-src-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
         ));
-    let wt = Worktree::add(repo, &dir, spec.base_rev)?;
-    println!("base: {} ({})", spec.base_rev, wt.commit);
     build_into(spec.base_target, &navctl_base, waiting, || {
+        // Checked out under the lock: cargo takes every checkout for the same
+        // package and reuses the last build unless the sources are newer.
+        let wt = Worktree::add(repo, &src, spec.base_rev)?;
+        println!("base: {} ({})", spec.base_rev, wt.commit);
         build_navctl(&wt.dir, spec.base_target)
     })?;
     Ok((navctl_base, navctl_new))
