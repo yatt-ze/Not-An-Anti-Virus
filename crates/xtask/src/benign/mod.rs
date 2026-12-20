@@ -11,9 +11,10 @@ pub(crate) mod vm;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 
+use crate::build::require_utf8;
 use crate::paths::or_home;
 use manifest::Manifest;
 
@@ -39,7 +40,7 @@ pub struct CompareArgs {
     /// Git revision of the base build.
     #[arg(long, default_value = "origin/main")]
     base: String,
-    /// Output directory (default: `target/xtask-benign/<unix-seconds>`).
+    /// Output directory (default: `target/xtask-benign/<unix-seconds>[-N]`).
     #[arg(long)]
     out_dir: Option<PathBuf>,
     /// Staging directory for the scanned files (default: ~/nav-benign-scan).
@@ -86,8 +87,19 @@ impl CommonArgs {
     }
 
     fn cache_dir(&self) -> Result<PathBuf> {
-        or_home(self.cache.clone(), "nav-benign-cache")
+        text_dir(
+            "cache dir",
+            or_home(self.cache.clone(), "nav-benign-cache")?,
+        )
     }
+}
+
+/// `dir` made absolute; fails if that is not valid UTF-8, because paths under
+/// it are passed to git as text. `what` names it in the error.
+fn text_dir(what: &str, dir: PathBuf) -> Result<PathBuf> {
+    let dir = std::path::absolute(dir).context("reading current directory")?;
+    require_utf8(what, &dir)?;
+    Ok(dir)
 }
 
 /// Design section cited when a command refuses to run outside the VM.
@@ -128,7 +140,7 @@ pub fn run(cmd: BenignCommand) -> Result<ExitCode> {
             ensure_vm()?;
             let manifest = Manifest::load(&a.common.manifest_path())?;
             let items = manifest.refs();
-            let stage_dir = or_home(a.stage.clone(), "nav-benign-scan")?;
+            let stage_dir = text_dir("stage dir", or_home(a.stage.clone(), "nav-benign-scan")?)?;
             compare::run(&compare::CompareOpts {
                 items: &items,
                 cache: &a.common.cache_dir()?,
@@ -141,3 +153,6 @@ pub fn run(cmd: BenignCommand) -> Result<ExitCode> {
         BenignCommand::Vm(cmd) => vm::run(cmd),
     }
 }
+
+#[cfg(test)]
+mod tests;

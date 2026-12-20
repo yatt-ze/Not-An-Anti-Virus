@@ -319,7 +319,7 @@ fn symlinked_out_dir() {
     drop(Worktree::add(&repo, &dir, "HEAD").unwrap());
     assert!(!dir.exists());
     assert!(!registered(&repo, &dir));
-    let (_, out) = resolve_dirs(&repo, Some(&link), "x").unwrap();
+    let out = resolve_out_dir(&repo, Some(&link), "x").unwrap();
     assert_eq!(out, link);
 }
 
@@ -386,6 +386,28 @@ fn utf8_check() {
     assert!(require_utf8("target dir", bad).is_err());
 }
 
+#[test]
+fn fresh_names() {
+    let t = TempDir::new("fresh");
+    let p = t.path().join("sub");
+    for want in ["5", "5-1", "5-2"] {
+        assert_eq!(fresh_dir(&p, "5").unwrap(), p.join(want));
+    }
+}
+
+#[test]
+fn run_dirs() {
+    let t = TempDir::new("rundirs");
+    let repo = t.path().join("repo");
+    let a = resolve_out_dir(&repo, None, "x").unwrap();
+    let b = resolve_out_dir(&repo, None, "x").unwrap();
+    assert!(a != b && a.is_dir() && b.is_dir());
+    let named = mk_out(&t, "named");
+    for _ in 0..2 {
+        assert_eq!(resolve_out_dir(&repo, Some(&named), "x").unwrap(), named);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn resolve_rejects_bytes() {
@@ -397,8 +419,8 @@ fn resolve_rejects_bytes() {
     std::fs::write(sibling.join("warmup.jsonl.err"), "keep").unwrap();
     let plain = t.path().join(OsStr::from_bytes(b"p\xff"));
     let repo = t.path().join("repo");
-    assert!(resolve_dirs(&repo, Some(&bad), "x").is_err());
-    assert!(resolve_dirs(&repo, Some(&plain), "x").is_err());
+    assert!(resolve_out_dir(&repo, Some(&bad), "x").is_err());
+    assert!(resolve_out_dir(&repo, Some(&plain), "x").is_err());
     assert!(!plain.exists());
     let kept = std::fs::read_to_string(sibling.join("warmup.jsonl.err")).unwrap();
     assert_eq!(kept, "keep");
@@ -438,5 +460,165 @@ fn git_cmd_strips() {
     let envs: Vec<_> = cmd.get_envs().collect();
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
         assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
+    }
+}
+
+/// The bundle lands in the named directory, not in the one spelt with U+FFFD.
+#[cfg(target_os = "linux")]
+#[test]
+fn bundle_bytes_path() {
+    let t = TempDir::new("bundle-bytes");
+    let repo = mk_repo(&t, "repo");
+    let sha = resolve_sha(&repo, "HEAD").unwrap();
+    let real = t.path().join(OsStr::from_bytes(b"o\xff"));
+    std::fs::create_dir(&real).unwrap();
+    let link = t.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let sibling = mk_out(&t, "o\u{FFFD}");
+    for (dir, name) in [(&real, "a.bundle"), (&link, "b.bundle")] {
+        std::fs::write(sibling.join(name), "keep").unwrap();
+        make_bundle(&repo, "x", &sha, &sha, &dir.join(name), 1).unwrap();
+        assert!(real.join(name).metadata().unwrap().len() > 0);
+        let kept = std::fs::read_to_string(sibling.join(name)).unwrap();
+        assert_eq!(kept, "keep");
+    }
+}
+
+/// Writes `text` as the built binary of `target`.
+fn fake_build(target: &Path, text: &str) -> Result<PathBuf> {
+    let bin = target.join("navctl");
+    std::fs::write(&bin, text)?;
+    Ok(bin)
+}
+
+/// The build lock is held when the build ends and released after the copy, so
+/// one run can use the same target dir for both builds. Release is checked by
+/// blocking: a child another test is forking can hold the lock until it execs.
+#[test]
+fn lock_spans_build() {
+    let t = TempDir::new("lock-span");
+    let target = t.path().join("new/target");
+    let free = || flock(&open_lock(&target).unwrap(), libc::LOCK_EX | libc::LOCK_NB);
+    for name in ["a", "b"] {
+        let dest = t.path().join(name);
+        let build = || {
+            assert!(!free().unwrap());
+            fake_build(&target, name)
+        };
+        build_into(&target, &dest, || (), build).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), name);
+        assert!(flock(&open_lock(&target).unwrap(), libc::LOCK_EX).unwrap());
+    }
+}
+
+/// A run that reaches the lock after another's build and before its copy
+/// waits, and each run copies its own binary.
+#[test]
+fn overlapping_builds() {
+    let t = TempDir::new("lock-two");
+    let (target, a, b) = (
+        t.path().join("target"),
+        t.path().join("a"),
+        t.path().join("b"),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let first = || {
+            let built = fake_build(&target, "a")?;
+            s.spawn(|| {
+                let on_wait = move || tx.send(()).unwrap();
+                build_into(&target, &b, on_wait, || fake_build(&target, "b")).unwrap();
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the second run should wait");
+            Ok(built)
+        };
+        build_into(&target, &a, || (), first).unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
+}
+
+/// Commits a `navctl` package printing `mark`; returns the commit.
+fn commit_mark(repo: &Path, mark: &str) -> String {
+    std::fs::write(
+        repo.join("src/main.rs"),
+        format!("fn main() {{ print!({mark:?}) }}"),
+    )
+    .unwrap();
+    tgit(repo, &["add", "Cargo.toml", "Cargo.lock", "src"]);
+    tgit(repo, &["commit", "--quiet", "-m", mark]);
+    tgit(repo, &["rev-parse", "HEAD"])
+}
+
+/// A repo with a dependency-free `navctl`, and its commits for `marks`; the
+/// last is checked out.
+fn mark_repo(t: &TempDir, marks: &[&str]) -> (PathBuf, Vec<String>) {
+    let repo = mk_repo(t, "repo");
+    std::fs::create_dir(repo.join("src")).unwrap();
+    let pkg = "name = \"navctl\"\nversion = \"0.1.0\"\n";
+    let toml = format!("[package]\n{pkg}edition = \"2021\"\n[workspace]\n");
+    std::fs::write(repo.join("Cargo.toml"), toml).unwrap();
+    let lock = format!("version = 3\n\n[[package]]\n{pkg}");
+    std::fs::write(repo.join("Cargo.lock"), lock).unwrap();
+    let shas = marks.iter().map(|m| commit_mark(&repo, m)).collect();
+    (repo, shas)
+}
+
+/// Runs [`build_pair`] into `t/<out>` with the dirs of `sub`; returns what the
+/// base and new binaries print.
+fn pair_marks(t: &TempDir, repo: &Path, sub: &str, base: &str, out: &str) -> [String; 2] {
+    let (base, new) = build_pair(&PairSpec {
+        repo,
+        base_rev: base,
+        out_dir: &mk_out(t, out),
+        sub,
+    })
+    .unwrap();
+    [base, new].map(|b| String::from_utf8(Command::new(b).output().unwrap().stdout).unwrap())
+}
+
+/// A run that waits while another base is built still compares its own base.
+#[test]
+fn waiting_base_rebuilt() {
+    let t = TempDir::new("real-wait");
+    let (repo, shas) = mark_repo(&t, &["a", "b", "new"]);
+    let base_target = pair_targets(&repo, "x").1;
+    let lock = open_lock(&base_target).unwrap();
+    assert!(flock(&lock, libc::LOCK_EX).unwrap());
+    std::thread::scope(|s| {
+        let run = s.spawn(|| pair_marks(&t, &repo, "x", &shas[1], "out"));
+        let start = std::time::Instant::now();
+        while !t.path().join("out/navctl-new").exists() {
+            assert!(start.elapsed().as_secs() < 60 && !run.is_finished());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let wt = Worktree::add(&repo, &mk_out(&t, "o").join("a"), &shas[0]).unwrap();
+        build_navctl(&wt.dir, &base_target).unwrap();
+        drop(lock);
+        assert_eq!(run.join().unwrap(), ["b", "new"]);
+    });
+}
+
+/// Overlapping and repeated runs with different bases each get their own
+/// binaries, also after the repo target dir held new and base in turn.
+#[test]
+fn shared_targets_rebuilt() {
+    let t = TempDir::new("real-two");
+    let (repo, shas) = mark_repo(&t, &["a", "b", "new"]);
+    let legacy = repo.join("target");
+    build_navctl(&repo, &legacy).unwrap();
+    let wt = Worktree::add(&repo, &mk_out(&t, "o").join("a"), &shas[0]).unwrap();
+    build_navctl(&wt.dir, &legacy).unwrap();
+    for round in ["1", "2"] {
+        std::thread::scope(|s| {
+            let runs = [0, 1].map(|i| {
+                let (t, repo, sha) = (&t, &repo, &shas[i]);
+                s.spawn(move || pair_marks(t, repo, "x", sha, &format!("{round}-{i}")))
+            });
+            let got = runs.map(|r| r.join().unwrap());
+            assert_eq!(got, [["a", "new"], ["b", "new"]]);
+        });
     }
 }

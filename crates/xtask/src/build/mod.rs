@@ -2,6 +2,9 @@
 //! compare commands and the VM runners.
 
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -242,8 +245,8 @@ fn parse_root(raw: &[u8]) -> Result<PathBuf> {
     Ok(PathBuf::from(s))
 }
 
-/// Fails if `p` is not valid UTF-8 (the output writers are lossy).
-fn require_utf8(what: &str, p: &Path) -> Result<()> {
+/// Fails if `p` is not valid UTF-8 (reports and some git arguments are text).
+pub fn require_utf8(what: &str, p: &Path) -> Result<()> {
     if p.to_str().is_none() {
         bail!("{what} is not valid UTF-8: {p:?}");
     }
@@ -263,8 +266,9 @@ fn capture(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Runs [`git_cmd`] in `repo`; returns trimmed stdout.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    capture(Command::new("git").current_dir(repo).args(args))
+    capture(git_cmd(repo).args(args))
 }
 
 /// `git` in `dir` with prompts off and the caller's repository variables
@@ -301,30 +305,98 @@ fn build_navctl(dir: &Path, target_dir: &Path) -> Result<PathBuf> {
     Ok(target_dir.join("release/navctl"))
 }
 
-/// Where a compare run builds and writes: the cargo target dir and the
-/// output dir (default `<repo>/target/<default_sub>/<unix-seconds>`).
-pub fn resolve_dirs(
-    repo: &Path,
-    out_dir: Option<&Path>,
-    default_sub: &str,
-) -> Result<(PathBuf, PathBuf)> {
-    let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(t) if !t.is_empty() => {
-            std::path::absolute(Path::new(&t)).context("reading current directory")?
+/// `flock(2)` on `file`, retrying EINTR. False only if `op` has `LOCK_NB`
+/// and another holder has the lock.
+fn flock(file: &File, op: libc::c_int) -> io::Result<bool> {
+    loop {
+        // SAFETY: `file` keeps the descriptor open for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+            return Ok(true);
         }
-        _ => repo.join("target"),
-    };
-    let out_dir = match out_dir {
-        Some(d) => std::path::absolute(d).context("reading current directory")?,
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(libc::EWOULDBLOCK) => return Ok(false),
+            _ => return Err(e),
+        }
+    }
+}
+
+/// Opens the build lock file of `target_dir`, creating both if missing. The
+/// file is never deleted, so every run locks the same one.
+fn open_lock(target_dir: &Path) -> Result<File> {
+    std::fs::create_dir_all(target_dir).with_context(|| target_dir.display().to_string())?;
+    let path = target_dir.join(".nav-xtask-build.lock");
+    File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| path.display().to_string())
+}
+
+/// Runs `build`, which returns a binary under `target_dir`, and copies that
+/// binary to `dest`. Holds the target dir's build lock throughout, so an
+/// overlapping run cannot replace the binary before the copy. `on_wait` is
+/// called once if another run holds the lock.
+fn build_into(
+    target_dir: &Path,
+    dest: &Path,
+    on_wait: impl FnOnce(),
+    build: impl FnOnce() -> Result<PathBuf>,
+) -> Result<()> {
+    let lock = open_lock(target_dir)?;
+    if !flock(&lock, libc::LOCK_EX | libc::LOCK_NB).context("locking the target dir")? {
+        on_wait();
+        flock(&lock, libc::LOCK_EX).context("locking the target dir")?;
+    }
+    let built = build()?;
+    std::fs::copy(&built, dest).with_context(|| format!("copying to {}", dest.display()))?;
+    Ok(())
+}
+
+/// Creates `parent/<name>`, or `parent/<name>-N` (N up to 999) if taken, and
+/// returns it. Relies on atomic `create_dir`, so concurrent callers differ.
+fn fresh_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(parent).with_context(|| parent.display().to_string())?;
+    for n in 0..1000 {
+        let dir = match n {
+            0 => parent.join(name),
+            _ => parent.join(format!("{name}-{n}")),
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| dir.display().to_string()),
+        }
+    }
+    bail!("no free directory named {name} under {}", parent.display())
+}
+
+/// A run's output dir. An explicit `out_dir` is made absolute and created if
+/// missing (it may already exist). The default is a new
+/// `<repo>/target/<sub>/<unix-seconds>[-N]`, unique to this run.
+pub fn resolve_out_dir(repo: &Path, out_dir: Option<&Path>, sub: &str) -> Result<PathBuf> {
+    match out_dir {
+        Some(d) => {
+            let d = std::path::absolute(d).context("reading current directory")?;
+            require_utf8("out dir", &d)?;
+            std::fs::create_dir_all(&d).with_context(|| d.display().to_string())?;
+            Ok(d)
+        }
         None => {
+            let parent = repo.join("target").join(sub);
+            require_utf8("out dir", &parent)?;
             let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            repo.join(format!("target/{default_sub}/{secs}"))
+            fresh_dir(&parent, &secs.to_string())
         }
-    };
-    require_utf8("target dir", &target_dir)?;
-    require_utf8("out dir", &out_dir)?;
-    std::fs::create_dir_all(&out_dir).with_context(|| out_dir.display().to_string())?;
-    Ok((target_dir, out_dir))
+    }
+}
+
+/// The `(new, base)` target dirs of `<repo>/target/<sub>`. Kept apart because
+/// cargo would reuse the base binary for an older working tree.
+fn pair_targets(repo: &Path, sub: &str) -> (PathBuf, PathBuf) {
+    let root = repo.join("target").join(sub);
+    (root.join("new-target"), root.join("base-target"))
 }
 
 /// Inputs to [`build_pair`].
@@ -334,44 +406,50 @@ pub struct PairSpec<'a> {
     pub base_rev: &'a str,
     /// Receives `navctl-new`, `navctl-base` and the temporary `base-src-<pid>-<secs>`.
     pub out_dir: &'a Path,
-    pub new_target: &'a Path,
-    pub base_target: &'a Path,
-    /// Abandoned worktrees under here (or under `out_dir`) from an
+    /// The command's directory under `<repo>/target`, holding its target
+    /// dirs. Abandoned worktrees under it (or under `out_dir`) from an
     /// interrupted run are reported, never removed.
-    pub stale_root: &'a Path,
+    pub sub: &'a str,
 }
 
 /// Builds navctl from the working tree, then from a detached worktree of
-/// `base_rev`, copying each binary into `out_dir` right after its build.
+/// `base_rev`, copying each binary into `out_dir` under the build lock of its
+/// target dir.
 /// Returns `(base, new)` binary paths.
 pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
     let repo = spec.repo;
     let git = |args: &[&str]| capture(git_cmd(repo).args(args));
-    if !git(&["status", "--porcelain"])?.is_empty() {
-        println!("note: working tree is dirty; the new build includes uncommitted changes");
-    }
-    let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
-    println!("new: HEAD {new_rev} (working tree)");
+    let (new_target, base_target) = pair_targets(repo, spec.sub);
+    let waiting = || println!("waiting for another compare run's build");
     let navctl_new = spec.out_dir.join("navctl-new");
-    let built = build_navctl(repo, spec.new_target)?;
-    std::fs::copy(&built, &navctl_new).context("copying new navctl")?;
+    build_into(&new_target, &navctl_new, waiting, || {
+        if !git(&["status", "--porcelain"])?.is_empty() {
+            println!("note: working tree is dirty; the new build includes uncommitted changes");
+        }
+        let new_rev = git(&["rev-parse", "--short", "HEAD"])?;
+        println!("new: HEAD {new_rev} (working tree)");
+        build_navctl(repo, &new_target)
+    })?;
 
-    report_abandoned(repo, &[spec.stale_root, spec.out_dir])?;
+    report_abandoned(repo, &[&repo.join("target").join(spec.sub), spec.out_dir])?;
     if spec.base_rev.starts_with("origin/") {
         git(&["fetch", "origin"])?;
     }
     let navctl_base = spec.out_dir.join("navctl-base");
-    let dir = std::fs::canonicalize(spec.out_dir)
+    let src = std::fs::canonicalize(spec.out_dir)
         .with_context(|| spec.out_dir.display().to_string())?
         .join(format!(
             "base-src-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
         ));
-    let wt = Worktree::add(repo, &dir, spec.base_rev)?;
-    println!("base: {} ({})", spec.base_rev, wt.commit);
-    let built = build_navctl(&wt.dir, spec.base_target)?;
-    std::fs::copy(&built, &navctl_base).context("copying base navctl")?;
+    build_into(&base_target, &navctl_base, waiting, || {
+        // Checked out under the lock: cargo takes every checkout for the same
+        // package and reuses the last build unless the sources are newer.
+        let wt = Worktree::add(repo, &src, spec.base_rev)?;
+        println!("base: {} ({})", spec.base_rev, wt.commit);
+        build_navctl(&wt.dir, &base_target)
+    })?;
     Ok((navctl_base, navctl_new))
 }
 
@@ -420,15 +498,11 @@ pub fn make_bundle(
     let _refs = BundleRefs(repo, [ref_new.clone(), ref_base.clone()]);
     git(repo, &["update-ref", &ref_new, new])?;
     git(repo, &["update-ref", &ref_base, base])?;
-    git(
-        repo,
-        &[
-            "bundle",
-            "create",
-            &path.to_string_lossy(),
-            &ref_new,
-            &ref_base,
-        ],
+    capture(
+        git_cmd(repo)
+            .args(["bundle", "create"])
+            .arg(path)
+            .args([&ref_new, &ref_base]),
     )?;
     Ok(())
 }

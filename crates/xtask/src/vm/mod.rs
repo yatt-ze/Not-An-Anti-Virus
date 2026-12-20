@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context, Result};
 
-use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::build::{git, make_bundle, repo_root, resolve_out_dir, resolve_sha};
 use crate::tmp::Cleanup;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -302,16 +302,17 @@ pub struct CompareRun {
     _bundle_file: Cleanup,
 }
 
-/// Resolves `branch` and `base` (fetching `origin/*` first), notes a dirty
-/// tree, makes `out_dir` (default `target/<ns>/<secs>`) and bundles both
-/// commits there under `refs/<ns>/`.
+/// Resolves `branch` and `base` in the repository holding `dir` (fetching
+/// `origin/*` first), notes a dirty tree, makes `out_dir` (default as in
+/// [`resolve_out_dir`]) and bundles both commits there under `refs/<ns>/`.
 pub fn prepare_compare(
+    dir: &Path,
     ns: &str,
     branch: &str,
     base: &str,
     out_dir: Option<&Path>,
 ) -> Result<CompareRun> {
-    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    let repo = repo_root(dir)?;
     if base.starts_with("origin/") {
         git(&repo, &["fetch", "origin"])?;
     }
@@ -323,11 +324,7 @@ pub fn prepare_compare(
     if dirty && new_sha == resolve_sha(&repo, "HEAD")? {
         println!("note: working tree is dirty; uncommitted changes are NOT in the VM run");
     }
-    let out_arg = match out_dir {
-        Some(d) => d.to_path_buf(),
-        None => repo.join(format!("target/{ns}/{secs}")),
-    };
-    let (_, out_dir) = resolve_dirs(&repo, Some(&out_arg), ns)?;
+    let out_dir = resolve_out_dir(&repo, out_dir, ns)?;
     let bundle = out_dir.join("src.bundle");
     let bundle_file = Cleanup::file(bundle.clone());
     make_bundle(&repo, ns, &new_sha, &base_sha, &bundle, secs)?;
