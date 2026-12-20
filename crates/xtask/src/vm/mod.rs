@@ -303,8 +303,8 @@ pub struct CompareRun {
 }
 
 /// Resolves `branch` and `base` in the repository holding `dir` (fetching
-/// `origin/*` first), notes a dirty tree, makes `out_dir` (default `target/<ns>/<secs>`) and bundles both
-/// commits there under `refs/<ns>/`.
+/// `origin/*` first), notes a dirty tree, makes `out_dir` (default as in
+/// [`resolve_dirs`]) and bundles both commits there under `refs/<ns>/`.
 pub fn prepare_compare(
     dir: &Path,
     ns: &str,
@@ -324,11 +324,7 @@ pub fn prepare_compare(
     if dirty && new_sha == resolve_sha(&repo, "HEAD")? {
         println!("note: working tree is dirty; uncommitted changes are NOT in the VM run");
     }
-    let out_arg = match out_dir {
-        Some(d) => d.to_path_buf(),
-        None => repo.join(format!("target/{ns}/{secs}")),
-    };
-    let (_, out_dir) = resolve_dirs(&repo, Some(&out_arg), ns)?;
+    let (_, out_dir) = resolve_dirs(&repo, out_dir, ns)?;
     let bundle = out_dir.join("src.bundle");
     let bundle_file = Cleanup::file(bundle.clone());
     make_bundle(&repo, ns, &new_sha, &base_sha, &bundle, secs)?;

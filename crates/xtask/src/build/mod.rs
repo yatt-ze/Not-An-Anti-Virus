@@ -354,8 +354,28 @@ fn build_into(
     Ok(())
 }
 
+/// Creates `parent/<name>`, or `parent/<name>-N` (N up to 999) if taken, and
+/// returns it. Relies on atomic `create_dir`, so concurrent callers differ.
+fn fresh_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(parent).with_context(|| parent.display().to_string())?;
+    for n in 0..1000 {
+        let dir = match n {
+            0 => parent.join(name),
+            _ => parent.join(format!("{name}-{n}")),
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| dir.display().to_string()),
+        }
+    }
+    bail!("no free directory named {name} under {}", parent.display())
+}
+
 /// Where a compare run builds and writes: the cargo target dir and the
-/// output dir (default `<repo>/target/<default_sub>/<unix-seconds>`).
+/// output dir. An explicit `out_dir` is made absolute and created if
+/// missing (it may already exist). The default is a new
+/// `<repo>/target/<default_sub>/<unix-seconds>[-N]`, unique to this run.
 pub fn resolve_dirs(
     repo: &Path,
     out_dir: Option<&Path>,
@@ -367,16 +387,21 @@ pub fn resolve_dirs(
         }
         _ => repo.join("target"),
     };
+    require_utf8("target dir", &target_dir)?;
     let out_dir = match out_dir {
-        Some(d) => std::path::absolute(d).context("reading current directory")?,
+        Some(d) => {
+            let d = std::path::absolute(d).context("reading current directory")?;
+            require_utf8("out dir", &d)?;
+            std::fs::create_dir_all(&d).with_context(|| d.display().to_string())?;
+            d
+        }
         None => {
+            let parent = repo.join("target").join(default_sub);
+            require_utf8("out dir", &parent)?;
             let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            repo.join(format!("target/{default_sub}/{secs}"))
+            fresh_dir(&parent, &secs.to_string())?
         }
     };
-    require_utf8("target dir", &target_dir)?;
-    require_utf8("out dir", &out_dir)?;
-    std::fs::create_dir_all(&out_dir).with_context(|| out_dir.display().to_string())?;
     Ok((target_dir, out_dir))
 }
 

@@ -386,6 +386,28 @@ fn utf8_check() {
     assert!(require_utf8("target dir", bad).is_err());
 }
 
+#[test]
+fn fresh_names() {
+    let t = TempDir::new("fresh");
+    let p = t.path().join("sub");
+    for want in ["5", "5-1", "5-2"] {
+        assert_eq!(fresh_dir(&p, "5").unwrap(), p.join(want));
+    }
+}
+
+#[test]
+fn run_dirs() {
+    let t = TempDir::new("rundirs");
+    let repo = t.path().join("repo");
+    let (_, a) = resolve_dirs(&repo, None, "x").unwrap();
+    let (_, b) = resolve_dirs(&repo, None, "x").unwrap();
+    assert!(a != b && a.is_dir() && b.is_dir());
+    let named = mk_out(&t, "named");
+    for _ in 0..2 {
+        assert_eq!(resolve_dirs(&repo, Some(&named), "x").unwrap().1, named);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn resolve_rejects_bytes() {
