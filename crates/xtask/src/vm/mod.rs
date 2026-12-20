@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, ensure, Context, Result};
 
-use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::build::{git, make_bundle, repo_root, resolve_dirs, resolve_sha};
 use crate::tmp::Cleanup;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -302,16 +302,17 @@ pub struct CompareRun {
     _bundle_file: Cleanup,
 }
 
-/// Resolves `branch` and `base` (fetching `origin/*` first), notes a dirty
-/// tree, makes `out_dir` (default `target/<ns>/<secs>`) and bundles both
+/// Resolves `branch` and `base` in the repository holding `dir` (fetching
+/// `origin/*` first), notes a dirty tree, makes `out_dir` (default `target/<ns>/<secs>`) and bundles both
 /// commits there under `refs/<ns>/`.
 pub fn prepare_compare(
+    dir: &Path,
     ns: &str,
     branch: &str,
     base: &str,
     out_dir: Option<&Path>,
 ) -> Result<CompareRun> {
-    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    let repo = repo_root(dir)?;
     if base.starts_with("origin/") {
         git(&repo, &["fetch", "origin"])?;
     }

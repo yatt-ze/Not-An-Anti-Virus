@@ -263,8 +263,9 @@ fn capture(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Runs [`git_cmd`] in `repo`; returns trimmed stdout.
 pub fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    capture(Command::new("git").current_dir(repo).args(args))
+    capture(git_cmd(repo).args(args))
 }
 
 /// `git` in `dir` with prompts off and the caller's repository variables

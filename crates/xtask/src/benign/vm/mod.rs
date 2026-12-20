@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use clap::{Args, Subcommand};
 
 use super::manifest::Manifest;
-use crate::build::{git, make_bundle, resolve_dirs, resolve_sha};
+use crate::build::{git, make_bundle, repo_root, resolve_dirs, resolve_sha};
 use crate::guest::{checkout, head};
 use crate::tmp::Cleanup;
 use crate::vm::{
@@ -150,7 +150,7 @@ fn check_golden(golden: &str) -> Result<()> {
 fn compare(a: VmCompareArgs) -> Result<ExitCode> {
     check_tart()?;
     check_golden(&a.golden)?;
-    let run = prepare_compare(REF_NS, &a.branch, &a.base, None)?;
+    let run = prepare_compare(Path::new("."), REF_NS, &a.branch, &a.base, None)?;
 
     let guard = boot(VM_PREFIX, &a.golden, run.secs, a.keep, &run.out_dir)?;
     let name = guard.name.clone();
@@ -167,7 +167,7 @@ fn survey(a: SurveyArgs) -> Result<ExitCode> {
     check_tart()?;
     ensure!(a.script.is_file(), "{} is not a file", a.script.display());
     check_golden(&a.golden)?;
-    let repo = PathBuf::from(git(Path::new("."), &["rev-parse", "--show-toplevel"])?);
+    let repo = repo_root(Path::new("."))?;
     let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let commit = resolve_sha(&repo, "HEAD")?;
     check_recorded(&repo)?;
