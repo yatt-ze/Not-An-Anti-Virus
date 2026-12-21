@@ -442,6 +442,28 @@ fn macro_root_leaf() {
     assert_eq!(got, [(2, "crate::*".to_string(), rule)]);
 }
 
+/// A `#[cfg(test)]` closure parameter is test code: its type isn't
+/// checked and it binds nothing, also when destructured.
+#[test]
+fn test_closure_params() {
+    let ctx = "crate::engine::context::ScanContext";
+    let zip = "formats/zip/mod.rs";
+    let typed = |attr: &str| format!("fn f() {{ let _ = |{attr}_x: {ctx}| (); }}\n");
+    assert!(run_on(&[(zip, &typed("#[cfg(test)] "))]).is_empty());
+    assert_eq!(
+        edges(&[(zip, &typed(""))]),
+        [pair(ctx, Layer::Formats.rule())].into()
+    );
+    let glob = "use crate::engine::scan::*;\n";
+    let fwd = BTreeSet::from([pair(
+        "crate::engine::scan::pick via crate::rules::default_ruleset",
+        PICKS,
+    )]);
+    let tuple = |attr: &str| format!("{glob}fn f() {{ let _ = |{attr}(pick,)| pick(); }}\n");
+    assert_eq!(edges(&[SCAN_PICK, (TARGET, &tuple("#[cfg(test)] "))]), fwd);
+    assert!(edges(&[SCAN_PICK, (TARGET, &tuple(""))]).is_empty());
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {
