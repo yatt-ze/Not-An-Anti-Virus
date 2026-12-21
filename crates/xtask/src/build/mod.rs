@@ -417,6 +417,11 @@ pub struct PairSpec<'a> {
 /// target dir.
 /// Returns `(base, new)` binary paths.
 pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
+    build_pair_with(spec, || {})
+}
+
+/// [`build_pair`], calling `on_base_wait` if the base build waits for the lock.
+fn build_pair_with(spec: &PairSpec, on_base_wait: impl FnOnce()) -> Result<(PathBuf, PathBuf)> {
     let repo = spec.repo;
     let git = |args: &[&str]| capture(git_cmd(repo).args(args));
     let (new_target, base_target) = pair_targets(repo, spec.sub);
@@ -443,7 +448,11 @@ pub fn build_pair(spec: &PairSpec) -> Result<(PathBuf, PathBuf)> {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
         ));
-    build_into(&base_target, &navctl_base, waiting, || {
+    let base_waiting = || {
+        waiting();
+        on_base_wait();
+    };
+    build_into(&base_target, &navctl_base, base_waiting, || {
         // Checked out under the lock: cargo takes every checkout for the same
         // package and reuses the last build unless the sources are newer.
         let wt = Worktree::add(repo, &src, spec.base_rev)?;
