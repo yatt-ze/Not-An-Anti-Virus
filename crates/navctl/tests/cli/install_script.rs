@@ -90,6 +90,8 @@ fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
 }
 
+/// SHA-256 via `shasum`, the tool install.sh uses: an oracle independent of
+/// navctl's Rust hashing.
 fn sha256(p: &Path) -> String {
     let o = run(Command::new("shasum").args(["-a", "256"]).arg(p));
     out(&o).split_whitespace().next().unwrap().to_string()
