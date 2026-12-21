@@ -360,14 +360,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_impl_item(&mut self, i: &'ast ImplItem) {
-        let attrs = match i {
-            ImplItem::Const(x) => &x.attrs,
-            ImplItem::Fn(x) => &x.attrs,
-            ImplItem::Type(x) => &x.attrs,
-            ImplItem::Macro(x) => &x.attrs,
-            _ => return,
-        };
-        if !skipped(attrs) {
+        if !skipped(collect::impl_item_attrs(i)) {
             visit::visit_impl_item(self, i);
         }
     }
@@ -377,14 +370,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_trait_item(&mut self, i: &'ast TraitItem) {
-        let attrs = match i {
-            TraitItem::Const(x) => &x.attrs,
-            TraitItem::Fn(x) => &x.attrs,
-            TraitItem::Type(x) => &x.attrs,
-            TraitItem::Macro(x) => &x.attrs,
-            _ => return,
-        };
-        if !skipped(attrs) {
+        if !skipped(collect::trait_item_attrs(i)) {
             visit::visit_trait_item(self, i);
         }
     }
@@ -462,11 +448,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_fn_arg(&mut self, a: &'ast FnArg) {
-        let attrs = match a {
-            FnArg::Typed(t) => &t.attrs,
-            FnArg::Receiver(r) => &r.attrs,
-        };
-        if !skipped(attrs) {
+        if !skipped(collect::fn_arg_attrs(a)) {
             visit::visit_fn_arg(self, a);
         }
     }

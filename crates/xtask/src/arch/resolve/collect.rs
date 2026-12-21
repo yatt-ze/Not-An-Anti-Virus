@@ -8,8 +8,8 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, Fields, ForeignItem, Item, ItemMod, Meta, Pat, Token, UseTree,
-    Visibility,
+    Attribute, Block, Expr, Fields, FnArg, ForeignItem, ImplItem, Item, ItemMod, Meta, Pat, Token,
+    TraitItem, UseTree, Visibility,
 };
 
 use super::tokens::{self, Parsed};
@@ -25,6 +25,8 @@ pub(super) fn block_segment(m: &ItemMod) -> String {
 /// Collects the inline modules declared inside blocks or macro bodies of
 /// module `module`'s `items` (at any depth) into `mods`, each under its
 /// `block_segment` path. Macro bodies are parsed as `tokens::body` does.
+/// Skips the test-only code the walk skips: keep its `visit_*` skips in
+/// step with `walk.rs`'s.
 pub(super) fn block_modules(
     mods: &mut BTreeMap<Vec<String>, Frame>,
     module: &[String],
@@ -65,6 +67,43 @@ pub(super) fn block_modules(
             self.depth += 1;
             visit::visit_block(self, b);
             self.depth -= 1;
+        }
+        fn visit_impl_item(&mut self, i: &'a ImplItem) {
+            if !skipped(impl_item_attrs(i)) {
+                visit::visit_impl_item(self, i);
+            }
+        }
+        fn visit_trait_item(&mut self, i: &'a TraitItem) {
+            if !skipped(trait_item_attrs(i)) {
+                visit::visit_trait_item(self, i);
+            }
+        }
+        fn visit_field(&mut self, f: &'a syn::Field) {
+            if !skipped(&f.attrs) {
+                visit::visit_field(self, f);
+            }
+        }
+        fn visit_fn_arg(&mut self, a: &'a FnArg) {
+            if !skipped(fn_arg_attrs(a)) {
+                visit::visit_fn_arg(self, a);
+            }
+        }
+        fn visit_stmt(&mut self, s: &'a syn::Stmt) {
+            match s {
+                syn::Stmt::Local(l) if skipped(&l.attrs) => {}
+                syn::Stmt::Macro(m) if skipped(&m.attrs) => {}
+                _ => visit::visit_stmt(self, s),
+            }
+        }
+        fn visit_expr(&mut self, e: &'a Expr) {
+            if !skipped(expr_attrs(e)) {
+                visit::visit_expr(self, e);
+            }
+        }
+        fn visit_arm(&mut self, a: &'a syn::Arm) {
+            if !skipped(&a.attrs) {
+                visit::visit_arm(self, a);
+            }
         }
         fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
             for p in c.inputs.iter().filter(|p| !skipped(pat_attrs(p))) {
@@ -381,6 +420,36 @@ pub(super) fn conditional(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+}
+
+/// An impl item's attributes; empty for verbatim tokens.
+pub(super) fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
+    match i {
+        ImplItem::Const(x) => &x.attrs,
+        ImplItem::Fn(x) => &x.attrs,
+        ImplItem::Type(x) => &x.attrs,
+        ImplItem::Macro(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+/// A trait item's attributes; empty for verbatim tokens.
+pub(super) fn trait_item_attrs(i: &TraitItem) -> &[Attribute] {
+    match i {
+        TraitItem::Const(x) => &x.attrs,
+        TraitItem::Fn(x) => &x.attrs,
+        TraitItem::Type(x) => &x.attrs,
+        TraitItem::Macro(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+/// A fn argument's attributes.
+pub(super) fn fn_arg_attrs(a: &FnArg) -> &[Attribute] {
+    match a {
+        FnArg::Typed(t) => &t.attrs,
+        FnArg::Receiver(r) => &r.attrs,
+    }
 }
 
 /// A pattern's own outer attributes.
