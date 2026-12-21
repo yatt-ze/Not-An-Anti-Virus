@@ -464,6 +464,35 @@ fn test_closure_params() {
     assert!(edges(&[SCAN_PICK, (TARGET, &tuple(""))]).is_empty());
 }
 
+/// A name an unconditional `use` reaches only through a `#[cfg]` item
+/// doesn't hide a glob's item of that name in its namespace.
+#[test]
+fn cond_reached_mask() {
+    let src = |pick: &str, call: &str| {
+        format!(
+            "mod platform {{ pub mod pick {{}} {pick} pub fn pick() {{}} }}\n\
+             use self::platform::pick;\nuse crate::engine::scan::*;\nfn f() {{ {call}(); }}\n"
+        )
+    };
+    for (call, written) in [
+        ("pick", "crate::engine::scan::pick"),
+        ("self::pick", "crate::engine::target::pick"),
+    ] {
+        let linux = src("#[cfg(target_os = \"linux\")]", call);
+        let want = pair(
+            &format!("{written} via crate::rules::default_ruleset"),
+            PICKS,
+        );
+        assert_eq!(
+            edges(&[SCAN_PICK, (TARGET, &linux)]),
+            [want].into(),
+            "{call}"
+        );
+        let always = src("", call);
+        assert!(edges(&[SCAN_PICK, (TARGET, &always)]).is_empty(), "{call}");
+    }
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {

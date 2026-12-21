@@ -5,8 +5,10 @@
 //! and parameter shadowing, `extern crate self`, precise-capture bounds,
 //! re-exports followed through any module, and macro bodies (parsed as code,
 //! else read token by token). Not checked: macro expansion, method calls,
-//! data flow through wrapper functions, and shadowing that depends on the
-//! platform (#627). `#[path]` (also as `r#path`) and `include!` are rejected.
+//! data flow through wrapper functions, and a name defined once per platform
+//! under complementary `cfg`s, which reads as conditional, so a glob's item of
+//! that name may still be reported. `#[path]` (also as `r#path`) and
+//! `include!` are rejected.
 
 mod resolve;
 #[cfg(test)]

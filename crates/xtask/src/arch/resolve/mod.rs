@@ -472,7 +472,8 @@ impl Crate {
                         r
                     }
                 };
-                let ns = found.iter().fold(0, |a, r| a | r.ns);
+                // Only what this binding always brings hides glob candidates.
+                let ns = found.iter().filter(|r| !r.cond).fold(0, |a, r| a | r.ns);
                 if !b.cond {
                     here |= ns;
                     type_bound |= found.iter().any(takes_type);
@@ -654,7 +655,7 @@ impl Crate {
                 }
             };
             if !b.cond {
-                blocked |= found.iter().fold(0, |a, r| a | r.ns);
+                blocked |= found.iter().filter(|r| !r.cond).fold(0, |a, r| a | r.ns);
             }
             out.extend(found.into_iter().map(|r| Res {
                 cond: r.cond || b.cond,
