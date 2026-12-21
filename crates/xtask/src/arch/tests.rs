@@ -462,6 +462,27 @@ fn test_closure_params() {
     let tuple = |attr: &str| format!("{glob}fn f() {{ let _ = |{attr}(pick,)| pick(); }}\n");
     assert_eq!(edges(&[SCAN_PICK, (TARGET, &tuple("#[cfg(test)] "))]), fwd);
     assert!(edges(&[SCAN_PICK, (TARGET, &tuple(""))]).is_empty());
+    // Nor does it add a block module's exported macro to the crate root.
+    let hidden = |attr: &str| {
+        format!(
+            "fn f() {{ let _ = |{attr}_: [u8; {{ mod hidden {{ \
+             #[macro_export] macro_rules! pick {{ () => {{}} }} }} 0 }}]| (); }}\n"
+        )
+    };
+    let files = |attr: &str| {
+        [
+            ("lib.rs", "pub use model::pick;\n".to_string()),
+            ("model/mod.rs", "pub fn pick() {}\n".into()),
+            (zip, "fn g() { crate::pick(); }\n".into()),
+            (TARGET, hidden(attr)),
+        ]
+    };
+    let run = |attr: &str| {
+        let f = files(attr);
+        run_on(&f.iter().map(|(p, s)| (*p, s.as_str())).collect::<Vec<_>>())
+    };
+    assert!(run("#[cfg(test)] ").is_empty());
+    assert!(!run("").is_empty());
 }
 
 /// A name an unconditional `use` reaches only through a `#[cfg]` item

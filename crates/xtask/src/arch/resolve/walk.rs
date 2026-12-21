@@ -3,9 +3,9 @@
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, ExprClosure, ExprForLoop, ExprIf, ExprPath, ExprWhile, FnArg, GenericParam,
-    Generics, ImplItem, ImplItemFn, Item, ItemMod, ItemUse, Macro, Pat, Path, Signature, Stmt,
-    TraitItem, TraitItemFn, TypePath,
+    Block, ExprClosure, ExprForLoop, ExprIf, ExprPath, ExprWhile, FnArg, GenericParam, Generics,
+    ImplItem, ImplItemFn, Item, ItemMod, ItemUse, Macro, Pat, Path, Signature, Stmt, TraitItem,
+    TraitItemFn, TypePath,
 };
 
 use super::collect::{self, item_attrs, skipped};
@@ -311,28 +311,6 @@ fn pat_binds(p: &Pat, cond: bool, out: &mut Frame) {
     }
 }
 
-/// A pattern's own outer attributes.
-fn pat_attrs(p: &Pat) -> &[Attribute] {
-    match p {
-        Pat::Ident(x) => &x.attrs,
-        Pat::Lit(x) => &x.attrs,
-        Pat::Macro(x) => &x.attrs,
-        Pat::Or(x) => &x.attrs,
-        Pat::Paren(x) => &x.attrs,
-        Pat::Path(x) => &x.attrs,
-        Pat::Range(x) => &x.attrs,
-        Pat::Reference(x) => &x.attrs,
-        Pat::Rest(x) => &x.attrs,
-        Pat::Slice(x) => &x.attrs,
-        Pat::Struct(x) => &x.attrs,
-        Pat::Tuple(x) => &x.attrs,
-        Pat::TupleStruct(x) => &x.attrs,
-        Pat::Type(x) => &x.attrs,
-        Pat::Wild(x) => &x.attrs,
-        _ => &[],
-    }
-}
-
 fn segments(p: &Path, take: usize) -> Vec<String> {
     let mut segs: Vec<String> = Vec::new();
     if p.leading_colon.is_some() {
@@ -514,7 +492,11 @@ impl<'ast> Visit<'ast> for Walker<'_> {
 
     fn visit_expr_closure(&mut self, c: &'ast ExprClosure) {
         // A `#[cfg(test)]` parameter is test code: neither bound nor walked.
-        let inputs: Vec<&Pat> = c.inputs.iter().filter(|p| !skipped(pat_attrs(p))).collect();
+        let inputs: Vec<&Pat> = c
+            .inputs
+            .iter()
+            .filter(|p| !skipped(collect::pat_attrs(p)))
+            .collect();
         let mut frame = Frame::default();
         inputs.iter().for_each(|p| pat_binds(p, false, &mut frame));
         self.scoped(frame, |w| {
