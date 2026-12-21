@@ -22,8 +22,18 @@ fn toc_work(body: &[u8]) -> u64 {
 fn parse_charged_once() {
     let body = pkg();
     let c = embedded(&body);
-    let first = parse_within(&c, &body, &xar::XarLimits::default()).unwrap();
-    let second = parse_within(&c, &body, &xar::XarLimits::default()).unwrap();
+    let first = parse_within(
+        &c,
+        c.content.as_deref().unwrap(),
+        &xar::XarLimits::default(),
+    )
+    .unwrap();
+    let second = parse_within(
+        &c,
+        c.content.as_deref().unwrap(),
+        &xar::XarLimits::default(),
+    )
+    .unwrap();
     assert!(first.is_complete());
     assert!(std::ptr::eq(&*first, &*second));
     assert!(toc_work(&body) > 0);
@@ -43,7 +53,12 @@ fn halted_parse_charged_once() {
     let body = bad_checksum();
     let c = embedded(&body);
     for _ in 0..2 {
-        let a = parse_within(&c, &body, &xar::XarLimits::default()).unwrap();
+        let a = parse_within(
+            &c,
+            c.content.as_deref().unwrap(),
+            &xar::XarLimits::default(),
+        )
+        .unwrap();
         assert_eq!(a.halted, Some(xar::XarHalt::TocUndecodable));
     }
     assert!(toc_work(&body) > 0);
@@ -62,11 +77,21 @@ fn lowered_cap_notes_hit() {
         allowance: AtomicU64::new(left),
         ..embedded(&body)
     };
-    let first = parse_within(&c, &body, &xar::XarLimits::default()).unwrap();
+    let first = parse_within(
+        &c,
+        c.content.as_deref().unwrap(),
+        &xar::XarLimits::default(),
+    )
+    .unwrap();
     assert!(!first.is_complete());
     assert!(c.allowance_hit());
     assert_eq!(c.allowance.load(Ordering::Relaxed), left - work);
-    let again = parse_within(&c, &body, &xar::XarLimits::default()).unwrap();
+    let again = parse_within(
+        &c,
+        c.content.as_deref().unwrap(),
+        &xar::XarLimits::default(),
+    )
+    .unwrap();
     assert!(!again.is_complete());
     assert_eq!(c.decoded_bytes(), work);
 }
@@ -81,8 +106,11 @@ fn custom_limits_bypass_cache() {
         ..xar::XarLimits::default()
     };
     let default = xar::XarLimits::default();
-    let complete =
-        |c: &ScanContext, l: &xar::XarLimits| parse_within(c, &body, l).unwrap().is_complete();
+    let complete = |c: &ScanContext, l: &xar::XarLimits| {
+        parse_within(c, c.content.as_deref().unwrap(), l)
+            .unwrap()
+            .is_complete()
+    };
 
     let c = embedded(&body);
     assert!(complete(&c, &default));

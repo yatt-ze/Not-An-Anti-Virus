@@ -95,12 +95,12 @@ pub struct ScanContext {
     /// Memoized ZIP read (§6.2, #86): the member rule and the container rule
     /// both use it. `None` inside: not read.
     pub(crate) zip_cache: OnceLock<Option<crate::rules::helpers::zip_inspection::ZipInspection>>,
+    /// Memoized ZIP-format detection, shared by the same two rules.
+    pub(crate) zip_format_cache: OnceLock<Option<bool>>,
     /// Memoized xar parse at the default limits (§11.12, #507): the package
     /// rules and revoked-code-signature share one TOC charge. `None` inside:
     /// not a xar.
     pub(crate) xar_cache: OnceLock<Option<crate::formats::xar::XarArchive>>,
-    /// Memoized ZIP-format detection, shared by the same two rules.
-    pub(crate) zip_format_cache: OnceLock<Option<bool>>,
     /// Memoized streaming pass shared by `suspicious-strings` and
     /// `high-entropy-content` (§11.12, #53). `None` inside: it doesn't apply.
     pub(crate) shared_stream_cache: OnceLock<Option<crate::rules::helpers::stream::SharedStream>>,

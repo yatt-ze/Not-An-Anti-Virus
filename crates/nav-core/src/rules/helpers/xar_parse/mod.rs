@@ -5,16 +5,24 @@ use std::borrow::Cow;
 use crate::engine::context::ScanContext;
 use crate::formats::xar;
 
-/// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
-/// work charged to `ctx`. At the default `limits` the parse is made and
-/// charged once per scan and later calls share it (§11.12); other limits
-/// parse afresh.
+/// [`xar::parse`] of `ctx`'s own content with the TOC capped at `ctx`'s
+/// allowance, its inflate work charged to `ctx`. At the default `limits`
+/// the parse is made and charged once per scan and later calls share it
+/// (§11.12); other limits parse and charge afresh every call.
+///
+/// `content` must be `ctx.content`: the cache is not keyed on it.
 pub(crate) fn parse_within<'c>(
     ctx: &'c ScanContext,
     content: &[u8],
     limits: &xar::XarLimits,
 ) -> Option<Cow<'c, xar::XarArchive>> {
     if *limits == xar::XarLimits::default() {
+        debug_assert!(
+            ctx.content
+                .as_deref()
+                .is_some_and(|c| std::ptr::eq(c, content)),
+            "parse_within caches ctx's own content only"
+        );
         return ctx
             .xar_cache
             .get_or_init(|| parse_charged(ctx, content, limits))

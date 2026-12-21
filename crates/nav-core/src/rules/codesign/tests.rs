@@ -616,9 +616,9 @@ fn pkg_unsigned_skips() {
     )
     .unwrap();
     let c = ctx("a.pkg", &body);
-    assert!(pkg_is_unsigned(&c, &body));
+    assert!(pkg_is_unsigned(&c, c.content.as_deref().unwrap()));
     let c = ctx("b.pkg", b"xar!\x00\x1c\x00\x01");
-    assert!(!pkg_is_unsigned(&c, b"xar!\x00\x1c\x00\x01"));
+    assert!(!pkg_is_unsigned(&c, c.content.as_deref().unwrap()));
 }
 
 /// An unsigned package is checked for real and reports nothing.
