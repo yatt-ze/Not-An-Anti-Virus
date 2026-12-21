@@ -35,6 +35,7 @@ impl CommandOutputExt for Command {
 }
 
 /// Lowercase hex SHA-256 of `data`.
+// Debug-only, like its callers: a release test build would flag it as dead.
 #[cfg(debug_assertions)]
 pub(super) fn sha_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -67,6 +68,7 @@ pub(super) fn is_root() -> bool {
 }
 
 /// Makes `p` read-only (0555).
+// Debug-only, like its callers.
 #[cfg(debug_assertions)]
 pub(super) fn lock(p: &Path) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o555)).unwrap();

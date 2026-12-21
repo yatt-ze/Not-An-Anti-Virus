@@ -84,7 +84,7 @@ impl Fx {
         fs::create_dir_all(&fx.bin).unwrap();
         fs::create_dir_all(&fx.svc).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_navctl"), fx.navctl()).unwrap();
-        fx.write_receipt(&sha_hex(&fs::read(fx.navctl()).unwrap()), Some(&fx.zshrc()));
+        fx.write_receipt(&fx.navctl_sha(), Some(&fx.zshrc()));
         fs::write(
             fx.zshrc(),
             format!("alias ll='ls -l'\n{MARKER}\n{EXPORT}\nexport EDITOR=vi\n"),
@@ -95,6 +95,10 @@ impl Fx {
 
     fn navctl(&self) -> PathBuf {
         self.bin.join("navctl")
+    }
+
+    fn navctl_sha(&self) -> String {
+        sha_hex(&fs::read(self.navctl()).unwrap())
     }
 
     fn zshrc(&self) -> PathBuf {
@@ -520,7 +524,7 @@ fn local_symlinked() {
 #[test]
 fn no_path_edit() {
     let fx = Fx::new("noedit");
-    fx.write_receipt(&sha_hex(&fs::read(fx.navctl()).unwrap()), None);
+    fx.write_receipt(&fx.navctl_sha(), None);
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
     assert!(!out(&o).contains("PATH"), "{}", out(&o));
@@ -561,7 +565,7 @@ fn rc_outside_home() {
     let fx = Fx::new("outside");
     let rc = fx.root.join(".zshrc");
     fs::write(&rc, format!("{MARKER}\n{EXPORT}\n")).unwrap();
-    fx.write_receipt(&sha_hex(&fs::read(fx.navctl()).unwrap()), Some(&rc));
+    fx.write_receipt(&fx.navctl_sha(), Some(&rc));
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
     assert!(!out(&o).contains("PATH"), "{}", out(&o));
