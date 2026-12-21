@@ -4,3 +4,7 @@ disallowed-macros = [
     { path = "std::eprintln", reason = "use nav_core::safe_eprintln!; see §8" },
     { path = "std::eprint", reason = "use nav_core::safe_eprintln!; see §8" },
 ]
+disallowed-methods = [
+    { path = "std::io::stdout", reason = "write through nav_core::safe_println! / raw_println!, which keep output terminal-safe; see §8" },
+    { path = "std::io::stderr", reason = "write through nav_core::safe_eprintln!, which keeps output terminal-safe; see §8" },
+]
