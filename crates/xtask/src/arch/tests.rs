@@ -408,6 +408,40 @@ fn macro_use_group() {
     assert!(run_on(&[(zip, &group("crate::model"))]).is_empty());
 }
 
+/// A `$a` leaf directly under the crate root names one root item, not a
+/// glob; its named siblings and a real root glob are still checked.
+#[test]
+fn macro_root_leaf() {
+    let lib = ("lib.rs", "pub mod engine;\npub use model::ScanResult;\n");
+    let zip = "formats/zip/mod.rs";
+    for src in [
+        "macro_rules! m { () => { use crate::{$a, ScanResult}; } }\n",
+        "macro_rules! m { () => { use $crate::{$a}; } }\n",
+        "macro_rules! m { () => { use super::super::{$a, ScanResult}; } }\n",
+    ] {
+        assert!(run_on(&[lib, (zip, src)]).is_empty(), "{src}");
+    }
+    let sibling = "macro_rules! m { () => { use crate::{$a, engine::context::ScanContext}; } }\n";
+    let got: Vec<_> = run_on(&[lib, (zip, sibling)])
+        .into_iter()
+        .map(|v| (v.target, v.rule))
+        .collect();
+    assert_eq!(
+        got,
+        [(
+            "crate::engine::context::ScanContext".to_string(),
+            Layer::Formats.rule()
+        )]
+    );
+    let glob = "macro_rules! m { () => { use crate::*; use crate::{$a}; } }\n";
+    let got: Vec<_> = run_on(&[lib, (zip, glob)])
+        .into_iter()
+        .map(|v| (v.target, v.rule))
+        .collect();
+    let rule = "import crate-root items by name, not by glob";
+    assert_eq!(got, [("crate::*".to_string(), rule)]);
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {

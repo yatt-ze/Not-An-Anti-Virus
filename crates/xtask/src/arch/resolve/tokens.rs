@@ -280,8 +280,11 @@ fn scan(w: &mut Walker, ts: TokenStream) {
         if kw && id == "use" {
             let mut leaves = Vec::new();
             i = use_tree(&toks, i + 1, &[], &mut leaves);
-            for (segs, _, _) in leaves {
-                w.record_use(&segs, at);
+            for (segs, _, _, meta) in leaves {
+                match meta {
+                    true => w.record_prefix(&segs, at),
+                    false => w.record_use(&segs, at),
+                }
             }
             continue;
         }
@@ -314,9 +317,9 @@ fn path_rest(toks: &[TokenTree], mut i: usize, segs: &mut Vec<String>) -> usize 
     i
 }
 
-/// A `use` leaf: its path, the name it binds if literal, and whether it is
-/// a glob.
-type UseLeaf = (Vec<String>, Option<String>, bool);
+/// A `use` leaf: its path, the name it binds if literal, whether it is a
+/// glob, and whether it is a metavariable (`$a`, path = its module prefix).
+type UseLeaf = (Vec<String>, Option<String>, bool, bool);
 
 /// The imports of a token-read macro body `ts`, wherever they appear in it:
 /// literal names and globs, all conditional, since the scan does not track
@@ -344,7 +347,7 @@ fn use_frame(ts: TokenStream) -> Frame {
     let mut leaves = Vec::new();
     uses(ts, &mut leaves);
     let mut frame = Frame::default();
-    for ((path, name, glob), line) in leaves {
+    for ((path, name, glob, _), line) in leaves {
         if glob {
             frame.globs.push(Glob {
                 path,
@@ -380,13 +383,13 @@ fn use_tree(toks: &[TokenTree], mut i: usize, prefix: &[String], out: &mut Vec<U
                     // A metavariable leaf: its module prefix is still a
                     // dependency, but it binds no known name.
                     if path.iter().any(|s| s != "::") {
-                        out.push((path, None, false));
+                        out.push((path, None, false, true));
                     }
                     return i + 2;
                 }
             }
             Some(TokenTree::Punct(p)) if p.as_char() == '*' => {
-                out.push((path, None, true));
+                out.push((path, None, true, false));
                 return i + 1;
             }
             Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
@@ -406,7 +409,7 @@ fn use_tree(toks: &[TokenTree], mut i: usize, prefix: &[String], out: &mut Vec<U
                 let id = id.unraw().to_string();
                 if id == "self" && path.len() == prefix.len() && !prefix.is_empty() {
                     let (next, name) = rename(toks, i + 1, path.last());
-                    out.push((path, name, false));
+                    out.push((path, name, false, false));
                     return next;
                 }
                 path.push(id);
@@ -416,7 +419,7 @@ fn use_tree(toks: &[TokenTree], mut i: usize, prefix: &[String], out: &mut Vec<U
                     continue;
                 }
                 let (next, name) = rename(toks, i, path.last());
-                out.push((path, name, false));
+                out.push((path, name, false, false));
                 return next;
             }
             _ => return i,

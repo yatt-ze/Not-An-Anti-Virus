@@ -69,8 +69,20 @@ impl Walker<'_> {
         self.record_as(segs, line, true);
     }
 
+    /// Records the module prefix of a metavariable `use` leaf, except where
+    /// it is the crate root: the leaf names one root item, not a glob.
+    pub(super) fn record_prefix(&mut self, segs: &[String], line: usize) {
+        let mut res = self.resolve(segs, true);
+        res.retain(|r| !(r.end == End::Module && r.hops.last().is_some_and(|h| h.is_empty())));
+        self.push_ref(res, line);
+    }
+
     fn record_as(&mut self, segs: &[String], line: usize, import: bool) {
         let res = self.resolve(segs, import);
+        self.push_ref(res, line);
+    }
+
+    fn push_ref(&mut self, res: Vec<Res>, line: usize) {
         if !res.is_empty() {
             self.refs.push(Ref {
                 line,
