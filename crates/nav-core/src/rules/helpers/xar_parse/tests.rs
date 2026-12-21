@@ -122,8 +122,8 @@ fn custom_limits_bypass_cache() {
     assert!(complete(&c, &default));
 }
 
-/// A valid package whose TOC inflate does `n` block charges of work on top
-/// of its output.
+/// A valid package whose TOC is `n` empty stored blocks, then one holding
+/// the TOC: `n + 1` block charges of work on top of its output.
 fn padded(n: usize) -> Vec<u8> {
     xar::xar_from_zlib_toc(
         &xar::padded_zlib(b"<?xml version=\"1.0\"?><xar><toc></toc></xar>", n),

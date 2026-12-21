@@ -113,6 +113,7 @@ impl Work {
     }
 
     fn paid_report(&self, out: &Output) -> Paid {
+        debug_assert!(!self.paid_stop || self.paid_refused);
         Paid {
             work: self.paid(out),
             output: out.len(),
