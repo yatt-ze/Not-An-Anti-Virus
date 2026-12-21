@@ -11,7 +11,7 @@ use crate::diskimage::ImageReport;
 use crate::exit;
 use crate::walk_images::WalkImages;
 
-use super::budget_labels;
+use crate::render::budget_labels;
 
 /// Report a JSON serialization failure as an operational error (§8).
 pub(super) fn json_error(e: &serde_json::Error) -> ExitCode {

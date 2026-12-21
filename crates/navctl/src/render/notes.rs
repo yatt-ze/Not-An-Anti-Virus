@@ -1,6 +1,7 @@
 //! Notes about what a walk passed over or could not cover.
 
 use super::*;
+use nav_core::{BudgetLimit, BudgetLimits};
 
 /// Notes about what the walk passed over or could not cover, one line each.
 pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
@@ -11,7 +12,7 @@ pub fn target_notes(view: &View, all_links: bool) -> Vec<String> {
     if let BudgetOutcome::Exhausted(limits) = scan.budget {
         notes.push(format!(
             "Scan budget reached ({}); more of {root} was not scanned.",
-            crate::output::limit_labels(limits).join(", ")
+            limit_labels(limits).join(", ")
         ));
     }
     if !scan.unreadable.is_empty() {
@@ -81,4 +82,61 @@ fn mounted_note(walk: &WalkImages, label: impl Fn(&Path) -> String) -> Option<St
             names.join(", ")
         )
     })
+}
+
+/// The stderr partial-coverage warning for a budget stop, or `None` if the
+/// scan fit its budget (§11.12).
+pub fn budget_warning(scan: &TargetScan, path: &Path) -> Option<String> {
+    match scan.budget {
+        BudgetOutcome::Exhausted(limits) => Some(format!(
+            "navctl: partial coverage — scan budget reached ({}); more of {} was not scanned",
+            limit_labels(limits).join(", "),
+            path.display()
+        )),
+        BudgetOutcome::Within => None,
+    }
+}
+
+/// A stderr warning naming directories that couldn't be read during
+/// traversal, or `None` when there were none. Traversal continues past each
+/// one (§11.8); their presence is what makes the target's coverage partial
+/// (§11.12).
+pub fn unreadable_note(scan: &TargetScan) -> Option<String> {
+    if scan.unreadable.is_empty() {
+        return None;
+    }
+    let paths = scan
+        .unreadable
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "navctl: partial coverage — {} director(ies) could not be read under {}: {}",
+        scan.unreadable.len(),
+        scan.root.display(),
+        paths
+    ))
+}
+
+/// Labels of every budget limit `scan` hit, in declaration order; empty
+/// when within budget.
+pub fn budget_labels(scan: &TargetScan) -> Vec<&'static str> {
+    match scan.budget {
+        BudgetOutcome::Within => Vec::new(),
+        BudgetOutcome::Exhausted(limits) => limit_labels(limits),
+    }
+}
+
+fn limit_labels(limits: BudgetLimits) -> Vec<&'static str> {
+    limits.iter().map(budget_limit_label).collect()
+}
+
+fn budget_limit_label(limit: BudgetLimit) -> &'static str {
+    match limit {
+        BudgetLimit::Files => "max-files",
+        BudgetLimit::TotalBytes => "max-total-bytes",
+        BudgetLimit::Depth => "max-depth",
+        BudgetLimit::Entries => "max-entries",
+    }
 }

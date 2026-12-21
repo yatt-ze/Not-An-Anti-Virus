@@ -33,7 +33,7 @@ mod unit;
 mod view;
 
 pub use folder::scan_folder;
-pub use notes::{target_notes, walk_notes};
+pub use notes::{budget_labels, budget_warning, target_notes, unreadable_note, walk_notes};
 pub use rules_test::rules_test;
 pub use style::Style;
 use style::Tier;
