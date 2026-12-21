@@ -8,7 +8,8 @@ mkdir "$tmp/bin"
 
 # The stub logs each call to $STUB/calls. An issue lookup pops the next reply
 # from $STUB/issue-N: an HTTP status (503, 404, 410), "timeout", or a
-# "pr state labelled" line. `issue edit` fails for issue $FAIL_EDIT.
+# "pr state labelled" line. `issue edit` fails for issue $FAIL_EDIT;
+# `label create` fails if $FAIL_LABEL is set.
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -31,7 +32,8 @@ case "$1 $2" in
     esac ;;
   "issue edit")
     [ "$3" != "${FAIL_EDIT:-}" ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; } ;;
-  "issue comment") ;;
+  "label create")
+    [ -z "${FAIL_LABEL:-}" ] || { echo "gh: Server Error (HTTP 500)" >&2; exit 1; } ;;
   *) echo "stub gh: unexpected: $*" >&2; exit 99 ;;
 esac
 STUB
@@ -56,8 +58,11 @@ check() { # check DESCRIPTION COMMAND...
 }
 labelled() { grep -q "^issue edit $1 --add-label fixed-in-staging" "$STUB/calls"; }
 lookups() { grep -c "^api repos/o/r/issues/$1 " "$STUB/calls" || true; }
-not_commented() { ! grep -q "^issue comment $1 " "$STUB/calls"; }
-not_labelled() { ! grep -qE "^issue (edit|comment) $1 " "$STUB/calls"; }
+not_labelled() { ! grep -q "^issue edit $1 " "$STUB/calls"; }
+no_comments() { ! grep -q "^issue comment" "$STUB/calls"; }
+not_label_made() { ! grep -q "^label create" "$STUB/calls"; }
+first_write_is_label() { grep -E "^(label create|issue edit)" "$STUB/calls" | head -n 1 | grep -q "^label create"; }
+label_made() { grep -q "^label create fixed-in-staging .*--force" "$STUB/calls"; }
 case_dir() {
   STUB="$tmp/$1"
   export STUB
@@ -73,7 +78,27 @@ queue 5 "false open false"
 run open "Fixes #5"
 check "exit 0" [ "$status" = 0 ]
 check "labelled" labelled 5
-check "commented" grep -q "^issue comment 5 --body Fixed in staging by #7" "$STUB/calls"
+check "label created" label_made
+check "no comment" no_comments
+
+case_dir label-order
+queue 1 "false open false"
+queue 2 "false open false"
+run label-order "$(printf 'Fixes #1\nFixes #2')"
+check "one label create" [ "$(grep -c "^label create" "$STUB/calls")" = 1 ]
+check "created before first edit" first_write_is_label
+
+case_dir no-refs
+run no-refs "Part of #5"
+check "exit 0" [ "$status" = 0 ]
+check "no label create" not_label_made
+
+case_dir label-fails
+queue 5 "false open false"
+FAIL_LABEL=1 run label-fails "Fixes #5"
+check "exit 1" [ "$status" = 1 ]
+check "error says label" grep -q "^::error::could not create the fixed-in-staging label" "$STUB/out"
+check "still labels" labelled 5
 
 case_dir skip
 queue 1 "false open true"
@@ -138,7 +163,6 @@ queue 2 "false open false"
 FAIL_EDIT=1 run write-fails "$(printf 'Fixes #1\nFixes #2')"
 check "exit 1" [ "$status" = 1 ]
 check "error names #1" grep -q "^::error::#1: labelling failed" "$STUB/out"
-check "#1 not commented" not_commented 1
 check "#2 still labelled" labelled 2
 
 if [ "$fails" -gt 0 ]; then

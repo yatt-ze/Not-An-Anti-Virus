@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Labels each issue that the PR merged into staging as $SHA says it fixes
-# ("Fixes #n", "Closes #n", "Resolves #n") fixed-in-staging and comments
-# "Fixed in staging by #PR" (§13). Run by staging-issues.yml.
+# ("Fixes #n", "Closes #n", "Resolves #n") fixed-in-staging (§13). It doesn't
+# comment; GitHub's cross-reference from the PR body links them (a reference
+# inside a code block gets no cross-reference). Run by staging-issues.yml.
 # Env: GH_REPO (owner/name), SHA (the pushed staging head); gh must be authenticated.
 # RETRY_DELAY: seconds between issue lookup tries (default 10).
 set -eu
@@ -33,11 +34,16 @@ for try in 1 2 3 4; do
   sleep 15
 done
 [ -n "$pr" ] || { echo "::warning::no PR into staging merged as $SHA; nothing labelled"; exit 0; }
-PR=$(jq -r .number <<<"$pr")
 BODY=$(jq -r '.body // ""' <<<"$pr")
 nums=$(printf '%s\n' "$BODY" \
   | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+' \
   | grep -oE '[0-9]+$' | sort -un || true)
+# --force makes this idempotent; it only creates or updates the label.
+if [ -n "$nums" ] && ! gh label create fixed-in-staging --color 0E8A16 \
+  --description "Fix merged to staging, awaiting release" --force; then
+  echo "::error::could not create the fixed-in-staging label"
+  failed=1
+fi
 for n in $nums; do
   found=0
   lookup "$n" || found=$?
@@ -55,8 +61,7 @@ for n in $nums; do
     continue
   fi
   # One failure mustn't skip the rest; the job still fails at the end.
-  if gh issue edit "$n" --add-label fixed-in-staging \
-    && gh issue comment "$n" --body "Fixed in staging by #$PR"; then
+  if gh issue edit "$n" --add-label fixed-in-staging; then
     echo "#$n: labelled"
   else
     echo "::error::#$n: labelling failed"
