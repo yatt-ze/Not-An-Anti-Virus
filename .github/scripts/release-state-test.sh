@@ -211,6 +211,13 @@ check "says smoke did not run" says "Smoke did not run"
 check "no promise to resume at smoke" silent "Re-run failed jobs"
 check "no manual un-draft for smoke" silent "prerelease=true"
 
+case_dir cleanup-tag-mismatch
+release 7 v0.26.1 true false
+run cleanup 7 v0.26.2
+check "fails" refused
+check "deletes nothing" unchanged
+check "names both tags" says "release 7 is v0.26.1, not v0.26.2"
+
 case_dir cleanup-lookup-fails
 run cleanup 7 v0.26.2
 check "fails" refused

@@ -74,7 +74,12 @@ case "$cmd" in
       gh api -X DELETE "repos/$repo/git/refs/tags/$tag" || true
       exit 0
     fi
-    if load && [ "$rdraft" = true ]; then
+    if load; then
+      [ "$rtag" = "$tag" ] || fail "release $id is $rtag, not $tag; nothing was deleted"
+    else
+      rdraft=
+    fi
+    if [ "$rdraft" = true ]; then
       gh api -X DELETE "$api" || true
       gh api -X DELETE "repos/$repo/git/refs/tags/$tag" || true
       exit 0
