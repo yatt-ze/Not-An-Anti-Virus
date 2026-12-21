@@ -67,7 +67,7 @@ case "$cmd" in
   withdraw)
     require_candidate
     gh api -X PATCH "$api" -F draft=true >/dev/null
-    echo "::error::$tag failed its smoke test and is back to a draft; its tag and assets are kept and the tag is never reused. For a transient failure, un-draft it and re-run the failed jobs, which re-runs smoke and then promote: gh api -X PATCH $api -F draft=false -F prerelease=true. For a real defect, release the fix as a new version."
+    echo "::error::$tag was not promoted (smoke or promote did not succeed) and is back to a draft; its tag and assets are kept and the tag is never reused. For a transient failure, un-draft it and re-run the failed jobs, which re-runs smoke and then promote: gh api -X PATCH $api -F draft=false -F prerelease=true. For a real defect, release the fix as a new version."
     ;;
   cleanup)
     if [ -z "$id" ]; then

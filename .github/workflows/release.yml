@@ -4,7 +4,7 @@
 # that run may have skipped the matrix for a tree that already passed in a
 # push run (#527, #646).
 # A release is published as a pre-release, smoke-tested, and only then marked
-# latest (promote); a candidate that fails smoke goes back to a draft, its tag
+# latest (promote); a candidate that is not promoted goes back to a draft, its tag
 # kept and never reused. Manual dispatch runs on main only and publishes only
 # when asked; a PR that edits this file runs the build as a dry run and
 # smoke-tests the latest stable release instead.
@@ -358,8 +358,12 @@ jobs:
 
   withdraw:
     name: return a failed candidate to a draft
-    needs: [plan, publish, smoke]
-    if: failure() && needs.publish.result == 'success' && needs.smoke.result == 'failure'
+    needs: [plan, publish, smoke, promote]
+    # Also when smoke or promote was cancelled, or promote refused; a release
+    # that is already stable is left alone by release-state.sh.
+    if: >-
+      always() && needs.publish.result == 'success'
+      && (needs.smoke.result != 'success' || needs.promote.result != 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
