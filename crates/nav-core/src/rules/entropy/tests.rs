@@ -1,5 +1,4 @@
 use super::high_entropy_content::base64_run::next_base64_segment;
-use super::high_entropy_content::carrier::MAX_PEM_LINE_BYTES;
 use super::high_entropy_content::{
     region_weight, BASE64_PAYLOAD_WEIGHT, CONTAINER_BLOB_WEIGHT, EMBEDDED_BLOB_WEIGHT,
     ENTROPY_THRESHOLD, MIN_BASE64_RUN, PAYLOAD_CORROBORATING_WEIGHT, PAYLOAD_STRUCTURAL_WEIGHT,
@@ -7,6 +6,7 @@ use super::high_entropy_content::{
 };
 use super::*;
 use crate::engine::evaluate::Rule;
+use crate::formats::carrier::MAX_PEM_LINE_BYTES;
 use crate::formats::textclass::{classify_text, TextClass};
 use crate::formats::{macho, png};
 use crate::rules::helpers::entropy::{shannon_entropy, TextEntropy};

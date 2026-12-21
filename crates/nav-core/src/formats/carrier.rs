@@ -1,3 +1,5 @@
+//! Data-URI and PEM carrier claims before a base64 run, and their magic checks (§5.2).
+
 use crate::formats::textclass::BINARY_MAGICS;
 
 /// How many preceding lines [`find_pem_carrier`] will look back through
@@ -6,7 +8,7 @@ const PEM_LOOKBACK_LINES: usize = 8;
 
 /// Longest line [`find_pem_carrier`] will consider: PEM armor and header
 /// lines are short, so a longer one is neither.
-pub(in crate::rules::entropy) const MAX_PEM_LINE_BYTES: usize = 1024;
+pub(crate) const MAX_PEM_LINE_BYTES: usize = 1024;
 
 /// Bytes to search backward from a `;base64,` suffix for a `data:` prefix —
 /// mime types are short, so this is generous.
@@ -16,7 +18,7 @@ const MAX_MIME_LOOKBACK: usize = 64;
 /// `;base64,` (a data URI) or a nearby `-----BEGIN ` line (PEM armor). Only
 /// a claim confirmed by the candidate's *decoded* bytes ([`Carrier::matches`])
 /// is actually skipped (§5.2) — a spoofed prefix matches nothing.
-pub(super) enum Carrier {
+pub(crate) enum Carrier {
     None,
     /// The mime type's expected magic bytes, or `None` for an unrecognized
     /// mime (never matches — scored normally).
@@ -26,7 +28,7 @@ pub(super) enum Carrier {
 
 /// A `-----BEGIN `-armored carrier's shape, as read from its label and
 /// header lines.
-pub(super) struct PemArmor {
+pub(crate) struct PemArmor {
     /// The label contains `PGP` — an OpenPGP packet, not DER.
     is_pgp: bool,
     /// A `Proc-Type: 4,ENCRYPTED` header — a legacy OpenSSL encrypted key.
@@ -35,7 +37,7 @@ pub(super) struct PemArmor {
 }
 
 impl Carrier {
-    pub(super) fn detect(content: &[u8], run_start: usize) -> Carrier {
+    pub(crate) fn detect(content: &[u8], run_start: usize) -> Carrier {
         if let Some(pem) = find_pem_carrier(content, run_start) {
             return Carrier::Pem(pem);
         }
@@ -47,7 +49,7 @@ impl Carrier {
 
     /// Whether `decoded` (the run's own decoded start) matches what this
     /// carrier claims to hold.
-    pub(super) fn matches(&self, decoded: &[u8]) -> bool {
+    pub(crate) fn matches(&self, decoded: &[u8]) -> bool {
         match self {
             Carrier::None => false,
             Carrier::DataUri(magic) => magic.is_some_and(|m| decoded.starts_with(m)),
@@ -58,10 +60,10 @@ impl Carrier {
 
 /// Bytes of decoded prefix needed to check any carrier's magic (the longest
 /// is 4 bytes) — enough regardless of which candidate settles the check.
-pub(super) const CARRIER_MAGIC_PREFIX_BYTES: usize = 8;
+pub(crate) const CARRIER_MAGIC_PREFIX_BYTES: usize = 8;
 
 impl PemArmor {
-    pub(super) fn matches(&self, decoded: &[u8]) -> bool {
+    fn matches(&self, decoded: &[u8]) -> bool {
         if self.is_legacy_encrypted {
             return true; // ciphertext — no magic to check
         }
@@ -160,7 +162,7 @@ fn find_data_uri_mime(content: &[u8], run_start: usize) -> Option<&[u8]> {
 }
 
 /// Expected magic bytes for a known mime type carried as a data URI, or
-/// `None` for one this rule doesn't recognize.
+/// `None` for an unrecognized one.
 fn data_uri_magic(mime: &[u8]) -> Option<&'static [u8]> {
     BINARY_MAGICS
         .iter()
