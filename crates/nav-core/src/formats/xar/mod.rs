@@ -143,7 +143,7 @@ pub enum XarHalt {
     /// bounded read that stopped short).
     TocOutOfRange,
     /// The TOC inflates to more than `max_toc_bytes`, or its inflate passes
-    /// its work cap or the caller's work limit ([`parse_metered`]); its
+    /// its work cap or the caller's work limit (`parse_metered`); its
     /// declared size is ignored, as libxar ignores it. Not a maliciousness
     /// finding on its own (§6.2).
     TocTooLarge,
@@ -251,7 +251,8 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
 /// [`parse`], with the TOC inflate's metered work (output plus block
 /// charges, [`XarArchive::toc_bytes`]) capped at `max_toc_work`, a stop
 /// there halting [`XarHalt::TocTooLarge`]. The flag is true when that cap
-/// alone stopped the inflate.
+/// refused output or a block charge, even if `max_toc_bytes` would have
+/// stopped a later block anyway.
 pub(crate) fn parse_metered(
     data: &[u8],
     limits: &XarLimits,
@@ -323,7 +324,7 @@ pub(crate) fn parse_metered(
             DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
             _ => XarHalt::TocUndecodable,
         });
-        return Some((archive, paid.capped));
+        return Some((archive, paid.refused));
     }
 
     walk_toc(&toc, limits, &mut archive);

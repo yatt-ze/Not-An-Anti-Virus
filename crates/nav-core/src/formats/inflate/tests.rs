@@ -1016,6 +1016,7 @@ fn metered_work_stops_at_its_cap() {
         work: full,
         output: body.len(),
         capped: false,
+        refused: false,
     };
     assert_eq!(
         gzip_decompress_metered(&gz, BIG, full),
@@ -1043,13 +1044,13 @@ fn metered_work_reports_only_a_paid_cap_stop() {
     // The output budget binds: the same as with no paid cap.
     let (_, _, paid, result) = gzip_decompress_metered(&gz, 50, full);
     assert_eq!(result, Err(InflateError::BudgetExceeded));
-    assert!(!paid.capped);
+    assert!(!paid.capped && !paid.refused);
     // Output budget and paid cap tie: the budget alone would stop it.
     let (_, _, paid, _) = gzip_decompress_metered(&gz, 50, BLOCK_WORK + 50);
     assert!(!paid.capped);
     // One byte under the tie: the paid cap binds.
     let (_, _, paid, _) = gzip_decompress_metered(&gz, 50, BLOCK_WORK + 49);
-    assert!(paid.capped);
+    assert!(paid.capped && paid.refused);
     // A block charge over the paid cap once output has reached the budget:
     // the budget alone stops the next block.
     let two = [
@@ -1064,13 +1065,15 @@ fn metered_work_reports_only_a_paid_cap_stop() {
     let (out, _, paid, result) = gzip_decompress_metered(&two, 50, 2 * BLOCK_WORK + 49);
     assert_eq!((out.len(), result), (50, Err(InflateError::BudgetExceeded)));
     assert!(!paid.capped);
+    // ...but the paid cap did refuse the charge.
+    assert!(paid.refused);
     let (out, _, paid, _) = gzip_decompress_metered(&two, 51, 2 * BLOCK_WORK + 50);
     assert_eq!(out.len(), 50);
     assert!(paid.capped);
     // A cut-short stream is not a budget stop.
     let (_, _, paid, result) = gzip_decompress_metered(&gz[..gz.len() - 20], BIG, full);
     assert_eq!(result, Err(InflateError::Truncated));
-    assert!(!paid.capped);
+    assert!(!paid.capped && !paid.refused);
     let mut raw = vec![1, 100, 0, !100, 0xff];
     raw.extend_from_slice(&body);
     let zlib = zlib_wrap(&raw, &body);

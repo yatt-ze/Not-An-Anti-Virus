@@ -183,3 +183,44 @@ fn heavy_toc_with_ample_allowance() {
     assert!(complete);
     assert_eq!(c.decoded_bytes(), toc_work(&body));
 }
+
+/// A TOC whose output exactly fills `max_toc_bytes`, followed by an empty
+/// final block: one short of its work, the refused block charge is still an
+/// allowance hit (§11.12).
+#[test]
+fn trailing_block_over_allowance() {
+    let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+    let stored = xar::stored_zlib(toc);
+    // The TOC as a non-final stored block, then an empty final one.
+    let mut z = stored[..2].to_vec();
+    z.push(0x00);
+    z.extend_from_slice(&stored[3..stored.len() - 4]);
+    z.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
+    z.extend_from_slice(&stored[stored.len() - 4..]);
+    let body = xar::xar_from_zlib_toc(&z, 0);
+    let limits = xar::XarLimits {
+        max_toc_bytes: toc.len(),
+        ..xar::XarLimits::default()
+    };
+    let work = xar::parse(&body, &limits).unwrap().toc_bytes as u64;
+    let run = |left: u64| {
+        let c = ScanContext {
+            allowance: AtomicU64::new(left),
+            ..embedded(&body)
+        };
+        let complete = parse_within(&c, c.content.as_deref().unwrap(), &limits)
+            .unwrap()
+            .is_complete();
+        (c, complete)
+    };
+
+    let (c, complete) = run(work);
+    assert!(complete);
+    assert!(!c.allowance_hit());
+
+    let (c, complete) = run(work - 1);
+    assert!(!complete);
+    assert!(c.allowance_hit());
+    assert_eq!(c.decoded_bytes(), work - inflate::BLOCK_WORK as u64);
+    assert_eq!(c.allowance_left(), work - 1 - c.decoded_bytes());
+}
