@@ -13,17 +13,16 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "queries whether the handles are terminals; writes nothing"
-    )]
     pub(crate) fn detect() -> Ui {
         let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        #[allow(clippy::disallowed_methods, reason = "terminal query; writes nothing")]
         let out_tty = std::io::stdout().is_terminal();
+        #[allow(clippy::disallowed_methods, reason = "terminal query; writes nothing")]
+        let err_tty = std::io::stderr().is_terminal();
         Ui {
             out_tty,
             out_color: out_tty && !no_color,
-            err_color: std::io::stderr().is_terminal() && !no_color,
+            err_color: err_tty && !no_color,
         }
     }
 
