@@ -568,13 +568,25 @@ fn mark_repo(t: &TempDir, marks: &[&str]) -> (PathBuf, Vec<String>) {
 /// Runs [`build_pair`] into `t/<out>` with the dirs of `sub`; returns what the
 /// base and new binaries print.
 fn pair_marks(t: &TempDir, repo: &Path, sub: &str, base: &str, out: &str) -> [String; 2] {
-    let (base, new) = build_pair(&PairSpec {
+    pair_marks_with(t, repo, sub, base, out, || {})
+}
+
+/// [`pair_marks`], calling `on_base_wait` if the base build waits for the lock.
+fn pair_marks_with(
+    t: &TempDir,
+    repo: &Path,
+    sub: &str,
+    base: &str,
+    out: &str,
+    on_base_wait: impl FnOnce(),
+) -> [String; 2] {
+    let spec = PairSpec {
         repo,
         base_rev: base,
         out_dir: &mk_out(t, out),
         sub,
-    })
-    .unwrap();
+    };
+    let (base, new) = build_pair_with(&spec, on_base_wait).unwrap();
     [base, new].map(|b| {
         let out = retry_busy(|| Command::new(&b).output(), BUSY_WAIT).unwrap();
         String::from_utf8(out.stdout).unwrap()
@@ -657,14 +669,22 @@ fn waiting_base_rebuilt() {
     let base_target = pair_targets(&repo, "x").1;
     let lock = open_lock(&base_target).unwrap();
     assert!(flock(&lock, libc::LOCK_EX).unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::scope(|s| {
-        let run = s.spawn(|| pair_marks(&t, &repo, "x", &shas[1], "out"));
-        let start = std::time::Instant::now();
-        while !t.path().join("out/navctl-new").exists() {
-            assert!(start.elapsed().as_secs() < 60 && !run.is_finished());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let run = s.spawn(|| {
+            let wait = || tx.send(()).unwrap();
+            pair_marks_with(&t, &repo, "x", &shas[1], "out", wait)
+        });
+        let waited = rx.recv_timeout(std::time::Duration::from_secs(60));
+        assert!(waited.is_ok(), "the run never waited for the base lock");
+        // The base checkout must happen under the lock, after the wait.
+        let early = std::fs::read_dir(t.path().join("out")).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("base-src-")
+        });
+        assert!(!early, "base checked out before taking the lock");
         let wt = Worktree::add(&repo, &mk_out(&t, "o").join("a"), &shas[0]).unwrap();
         build_navctl(&wt.dir, &base_target).unwrap();
         drop(lock);
