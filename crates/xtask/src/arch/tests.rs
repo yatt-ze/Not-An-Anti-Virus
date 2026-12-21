@@ -929,6 +929,10 @@ fn path_attr() {
         "#[cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
         "#[cfg_attr(unix, cfg_attr(all(), path = \"other.rs\"))]\nmod x;\n",
         "#[cfg_attr(unix, doc = \"x\", path = \"other.rs\")]\nmod x;\n",
+        "#[r#path = \"other.rs\"]\nmod x;\n",
+        "#[cfg_attr(unix, r#path = \"other.rs\")]\nmod x;\n",
+        "#[r#cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
+        "#[cfg_attr(unix, r#cfg_attr(all(), r#path = \"other.rs\"))]\nmod x;\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
@@ -940,6 +944,8 @@ fn path_attr() {
     for src in [
         "macro_rules! m { ($n:ident) => { #[path = \"o.inc\"] mod $n; } }\n",
         "macro_rules! m { ($n:ident) => { #[cfg_attr(unix, path = \"o.inc\")] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#path = \"o.inc\"] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#cfg_attr(unix, r#path = \"o.inc\")] mod $n; } }\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
@@ -947,8 +953,13 @@ fn path_attr() {
             "{src}"
         );
     }
-    let doc = "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n";
-    assert!(run_on(&[(TARGET, doc)]).is_empty());
+    for doc in [
+        "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#doc = \"x\"] mod $n {} } }\n",
+        "#[r#doc = \"x\"]\nmod x {}\n",
+    ] {
+        assert!(run_on(&[(TARGET, doc)]).is_empty(), "{doc}");
+    }
     // Only an attribute named `path` counts, not the word elsewhere.
     for src in [
         "#[cfg_attr(unix, doc = stringify!(path))]\nmod x;\n",

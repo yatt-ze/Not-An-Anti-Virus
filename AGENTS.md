@@ -91,8 +91,8 @@ All code follows these; `cargo xtask arch` checks the dependency rules.
   `rules::bundle`), and only `engine::scan`'s entry points pick a ruleset.
   `cargo xtask arch` enforces this (known exceptions, with reasons, are in
   its allowlist). It also rejects root and `rules/mod.rs` globs, naming
-  `crate::rules` itself, root paths lib.rs doesn't re-export, `#[path]`
-  (written plainly; #626), `include!`, bundle rules outside
+  `crate::rules` itself, root paths lib.rs doesn't re-export, `#[path]`,
+  `include!`, bundle rules outside
   `engine::target`, and rule-API helper use beyond `ScanContext`'s cache
   fields.
 - **Helpers find evidence, families judge it.** A matcher several families
