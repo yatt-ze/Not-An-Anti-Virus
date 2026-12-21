@@ -281,9 +281,10 @@ fn scan(w: &mut Walker, ts: TokenStream) {
             let mut leaves = Vec::new();
             i = use_tree(&toks, i + 1, &[], &mut leaves);
             for (segs, _, _, meta) in leaves {
-                match meta {
-                    true => w.record_prefix(&segs, at),
-                    false => w.record_use(&segs, at),
+                if meta {
+                    w.record_prefix(&segs, at);
+                } else {
+                    w.record_use(&segs, at);
                 }
             }
             continue;

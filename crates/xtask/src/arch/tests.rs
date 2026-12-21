@@ -433,13 +433,13 @@ fn macro_root_leaf() {
             Layer::Formats.rule()
         )]
     );
-    let glob = "macro_rules! m { () => { use crate::*; use crate::{$a}; } }\n";
+    let glob = "macro_rules! m { () => {\n    use crate::*;\n    use crate::{$a};\n} }\n";
     let got: Vec<_> = run_on(&[lib, (zip, glob)])
         .into_iter()
-        .map(|v| (v.target, v.rule))
+        .map(|v| (v.line, v.target, v.rule))
         .collect();
     let rule = "import crate-root items by name, not by glob";
-    assert_eq!(got, [("crate::*".to_string(), rule)]);
+    assert_eq!(got, [(2, "crate::*".to_string(), rule)]);
 }
 
 /// `as $name` in a macro body's use group is a rename, not another leaf.
