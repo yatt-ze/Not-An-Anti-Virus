@@ -1,3 +1,4 @@
+use super::rules_test::wrapped;
 use super::*;
 use nav_core::{BudgetLimit, CoverageGap, EvidenceConfidence, MatchedSignal, SignalCategory};
 use std::path::PathBuf;
