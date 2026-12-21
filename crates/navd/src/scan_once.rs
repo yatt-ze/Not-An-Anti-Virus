@@ -74,6 +74,11 @@ pub fn run(path: &Path, recursive: bool, json: bool) -> ExitCode {
     nav_core::exit_code(nav_core::for_target(&scan))
 }
 
+// Like the spellings below, budget_note and unreadable_note stay local to
+// this throwaway spike instrument rather than shared with navctl's. They
+// differ from navctl's in the `navd scan-once:` prefix, and budget_note
+// omits navctl's list of exhausted limits.
+
 /// The stderr partial-coverage warning for a budget stop, or `None` if the
 /// scan fit its budget (§11.12). Printed even when nothing was scanned.
 fn budget_note(scan: &TargetScan, path: &Path) -> Option<String> {
