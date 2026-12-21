@@ -4,13 +4,11 @@
 #![cfg(all(unix, debug_assertions))]
 
 use crate::common;
-use common::{err, is_root, lock, out, CommandOutputExt};
+use common::{err, is_root, lock, out, sha_hex, CommandOutputExt};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-use sha2::{Digest, Sha256};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MARKER: &str = "# Added by the NAV installer; navctl uninstall removes it";
@@ -51,13 +49,6 @@ impl Drop for Fx {
     }
 }
 
-fn sha256(p: &Path) -> String {
-    Sha256::digest(fs::read(p).unwrap())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 fn unlock(p: &Path) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -93,7 +84,7 @@ impl Fx {
         fs::create_dir_all(&fx.bin).unwrap();
         fs::create_dir_all(&fx.svc).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_navctl"), fx.navctl()).unwrap();
-        fx.write_receipt(&sha256(&fx.navctl()), Some(&fx.zshrc()));
+        fx.write_receipt(&sha_hex(&fs::read(fx.navctl()).unwrap()), Some(&fx.zshrc()));
         fs::write(
             fx.zshrc(),
             format!("alias ll='ls -l'\n{MARKER}\n{EXPORT}\nexport EDITOR=vi\n"),
@@ -529,7 +520,7 @@ fn local_symlinked() {
 #[test]
 fn no_path_edit() {
     let fx = Fx::new("noedit");
-    fx.write_receipt(&sha256(&fx.navctl()), None);
+    fx.write_receipt(&sha_hex(&fs::read(fx.navctl()).unwrap()), None);
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
     assert!(!out(&o).contains("PATH"), "{}", out(&o));
@@ -570,7 +561,7 @@ fn rc_outside_home() {
     let fx = Fx::new("outside");
     let rc = fx.root.join(".zshrc");
     fs::write(&rc, format!("{MARKER}\n{EXPORT}\n")).unwrap();
-    fx.write_receipt(&sha256(&fx.navctl()), Some(&rc));
+    fx.write_receipt(&sha_hex(&fs::read(fx.navctl()).unwrap()), Some(&rc));
     let o = fx.run();
     assert_eq!(o.status.code(), Some(0));
     assert!(!out(&o).contains("PATH"), "{}", out(&o));

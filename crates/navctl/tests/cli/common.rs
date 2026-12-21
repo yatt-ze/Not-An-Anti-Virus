@@ -34,6 +34,16 @@ impl CommandOutputExt for Command {
     }
 }
 
+/// Lowercase hex SHA-256 of `data`.
+#[cfg(debug_assertions)]
+pub(super) fn sha_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// `o`'s stdout as text.
 pub(super) fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
@@ -57,6 +67,7 @@ pub(super) fn is_root() -> bool {
 }
 
 /// Makes `p` read-only (0555).
+#[cfg(debug_assertions)]
 pub(super) fn lock(p: &Path) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o555)).unwrap();
 }

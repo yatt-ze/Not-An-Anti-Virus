@@ -5,13 +5,11 @@
 #![cfg(all(unix, debug_assertions))]
 
 use crate::common;
-use common::{err, is_root, lock, out, script, CommandOutputExt};
+use common::{err, is_root, lock, out, script, sha_hex, CommandOutputExt};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-use sha2::{Digest, Sha256};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NEW: &str = "9.9.9";
@@ -47,13 +45,6 @@ impl Drop for Fx {
         open_up(&self.root);
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn sha_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// What a managed install looked like before the run.
