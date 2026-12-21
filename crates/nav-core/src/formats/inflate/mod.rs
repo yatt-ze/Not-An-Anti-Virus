@@ -58,6 +58,8 @@ struct Work {
     blocks: usize,
     /// The stream stopped where [`Work::paid_cap`] alone was the binding limit.
     paid_stop: bool,
+    /// [`Work::paid_cap`] refused output or a block charge, binding or not.
+    paid_refused: bool,
 }
 
 /// A metered decode's work past input read (`output` plus block charges), the
@@ -68,6 +70,9 @@ pub(crate) struct Paid {
     pub(crate) work: usize,
     pub(crate) output: usize,
     pub(crate) capped: bool,
+    /// `max_paid` refused something, even where the output budget would
+    /// stop the next non-empty block anyway (so `capped` stays clear).
+    pub(crate) refused: bool,
 }
 
 impl Work {
@@ -78,6 +83,7 @@ impl Work {
             paid_cap: None,
             blocks: 0,
             paid_stop: false,
+            paid_refused: false,
         }
     }
 
@@ -100,16 +106,19 @@ impl Work {
         let over_cap = r.byte_pos().saturating_add(paid) > self.cap;
         if over_cap || self.paid_cap.is_some_and(|c| paid > c) {
             self.paid_stop = !over_cap && out.len() < self.budget;
+            self.paid_refused = !over_cap;
             return Err(InflateError::BudgetExceeded);
         }
         Ok(())
     }
 
     fn paid_report(&self, out: &Output) -> Paid {
+        debug_assert!(!self.paid_stop || self.paid_refused);
         Paid {
             work: self.paid(out),
             output: out.len(),
             capped: self.paid_stop,
+            refused: self.paid_refused,
         }
     }
 
@@ -366,6 +375,7 @@ fn inflate_blocks(
         // A block stops at `limit` with `BudgetExceeded`; below `budget` it is the paid cap.
         if result == Err(InflateError::BudgetExceeded) && limit < budget {
             work.paid_stop = true;
+            work.paid_refused = true;
         }
         result?;
         if final_block {

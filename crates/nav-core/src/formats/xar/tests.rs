@@ -2334,3 +2334,25 @@ fn short_comment_hides_data() {
         assert_eq!(a.files[0].offset, Some(200), "{opener}");
     }
 }
+
+/// `parse_metered` caps the TOC's work, block charges included, apart from
+/// `max_toc_bytes`; `parse` keeps the default policy for the same TOC.
+#[test]
+fn toc_work_limit() {
+    let toc = b"<?xml version=\"1.0\"?><xar><toc></toc></xar>";
+    let limits = XarLimits::default();
+    let n = limits.max_toc_bytes / inflate::BLOCK_WORK + 16;
+    let v = xar_from_zlib_toc(&padded_zlib(toc, n), 0);
+    let a = parse(&v, &limits).expect("xar");
+    assert!(a.is_complete(), "{:?}", a.halted);
+    assert!(a.toc_bytes > limits.max_toc_bytes);
+
+    let work = a.toc_bytes;
+    let (fits, capped) = parse_metered(&v, &limits, work).expect("xar");
+    assert!(fits.is_complete() && !capped);
+    assert_eq!(fits.toc_bytes, work);
+    let (short, capped) = parse_metered(&v, &limits, work - 1).expect("xar");
+    assert_eq!(short.halted, Some(XarHalt::TocTooLarge));
+    assert!(capped);
+    assert!(short.toc_bytes < work);
+}
