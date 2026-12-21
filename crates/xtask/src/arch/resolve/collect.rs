@@ -8,8 +8,8 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, Fields, ForeignItem, Item, ItemMod, Meta, Pat, Token, UseTree,
-    Visibility,
+    Attribute, Block, Expr, Fields, FnArg, ForeignItem, ImplItem, Item, ItemMod, Meta, Pat, Token,
+    TraitItem, UseTree, Visibility,
 };
 
 use super::tokens::{self, Parsed};
@@ -381,6 +381,35 @@ pub(super) fn conditional(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+}
+
+/// An impl item's attributes; empty for verbatim tokens.
+pub(super) fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
+    match i {
+        ImplItem::Const(x) => &x.attrs,
+        ImplItem::Fn(x) => &x.attrs,
+        ImplItem::Type(x) => &x.attrs,
+        ImplItem::Macro(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+/// A trait item's attributes; empty for verbatim tokens.
+pub(super) fn trait_item_attrs(i: &TraitItem) -> &[Attribute] {
+    match i {
+        TraitItem::Const(x) => &x.attrs,
+        TraitItem::Fn(x) => &x.attrs,
+        TraitItem::Type(x) => &x.attrs,
+        TraitItem::Macro(x) => &x.attrs,
+        _ => &[],
+    }
+}
+
+pub(super) fn fn_arg_attrs(a: &FnArg) -> &[Attribute] {
+    match a {
+        FnArg::Typed(t) => &t.attrs,
+        FnArg::Receiver(r) => &r.attrs,
+    }
 }
 
 /// A pattern's own outer attributes.
