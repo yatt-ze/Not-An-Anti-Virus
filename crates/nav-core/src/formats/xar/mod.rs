@@ -142,9 +142,10 @@ pub enum XarHalt {
     /// The TOC's byte range lies outside the data we hold (lying header, or a
     /// bounded read that stopped short).
     TocOutOfRange,
-    /// The TOC inflates to more than `max_toc_bytes` or exceeds inflate's
-    /// work cap or the caller's work limit ([`parse_metered`]); its declared size is ignored, as libxar ignores it. Not a
-    /// maliciousness finding on its own (§6.2).
+    /// The TOC inflates to more than `max_toc_bytes`, or its inflate passes
+    /// its work cap or the caller's work limit ([`parse_metered`]); its
+    /// declared size is ignored, as libxar ignores it. Not a maliciousness
+    /// finding on its own (§6.2).
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,

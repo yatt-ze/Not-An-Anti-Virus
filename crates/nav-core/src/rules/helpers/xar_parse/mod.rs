@@ -37,8 +37,9 @@ fn parse_charged(
     content: &[u8],
     limits: &xar::XarLimits,
 ) -> Option<xar::XarArchive> {
-    let (max_toc_bytes, lowered) = ctx.decode_cap(limits.max_toc_bytes);
+    // One allowance read for both caps.
     let (left, _) = ctx.decode_cap(usize::MAX);
+    let (max_toc_bytes, lowered) = (limits.max_toc_bytes.min(left), left < limits.max_toc_bytes);
     let limits = xar::XarLimits {
         max_toc_bytes,
         ..*limits
