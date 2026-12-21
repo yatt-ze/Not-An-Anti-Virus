@@ -1077,8 +1077,9 @@ fn spoofed_data_uri_prefix_is_scored() {
     // carrier claim doesn't match, so it's scored like any other payload.
     let payload = magic_prefixed_blob(b"\x1f\x8b", 2048);
     let encoded = wrap(&base64_encode(&payload), 76);
-    let content =
-        format!("P=\";base64,{encoded}\"\necho \"${{P#*,}}\" | base64 -d | gunzip | sh\n");
+    let content = format!(
+        "P=\"data:image/png;base64,{encoded}\"\necho \"${{P#*,}}\" | base64 -d | gunzip | sh\n"
+    );
     let ctx = make_ctx("dropper.sh", content.into_bytes());
     assert!(HighEntropyRule.evaluate(&ctx).unwrap().is_some());
 }
