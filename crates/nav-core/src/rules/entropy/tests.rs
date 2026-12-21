@@ -1,5 +1,4 @@
 use super::high_entropy_content::base64_run::next_base64_segment;
-use super::high_entropy_content::carrier::MAX_PEM_LINE_BYTES;
 use super::high_entropy_content::{
     region_weight, BASE64_PAYLOAD_WEIGHT, CONTAINER_BLOB_WEIGHT, EMBEDDED_BLOB_WEIGHT,
     ENTROPY_THRESHOLD, MIN_BASE64_RUN, PAYLOAD_CORROBORATING_WEIGHT, PAYLOAD_STRUCTURAL_WEIGHT,
@@ -7,6 +6,7 @@ use super::high_entropy_content::{
 };
 use super::*;
 use crate::engine::evaluate::Rule;
+use crate::formats::carrier::MAX_PEM_LINE_BYTES;
 use crate::formats::textclass::{classify_text, TextClass};
 use crate::formats::{macho, png};
 use crate::rules::helpers::entropy::{shannon_entropy, TextEntropy};
@@ -1077,8 +1077,9 @@ fn spoofed_data_uri_prefix_is_scored() {
     // carrier claim doesn't match, so it's scored like any other payload.
     let payload = magic_prefixed_blob(b"\x1f\x8b", 2048);
     let encoded = wrap(&base64_encode(&payload), 76);
-    let content =
-        format!("P=\";base64,{encoded}\"\necho \"${{P#*,}}\" | base64 -d | gunzip | sh\n");
+    let content = format!(
+        "P=\"data:image/png;base64,{encoded}\"\necho \"${{P#*,}}\" | base64 -d | gunzip | sh\n"
+    );
     let ctx = make_ctx("dropper.sh", content.into_bytes());
     assert!(HighEntropyRule.evaluate(&ctx).unwrap().is_some());
 }

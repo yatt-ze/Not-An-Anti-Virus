@@ -4,6 +4,7 @@ pub(crate) mod base64;
 pub(crate) mod budget;
 pub(crate) mod bytes;
 pub mod bzip2;
+pub(crate) mod carrier;
 pub mod cpio;
 pub mod decode;
 pub mod der_entitlements;

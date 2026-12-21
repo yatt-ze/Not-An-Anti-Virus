@@ -57,7 +57,7 @@ Each item has one class, by what changing it puts at risk.
 | MIN_BASE64_RUN | 1024 chars | nav-core/src/rules/entropy/high_entropy_content/mod.rs:61 | Shortest base64 payload run | Detection |
 | MIN_DECODED_BYTES | 768 B | nav-core/src/rules/entropy/high_entropy_content/mod.rs:65 | Shortest decoded run measured | Detection |
 | MIN_WRAPPED_LINE_LEN / MIN_FREEFORM_LINE_LEN | 16 / 48 | nav-core/src/rules/entropy/high_entropy_content/mod.rs:71, 77 | Wrap-merge line widths | Detection |
-| PEM_LOOKBACK_LINES / MAX_PEM_LINE_BYTES / MAX_MIME_LOOKBACK / CARRIER_MAGIC_PREFIX_BYTES | 8 / 1024 B / 64 B / 8 B | nav-core/src/rules/entropy/high_entropy_content/carrier.rs:5-61 | Entropy exemption lookbacks | Detection |
+| PEM_LOOKBACK_LINES / MAX_PEM_LINE_BYTES / MAX_MIME_LOOKBACK / CARRIER_MAGIC_PREFIX_BYTES | 8 / 1024 B / 64 B / 8 B | nav-core/src/formats/carrier.rs:7-63 | Entropy exemption lookbacks | Detection |
 | PATTERN_SPAN | 4096 B | nav-core/src/rules/helpers/text_scan/suspicious_strings/mod.rs:93 | Span of a multi-token pattern | Detection |
 | CONTEXT_LOOKBACK | 64 B | nav-core/src/rules/helpers/text_scan/suspicious_strings/mod.rs:97 | Pattern context lookback | Detection |
 | MAX_WALK_BACK / MAX_ASSIGNMENTS / MAX_PIPE_TOKENS / MAX_FORM_ARG | 256 B / 16 / 64 / 256 B | nav-core/src/rules/helpers/text_scan/suspicious_strings/shell.rs:51, 52, 179, 278 | Shell-command parsing bounds | Detection |
