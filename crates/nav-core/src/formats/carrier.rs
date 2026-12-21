@@ -16,8 +16,8 @@ const MAX_MIME_LOOKBACK: usize = 64;
 
 /// What a base64 run is claimed to carry, read once from the text before it:
 /// `;base64,` (a data URI) or a nearby `-----BEGIN ` line (PEM armor). Only
-/// a claim confirmed by the candidate's *decoded* bytes ([`Carrier::matches`])
-/// is actually skipped (§5.2) — a spoofed prefix matches nothing.
+/// a claim confirmed by the run's *decoded* bytes ([`Carrier::matches`])
+/// holds — a spoofed prefix matches nothing.
 pub(crate) enum Carrier {
     None,
     /// The mime type's expected magic bytes, or `None` for an unrecognized
@@ -58,8 +58,8 @@ impl Carrier {
     }
 }
 
-/// Bytes of decoded prefix needed to check any carrier's magic (the longest
-/// is 4 bytes) — enough regardless of which candidate settles the check.
+/// Decoded prefix bytes [`Carrier::matches`] needs to check any carrier's
+/// magic (the longest is 4 bytes).
 pub(crate) const CARRIER_MAGIC_PREFIX_BYTES: usize = 8;
 
 impl PemArmor {
