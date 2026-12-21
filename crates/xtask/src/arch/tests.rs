@@ -493,6 +493,33 @@ fn cond_reached_mask() {
     }
 }
 
+/// In a macro body parsed as statements, a `let` shadows calls after it
+/// and only inside that body; a `#[cfg(test)]` `let` binds nothing.
+#[test]
+fn macro_let_shadows() {
+    let glob = "use crate::engine::scan::*;\n";
+    let target = "crate::engine::scan::pick via crate::rules::default_ruleset";
+    let lines = |body: &str| -> Vec<usize> {
+        run_on(&[SCAN_PICK, (TARGET, &format!("{glob}{body}"))])
+            .into_iter()
+            .inspect(|v| assert_eq!((v.target.as_str(), v.rule), (target, PICKS)))
+            .map(|v| v.line)
+            .collect()
+    };
+    let after = "macro_rules! m { () => {\n    let pick = || ();\n    pick();\n} }\n";
+    assert_eq!(lines(after), Vec::<usize>::new());
+    let before = "macro_rules! m { () => {\n    pick();\n    let pick = || ();\n} }\n";
+    assert_eq!(lines(before), [3]);
+    let arms =
+        "macro_rules! m {\n    () => { let pick = || (); pick(); };\n    (x) => { pick(); };\n}\n";
+    assert_eq!(lines(arms), [4]);
+    let outer = "fn f() {\n    m! { let pick = || (); pick(); }\n    pick();\n}\n";
+    assert_eq!(lines(outer), [4]);
+    let test_let =
+        "macro_rules! m { () => {\n    #[cfg(test)] let pick = || ();\n    pick();\n} }\n";
+    assert_eq!(lines(test_let), [4]);
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {

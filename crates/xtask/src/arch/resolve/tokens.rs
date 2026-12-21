@@ -92,7 +92,7 @@ pub(super) fn body(w: &mut Walker, ts: TokenStream) {
                 })
                 .collect();
             let frame = w.local_frame(&items);
-            w.scoped_always(frame, |w| stmts.iter().for_each(|s| w.visit_stmt(s)));
+            w.scoped_always(frame, |w| w.stmts(&stmts));
         }
         Some(Parsed::File(file)) => {
             w.route = Route::Macro;
