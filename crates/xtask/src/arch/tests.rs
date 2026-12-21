@@ -485,6 +485,44 @@ fn test_closure_params() {
     assert!(!run("").is_empty());
 }
 
+/// A block module in test-only code (fn arg, `let`, statement macro,
+/// expression, arm, field, impl or trait item) adds no exported macro.
+#[test]
+fn test_block_modules() {
+    let module = "mod hidden { #[macro_export] macro_rules! pick { () => {} } }";
+    let forms = [
+        "fn f(ATTR_: [u8; { MOD 0 }]) {}",
+        "fn f() { ATTRlet _ = { MOD 0 }; }",
+        "fn f() { ATTRm! { MOD } }",
+        "fn f() { ATTR{ MOD } }",
+        "fn f() { match 0 { ATTR_ => { MOD } } }",
+        "struct S { ATTRx: [u8; { MOD 0 }] }",
+        "struct S; impl S { ATTRfn g() { MOD } }",
+        "trait T { ATTRfn g() { MOD } }",
+    ];
+    for form in forms {
+        let run = |attr: &str| {
+            let src = form.replace("ATTR", attr).replace("MOD", module) + "\n";
+            edges(&[
+                ("lib.rs", "pub use model::pick;\n"),
+                ("model/mod.rs", "pub fn pick() {}\n"),
+                ("formats/zip/mod.rs", "fn g() { crate::pick(); }\n"),
+                (TARGET, &src),
+            ])
+        };
+        assert!(run("#[cfg(test)] ").is_empty(), "{form}");
+        let control: Vec<_> = run("").into_iter().collect();
+        let [(target, rule)] = &control[..] else {
+            panic!("{form}: {control:?}");
+        };
+        assert!(
+            target.starts_with("crate::pick via crate::engine::target::hidden#"),
+            "{form}: {target}"
+        );
+        assert_eq!(*rule, Layer::Formats.rule(), "{form}");
+    }
+}
+
 /// A name an unconditional `use` reaches only through a `#[cfg]` item
 /// doesn't hide a glob's item of that name in its namespace.
 #[test]

@@ -25,6 +25,7 @@ pub(super) fn block_segment(m: &ItemMod) -> String {
 /// Collects the inline modules declared inside blocks or macro bodies of
 /// module `module`'s `items` (at any depth) into `mods`, each under its
 /// `block_segment` path. Macro bodies are parsed as `tokens::body` does.
+/// Skips the test-only code the walk skips.
 pub(super) fn block_modules(
     mods: &mut BTreeMap<Vec<String>, Frame>,
     module: &[String],
@@ -65,6 +66,43 @@ pub(super) fn block_modules(
             self.depth += 1;
             visit::visit_block(self, b);
             self.depth -= 1;
+        }
+        fn visit_impl_item(&mut self, i: &'a ImplItem) {
+            if !skipped(impl_item_attrs(i)) {
+                visit::visit_impl_item(self, i);
+            }
+        }
+        fn visit_trait_item(&mut self, i: &'a TraitItem) {
+            if !skipped(trait_item_attrs(i)) {
+                visit::visit_trait_item(self, i);
+            }
+        }
+        fn visit_field(&mut self, f: &'a syn::Field) {
+            if !skipped(&f.attrs) {
+                visit::visit_field(self, f);
+            }
+        }
+        fn visit_fn_arg(&mut self, a: &'a FnArg) {
+            if !skipped(fn_arg_attrs(a)) {
+                visit::visit_fn_arg(self, a);
+            }
+        }
+        fn visit_stmt(&mut self, s: &'a syn::Stmt) {
+            match s {
+                syn::Stmt::Local(l) if skipped(&l.attrs) => {}
+                syn::Stmt::Macro(m) if skipped(&m.attrs) => {}
+                _ => visit::visit_stmt(self, s),
+            }
+        }
+        fn visit_expr(&mut self, e: &'a Expr) {
+            if !skipped(expr_attrs(e)) {
+                visit::visit_expr(self, e);
+            }
+        }
+        fn visit_arm(&mut self, a: &'a syn::Arm) {
+            if !skipped(&a.attrs) {
+                visit::visit_arm(self, a);
+            }
         }
         fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
             for p in c.inputs.iter().filter(|p| !skipped(pat_attrs(p))) {
