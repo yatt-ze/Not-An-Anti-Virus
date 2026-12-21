@@ -97,6 +97,10 @@ pub struct ScanContext {
     pub(crate) zip_cache: OnceLock<Option<crate::rules::helpers::zip_inspection::ZipInspection>>,
     /// Memoized ZIP-format detection, shared by the same two rules.
     pub(crate) zip_format_cache: OnceLock<Option<bool>>,
+    /// Memoized xar parse at the default limits (§11.12, #507): the package
+    /// rules and revoked-code-signature share one TOC charge. `None` inside:
+    /// not a xar.
+    pub(crate) xar_cache: OnceLock<Option<crate::formats::xar::XarArchive>>,
     /// Memoized streaming pass shared by `suspicious-strings` and
     /// `high-entropy-content` (§11.12, #53). `None` inside: it doesn't apply.
     pub(crate) shared_stream_cache: OnceLock<Option<crate::rules::helpers::stream::SharedStream>>,
@@ -249,6 +253,7 @@ impl ScanContext {
             strings_cache: OnceLock::new(),
             macho_cache: OnceLock::new(),
             zip_cache: OnceLock::new(),
+            xar_cache: OnceLock::new(),
             zip_format_cache: OnceLock::new(),
             shared_stream_cache: OnceLock::new(),
             incomplete_rules: std::sync::Mutex::new(Vec::new()),
