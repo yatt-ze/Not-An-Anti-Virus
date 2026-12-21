@@ -408,6 +408,40 @@ fn macro_use_group() {
     assert!(run_on(&[(zip, &group("crate::model"))]).is_empty());
 }
 
+/// A `$a` leaf directly under the crate root names one root item, not a
+/// glob; its named siblings and a real root glob are still checked.
+#[test]
+fn macro_root_leaf() {
+    let lib = ("lib.rs", "pub mod engine;\npub use model::ScanResult;\n");
+    let zip = "formats/zip/mod.rs";
+    for src in [
+        "macro_rules! m { () => { use crate::{$a, ScanResult}; } }\n",
+        "macro_rules! m { () => { use $crate::{$a}; } }\n",
+        "macro_rules! m { () => { use super::super::{$a, ScanResult}; } }\n",
+    ] {
+        assert!(run_on(&[lib, (zip, src)]).is_empty(), "{src}");
+    }
+    let sibling = "macro_rules! m { () => { use crate::{$a, engine::context::ScanContext}; } }\n";
+    let got: Vec<_> = run_on(&[lib, (zip, sibling)])
+        .into_iter()
+        .map(|v| (v.target, v.rule))
+        .collect();
+    assert_eq!(
+        got,
+        [(
+            "crate::engine::context::ScanContext".to_string(),
+            Layer::Formats.rule()
+        )]
+    );
+    let glob = "macro_rules! m { () => {\n    use crate::*;\n    use crate::{$a};\n} }\n";
+    let got: Vec<_> = run_on(&[lib, (zip, glob)])
+        .into_iter()
+        .map(|v| (v.line, v.target, v.rule))
+        .collect();
+    let rule = "import crate-root items by name, not by glob";
+    assert_eq!(got, [(2, "crate::*".to_string(), rule)]);
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {
@@ -929,6 +963,10 @@ fn path_attr() {
         "#[cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
         "#[cfg_attr(unix, cfg_attr(all(), path = \"other.rs\"))]\nmod x;\n",
         "#[cfg_attr(unix, doc = \"x\", path = \"other.rs\")]\nmod x;\n",
+        "#[r#path = \"other.rs\"]\nmod x;\n",
+        "#[cfg_attr(unix, r#path = \"other.rs\")]\nmod x;\n",
+        "#[r#cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
+        "#[cfg_attr(unix, r#cfg_attr(all(), r#path = \"other.rs\"))]\nmod x;\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
@@ -940,6 +978,8 @@ fn path_attr() {
     for src in [
         "macro_rules! m { ($n:ident) => { #[path = \"o.inc\"] mod $n; } }\n",
         "macro_rules! m { ($n:ident) => { #[cfg_attr(unix, path = \"o.inc\")] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#path = \"o.inc\"] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#cfg_attr(unix, r#path = \"o.inc\")] mod $n; } }\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
@@ -947,8 +987,13 @@ fn path_attr() {
             "{src}"
         );
     }
-    let doc = "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n";
-    assert!(run_on(&[(TARGET, doc)]).is_empty());
+    for doc in [
+        "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#doc = \"x\"] mod $n {} } }\n",
+        "#[r#doc = \"x\"]\nmod x {}\n",
+    ] {
+        assert!(run_on(&[(TARGET, doc)]).is_empty(), "{doc}");
+    }
     // Only an attribute named `path` counts, not the word elsewhere.
     for src in [
         "#[cfg_attr(unix, doc = stringify!(path))]\nmod x;\n",

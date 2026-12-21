@@ -378,10 +378,15 @@ pub(super) fn conditional(attrs: &[Attribute]) -> bool {
 /// `#[path]` on a `mod`, directly or inside a (nested) `#[cfg_attr]`.
 pub(super) fn has_path_attr(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
-        a.path().is_ident("path")
-            || (a.path().is_ident("cfg_attr")
+        named(a, "path")
+            || (named(a, "cfg_attr")
                 && matches!(&a.meta, Meta::List(l) if cfg_attr_sets_path(l.tokens.clone())))
     })
+}
+
+/// Whether `a` is the one-segment attribute `name`, raw (`r#name`) or not.
+fn named(a: &Attribute, name: &str) -> bool {
+    a.path().get_ident().is_some_and(|i| i.unraw() == name)
 }
 
 /// Whether the attributes a `cfg_attr(pred, ..)` applies (`ts`, without the
@@ -397,8 +402,8 @@ fn cfg_attr_sets_path(ts: TokenStream) -> bool {
 /// `cfg_attr` that applies one.
 pub(super) fn sets_path(toks: &[TokenTree]) -> bool {
     match toks {
-        [TokenTree::Ident(i), TokenTree::Punct(p), ..] if i == "path" => p.as_char() == '=',
-        [TokenTree::Ident(i), TokenTree::Group(g), ..] if i == "cfg_attr" => {
+        [TokenTree::Ident(i), TokenTree::Punct(p), ..] if i.unraw() == "path" => p.as_char() == '=',
+        [TokenTree::Ident(i), TokenTree::Group(g), ..] if i.unraw() == "cfg_attr" => {
             cfg_attr_sets_path(g.stream())
         }
         _ => false,
