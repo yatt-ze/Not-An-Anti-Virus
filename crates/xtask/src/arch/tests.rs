@@ -442,6 +442,105 @@ fn macro_root_leaf() {
     assert_eq!(got, [(2, "crate::*".to_string(), rule)]);
 }
 
+/// A `#[cfg(test)]` closure parameter is test code: its type isn't
+/// checked and it binds nothing, also when destructured.
+#[test]
+fn test_closure_params() {
+    let ctx = "crate::engine::context::ScanContext";
+    let zip = "formats/zip/mod.rs";
+    let typed = |attr: &str| format!("fn f() {{ let _ = |{attr}_x: {ctx}| (); }}\n");
+    assert!(run_on(&[(zip, &typed("#[cfg(test)] "))]).is_empty());
+    assert_eq!(
+        edges(&[(zip, &typed(""))]),
+        [pair(ctx, Layer::Formats.rule())].into()
+    );
+    let glob = "use crate::engine::scan::*;\n";
+    let fwd = BTreeSet::from([pair(
+        "crate::engine::scan::pick via crate::rules::default_ruleset",
+        PICKS,
+    )]);
+    let tuple = |attr: &str| format!("{glob}fn f() {{ let _ = |{attr}(pick,)| pick(); }}\n");
+    assert_eq!(edges(&[SCAN_PICK, (TARGET, &tuple("#[cfg(test)] "))]), fwd);
+    assert!(edges(&[SCAN_PICK, (TARGET, &tuple(""))]).is_empty());
+    // Nor does it add a block module's exported macro to the crate root.
+    let hidden = |attr: &str| {
+        format!(
+            "fn f() {{ let _ = |{attr}_: [u8; {{ mod hidden {{ \
+             #[macro_export] macro_rules! pick {{ () => {{}} }} }} 0 }}]| (); }}\n"
+        )
+    };
+    let files = |attr: &str| {
+        [
+            ("lib.rs", "pub use model::pick;\n".to_string()),
+            ("model/mod.rs", "pub fn pick() {}\n".into()),
+            (zip, "fn g() { crate::pick(); }\n".into()),
+            (TARGET, hidden(attr)),
+        ]
+    };
+    let run = |attr: &str| {
+        let f = files(attr);
+        run_on(&f.iter().map(|(p, s)| (*p, s.as_str())).collect::<Vec<_>>())
+    };
+    assert!(run("#[cfg(test)] ").is_empty());
+    assert!(!run("").is_empty());
+}
+
+/// A name an unconditional `use` reaches only through a `#[cfg]` item
+/// doesn't hide a glob's item of that name in its namespace.
+#[test]
+fn cond_reached_mask() {
+    let src = |pick: &str, call: &str| {
+        format!(
+            "mod platform {{ pub mod pick {{}} {pick} pub fn pick() {{}} }}\n\
+             use self::platform::pick;\nuse crate::engine::scan::*;\nfn f() {{ {call}(); }}\n"
+        )
+    };
+    for (call, written) in [
+        ("pick", "crate::engine::scan::pick"),
+        ("self::pick", "crate::engine::target::pick"),
+    ] {
+        let linux = src("#[cfg(target_os = \"linux\")]", call);
+        let want = pair(
+            &format!("{written} via crate::rules::default_ruleset"),
+            PICKS,
+        );
+        assert_eq!(
+            edges(&[SCAN_PICK, (TARGET, &linux)]),
+            [want].into(),
+            "{call}"
+        );
+        let always = src("", call);
+        assert!(edges(&[SCAN_PICK, (TARGET, &always)]).is_empty(), "{call}");
+    }
+}
+
+/// In a macro body parsed as statements, a `let` shadows calls after it
+/// and only inside that body; a `#[cfg(test)]` `let` binds nothing.
+#[test]
+fn macro_let_shadows() {
+    let glob = "use crate::engine::scan::*;\n";
+    let target = "crate::engine::scan::pick via crate::rules::default_ruleset";
+    let lines = |body: &str| -> Vec<usize> {
+        run_on(&[SCAN_PICK, (TARGET, &format!("{glob}{body}"))])
+            .into_iter()
+            .inspect(|v| assert_eq!((v.target.as_str(), v.rule), (target, PICKS)))
+            .map(|v| v.line)
+            .collect()
+    };
+    let after = "macro_rules! m { () => {\n    let pick = || ();\n    pick();\n} }\n";
+    assert_eq!(lines(after), Vec::<usize>::new());
+    let before = "macro_rules! m { () => {\n    pick();\n    let pick = || ();\n} }\n";
+    assert_eq!(lines(before), [3]);
+    let arms =
+        "macro_rules! m {\n    () => { let pick = || (); pick(); };\n    (x) => { pick(); };\n}\n";
+    assert_eq!(lines(arms), [4]);
+    let outer = "fn f() {\n    m! { let pick = || (); pick(); }\n    pick();\n}\n";
+    assert_eq!(lines(outer), [4]);
+    let test_let =
+        "macro_rules! m { () => {\n    #[cfg(test)] let pick = || ();\n    pick();\n} }\n";
+    assert_eq!(lines(test_let), [4]);
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {

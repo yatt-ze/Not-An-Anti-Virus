@@ -8,7 +8,8 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, Fields, ForeignItem, Item, ItemMod, Meta, Token, UseTree, Visibility,
+    Attribute, Block, Expr, Fields, ForeignItem, Item, ItemMod, Meta, Pat, Token, UseTree,
+    Visibility,
 };
 
 use super::tokens::{self, Parsed};
@@ -64,6 +65,13 @@ pub(super) fn block_modules(
             self.depth += 1;
             visit::visit_block(self, b);
             self.depth -= 1;
+        }
+        fn visit_expr_closure(&mut self, c: &'a syn::ExprClosure) {
+            for p in c.inputs.iter().filter(|p| !skipped(pat_attrs(p))) {
+                self.visit_pat(p);
+            }
+            self.visit_return_type(&c.output);
+            self.visit_expr(&c.body);
         }
         fn visit_macro(&mut self, m: &'a syn::Macro) {
             let bodies = if m.path.is_ident("macro_rules") {
@@ -373,6 +381,28 @@ pub(super) fn conditional(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+}
+
+/// A pattern's own outer attributes.
+pub(super) fn pat_attrs(p: &Pat) -> &[Attribute] {
+    match p {
+        Pat::Ident(x) => &x.attrs,
+        Pat::Lit(x) => &x.attrs,
+        Pat::Macro(x) => &x.attrs,
+        Pat::Or(x) => &x.attrs,
+        Pat::Paren(x) => &x.attrs,
+        Pat::Path(x) => &x.attrs,
+        Pat::Range(x) => &x.attrs,
+        Pat::Reference(x) => &x.attrs,
+        Pat::Rest(x) => &x.attrs,
+        Pat::Slice(x) => &x.attrs,
+        Pat::Struct(x) => &x.attrs,
+        Pat::Tuple(x) => &x.attrs,
+        Pat::TupleStruct(x) => &x.attrs,
+        Pat::Type(x) => &x.attrs,
+        Pat::Wild(x) => &x.attrs,
+        _ => &[],
+    }
 }
 
 /// `#[path]` on a `mod`, directly or inside a (nested) `#[cfg_attr]`.
