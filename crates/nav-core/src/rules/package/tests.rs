@@ -1067,6 +1067,64 @@ fn the_scripts_read_back_is_capped_at_the_file_allowance() {
     assert!(c.bytes_read() + c.decoded_bytes() <= allowance);
 }
 
+/// A flat package through the whole default ruleset charges its TOC once,
+/// though three rules parse it (§11.12, #507).
+#[test]
+fn ruleset_charges_toc_once() {
+    let pkg = pkg_with_scripts(SCRIPT_DROPPER);
+    let path = crate::test_support::write_temp_file("pkg-toc-once", &pkg);
+    let c = ScanContext::load(&path);
+    let _ = std::fs::remove_file(&path);
+    let _ = scan_context(&c, &crate::rules::default_ruleset());
+    let toc = xar::parse(&pkg, &xar::XarLimits::default())
+        .unwrap()
+        .toc_bytes as u64;
+    assert!(toc > 0);
+    assert_eq!(c.decoded_bytes(), toc);
+}
+
+/// `pkg` as a file loaded under `allowance`.
+fn load_within(pkg: &[u8], allowance: u64) -> ScanContext {
+    let path = crate::test_support::write_temp_file("pkg-order", pkg);
+    let c = ScanContext::load_if(&path, allowance, |_| true).unwrap();
+    let _ = std::fs::remove_file(&path);
+    c
+}
+
+/// The script rule's result under `allowance`, alone and after
+/// `revoked-code-signature` (which parses the TOC first).
+fn script_both_orders(pkg: &[u8], allowance: u64) -> [String; 2] {
+    let alone = load_within(pkg, allowance);
+    let after = load_within(pkg, allowance);
+    let _ = crate::rules::codesign::RevokedSignatureRule.evaluate(&after);
+    [alone, after].map(|c| format!("{:?}", InstallerScriptRule.evaluate(&c)))
+}
+
+/// Near the allowance, the script rule's result no longer depends on
+/// whether another rule parsed the TOC first (§11.12, #507).
+#[test]
+fn script_result_ignores_order() {
+    let pkg = pkg_with_scripts(SCRIPT_DROPPER);
+    let toc = xar::parse(&pkg, &xar::XarLimits::default())
+        .unwrap()
+        .toc_bytes as u64;
+    let [alone, after] = script_both_orders(&pkg, pkg.len() as u64 + toc + 200);
+    assert!(alone.starts_with("Ok(Some("), "{alone}");
+    assert_eq!(alone, after);
+
+    // Control: an allowance too small for the TOC is a gap either way, and
+    // the scan keeps its byte-budget gap when the second rule reads the cache.
+    let small = pkg.len() as u64 + toc / 2;
+    let [alone, after] = script_both_orders(&pkg, small);
+    assert_eq!(alone, "Err(NotApplicable)");
+    assert_eq!(alone, after);
+    let c = load_within(&pkg, small);
+    let rules: Vec<Box<dyn Rule>> =
+        vec![Box::new(UnsignedPackageRule), Box::new(InstallerScriptRule)];
+    let scan = scan_context(&c, &rules);
+    assert!(scan.coverage_gaps.contains(&CoverageGap::ByteBudget));
+}
+
 #[test]
 fn a_stored_scripts_entry_charges_only_the_toc() {
     assert_eq!(entry_decoded(&pkg_with_scripts(b"echo hi\n")), 0);

@@ -1,11 +1,30 @@
 //! Allowance-aware xar parsing shared by the package and code-signing rules.
 
+use std::borrow::Cow;
+
 use crate::engine::context::ScanContext;
 use crate::formats::xar;
 
 /// [`xar::parse`] with the TOC capped at `ctx`'s allowance, its inflate
-/// work charged to `ctx`.
-pub(crate) fn parse_within(
+/// work charged to `ctx`. At the default `limits` the parse is made and
+/// charged once per scan and later calls share it (§11.12); other limits
+/// parse afresh.
+pub(crate) fn parse_within<'c>(
+    ctx: &'c ScanContext,
+    content: &[u8],
+    limits: &xar::XarLimits,
+) -> Option<Cow<'c, xar::XarArchive>> {
+    if *limits == xar::XarLimits::default() {
+        return ctx
+            .xar_cache
+            .get_or_init(|| parse_charged(ctx, content, limits))
+            .as_ref()
+            .map(Cow::Borrowed);
+    }
+    parse_charged(ctx, content, limits).map(Cow::Owned)
+}
+
+fn parse_charged(
     ctx: &ScanContext,
     content: &[u8],
     limits: &xar::XarLimits,
@@ -22,3 +41,6 @@ pub(crate) fn parse_within(
     }
     Some(archive)
 }
+
+#[cfg(test)]
+mod tests;
