@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use crate::engine::context::ScanContext;
 use crate::formats::xar;
 
-/// [`xar::parse`] of `ctx`'s own content with the TOC capped at `ctx`'s
-/// allowance, its inflate work charged to `ctx`. At the default `limits`
+/// [`xar::parse`] of `ctx`'s own content with the TOC's inflate work capped
+/// at `ctx`'s allowance and charged to `ctx`. At the default `limits`
 /// the parse is made and charged once per scan and later calls share it
 /// (§11.12); other limits parse and charge afresh every call.
 ///
@@ -38,13 +38,14 @@ fn parse_charged(
     limits: &xar::XarLimits,
 ) -> Option<xar::XarArchive> {
     let (max_toc_bytes, lowered) = ctx.decode_cap(limits.max_toc_bytes);
+    let (left, _) = ctx.decode_cap(usize::MAX);
     let limits = xar::XarLimits {
         max_toc_bytes,
         ..*limits
     };
-    let archive = xar::parse(content, &limits)?;
+    let (archive, work_capped) = xar::parse_metered(content, &limits, left)?;
     ctx.add_decoded(archive.toc_bytes);
-    if lowered && !archive.is_complete() {
+    if (lowered || work_capped) && !archive.is_complete() {
         ctx.note_allowance_hit();
     }
     Some(archive)

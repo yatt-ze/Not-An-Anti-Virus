@@ -1,4 +1,5 @@
 use super::*;
+use crate::formats::inflate;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn pkg() -> Vec<u8> {
@@ -119,4 +120,66 @@ fn custom_limits_bypass_cache() {
     let c = embedded(&body);
     assert!(!complete(&c, &tight));
     assert!(complete(&c, &default));
+}
+
+/// A valid package whose TOC inflate does `n` block charges of work on top
+/// of its output.
+fn padded(n: usize) -> Vec<u8> {
+    xar::xar_from_zlib_toc(
+        &xar::padded_zlib(b"<?xml version=\"1.0\"?><xar><toc></toc></xar>", n),
+        0,
+    )
+}
+
+/// `body` parsed through the helper with `left` of allowance: whether it
+/// came back complete.
+fn parse_with(body: &[u8], left: u64) -> (ScanContext, bool) {
+    let c = ScanContext {
+        allowance: AtomicU64::new(left),
+        ..embedded(body)
+    };
+    let complete = parse_within(
+        &c,
+        c.content.as_deref().unwrap(),
+        &xar::XarLimits::default(),
+    )
+    .unwrap()
+    .is_complete();
+    (c, complete)
+}
+
+/// The TOC's work, block charges included, stays within the allowance:
+/// one short of it halts and notes the hit, with output under the default
+/// TOC cap (the work limit alone) and under a lowered cap; exactly enough
+/// completes (§11.12).
+#[test]
+fn toc_work_within_allowance() {
+    let default = xar::XarLimits::default();
+    for n in [2, default.max_toc_bytes / inflate::BLOCK_WORK + 16] {
+        let body = padded(n);
+        let work = toc_work(&body);
+
+        let (c, complete) = parse_with(&body, work);
+        assert!(complete);
+        assert_eq!(c.decoded_bytes(), work);
+        assert_eq!(c.allowance_left(), 0);
+        assert!(!c.allowance_hit());
+
+        let left = work - 1;
+        let (c, complete) = parse_with(&body, left);
+        assert!(!complete);
+        assert!(c.allowance_hit());
+        assert!(c.decoded_bytes() <= left);
+        assert_eq!(c.allowance_left(), left - c.decoded_bytes());
+    }
+}
+
+/// With ample allowance a TOC whose block work exceeds `max_toc_bytes`
+/// still parses: the default TOC policy (§5.2) is unchanged.
+#[test]
+fn heavy_toc_with_ample_allowance() {
+    let body = padded(xar::XarLimits::default().max_toc_bytes / inflate::BLOCK_WORK + 16);
+    let (c, complete) = parse_with(&body, u64::MAX);
+    assert!(complete);
+    assert_eq!(c.decoded_bytes(), toc_work(&body));
 }
