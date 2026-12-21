@@ -25,7 +25,8 @@ pub(super) fn block_segment(m: &ItemMod) -> String {
 /// Collects the inline modules declared inside blocks or macro bodies of
 /// module `module`'s `items` (at any depth) into `mods`, each under its
 /// `block_segment` path. Macro bodies are parsed as `tokens::body` does.
-/// Skips the test-only code the walk skips.
+/// Skips the test-only code the walk skips: keep its `visit_*` skips in
+/// step with `walk.rs`'s.
 pub(super) fn block_modules(
     mods: &mut BTreeMap<Vec<String>, Frame>,
     module: &[String],
@@ -443,6 +444,7 @@ pub(super) fn trait_item_attrs(i: &TraitItem) -> &[Attribute] {
     }
 }
 
+/// A fn argument's attributes.
 pub(super) fn fn_arg_attrs(a: &FnArg) -> &[Attribute] {
     match a {
         FnArg::Typed(t) => &t.attrs,
