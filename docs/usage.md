@@ -27,7 +27,9 @@ Set these on the `sh` side of the pipe, where the script runs:
 
 | Variable | Effect |
 | --- | --- |
-| `NAV_VERSION=X.Y.Z` | Install that version (no leading `v`) instead of the latest release |
+| `NAV_VERSION=X.Y.Z` | Install that version (no leading `v`) instead of the latest release. On the nightly channel it can also name a nightly build |
+| `NAV_CHANNEL=nightly` | Follow the nightly channel, now and in later updates |
+| `NAV_CHANNEL=stable` | Go back to the latest stable release, even if it is older |
 | `NAV_INSTALL_DIR` | Install directory (default `$HOME/.local/bin`) |
 | `NAV_FORCE=1` | Replace a `navctl` the script did not install |
 | `NAV_MODIFY_PATH=1` | Add the install directory to `PATH` without asking |
@@ -37,6 +39,8 @@ Set these on the `sh` side of the pipe, where the script runs:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_VERSION=0.23.0 sh
 ```
+
+Without `NAV_CHANNEL`, a rerun keeps the channel of the `navctl` it replaces.
 
 The script never needs root. If the install directory is not on your `PATH`,
 it asks before adding it to `~/.zshrc` (or `~/.bash_profile` for bash), and
@@ -78,9 +82,7 @@ This puts `navctl` in `~/.cargo/bin`. A Homebrew tap is planned, not available.
   version stays. `navctl update --stable` goes back to stable releases; it
   never downgrades, and when you are on a newer nightly it prints the install
   command that goes back at once (`NAV_CHANNEL=stable`). The two options
-  can't be combined. With `--check` they report on that channel.
-  `install.sh` doesn't read `NAV_CHANNEL` yet; it will in the next change,
-  and both ship in the same release. Nightly builds get less testing than
+  can't be combined. With `--check` they report on that channel. Nightly builds get less testing than
   releases and may break.
 - `navctl uninstall` removes `navctl`, its install record, and the `PATH` line
   the script added (when nothing else is in that directory). If the `navd`

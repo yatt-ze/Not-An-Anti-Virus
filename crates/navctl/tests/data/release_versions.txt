@@ -1,0 +1,39 @@
+# Release versions as navctl and install.sh must both read them (§13).
+# "ok" lines are valid and in ascending order; "bad" lines are not valid;
+# "navctl" lines are valid for navctl only (install.sh takes 18 digits).
+ok 0.08.0
+ok 0.9.0
+ok 0.26.1
+ok 0.26.2-nightly.20261222
+ok 0.26.2-nightly.20261222.2
+ok 0.26.2-nightly.20261222.10
+ok 0.26.2-nightly.20261222.4294967295
+ok 0.26.2-nightly.20261223
+ok 0.26.2
+ok 0.27.0
+ok 0.100.0
+ok 999999999999999999.0.0
+navctl 1000000000000000000.0.0
+bad 1.2
+bad 1.2.3.4
+bad 1.2.3-nightly
+bad 1.2.3-nightly.
+bad 1.2.3-nightly.2026122
+bad 1.2.3-nightly.202612222
+bad 1.2.3-nightly.2026122a
+bad 1.2.3-nightly.20261322
+bad 1.2.3-nightly.20260022
+bad 1.2.3-nightly.20261200
+bad 1.2.3-nightly.99999999
+bad 1.2.3-nightly.20261222.
+bad 1.2.3-nightly.20261222.0
+bad 1.2.3-nightly.20261222.1
+bad 1.2.3-nightly.20261222.02
+bad 1.2.3-nightly.20261222.2.3
+bad 1.2.3-nightly.20261222.4294967296
+bad 1.2.3-nightly.20261222+x
+bad 1.2.3-x-nightly.20261222
+bad 1.2.3-beta.1
+bad 1.2.3+x
+bad v1.2.3
+bad 99999999999999999999.0.0
