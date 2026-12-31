@@ -4,11 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::lifecycle::{
-    acts_as_root, io_text, san, sha256_file, Failure, Receipt, ReceiptState, Who,
+    acts_as_root, io_text, san, sha256_file, Failure, Receipt, ReceiptState, RecordedChannel, Who,
 };
 
 use crate::shellquote::shell_word;
 
+use super::channel::Channel;
 use super::SCRIPT_URL;
 
 const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
@@ -17,14 +18,34 @@ const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 pub(super) struct Ctx {
     pub(super) who: Who,
     pub(super) exe: PathBuf,
+    /// The channel option this run was given, kept in every command it prints.
+    pub(super) flag: Option<Channel>,
+}
+
+/// The command that reruns `navctl update` by name (the install puts navctl
+/// on `PATH`), keeping `--check` and the channel option.
+fn rerun_cmd(check: bool, flag: Option<Channel>) -> String {
+    let check = if check { " --check" } else { "" };
+    let flag = flag.map_or(String::new(), |c| format!(" {}", c.flag()));
+    format!("navctl update{check}{flag}")
+}
+
+/// `NAV_CHANNEL=<channel> ` for an installer command line, or nothing.
+fn channel_env(channel: Option<Channel>) -> String {
+    channel.map_or(String::new(), |c| format!("NAV_CHANNEL={} ", c.name()))
+}
+
+/// The installer command that installs exactly `X.Y.Z`.
+pub(super) fn pinned_cmd(flag: Option<Channel>) -> String {
+    format!(
+        "curl -fsSL {SCRIPT_URL} | NAV_VERSION=X.Y.Z {}sh",
+        channel_env(flag)
+    )
 }
 
 impl Ctx {
-    /// The command that reruns this subcommand, by name: the install puts
-    /// navctl on `PATH`.
     pub(super) fn rerun(&self, check: bool) -> String {
-        let flag = if check { " --check" } else { "" };
-        format!("navctl update{flag}")
+        rerun_cmd(check, self.flag)
     }
 
     pub(super) fn install_dir_is_default(&self) -> bool {
@@ -36,6 +57,11 @@ impl Ctx {
 
     /// The install script one-liner, aimed at `dir` when it is not the default.
     pub(super) fn script_cmd(&self, dir: Option<&Path>, force: bool) -> String {
+        self.script_cmd_for(dir, force, self.flag)
+    }
+
+    /// `script_cmd` with `channel` as `NAV_CHANNEL`.
+    fn script_cmd_for(&self, dir: Option<&Path>, force: bool, channel: Option<Channel>) -> String {
         let mut env = String::new();
         if force {
             env.push_str("NAV_FORCE=1 ");
@@ -46,7 +72,23 @@ impl Ctx {
                 shell_word(&d.to_string_lossy())
             ));
         }
+        env.push_str(&channel_env(channel));
         format!("curl -fsSL {SCRIPT_URL} | {env}sh")
+    }
+
+    /// The refusal for a receipt whose channel this navctl doesn't know.
+    pub(super) fn unknown_channel(&self) -> Failure {
+        let dir = (!self.install_dir_is_default()).then(|| self.exe.parent().unwrap_or(&self.exe));
+        let mut f = Failure::new(
+            "the install receipt names a channel this navctl doesn't know",
+            "Nothing was changed. Reinstall on the stable channel with:",
+        )
+        .cmd(self.script_cmd_for(dir, false, Some(Channel::Stable)));
+        f.detail.push(
+            "To keep this copy, run navctl update --stable or navctl update --nightly instead."
+                .into(),
+        );
+        f
     }
 
     /// Reinstalling a managed copy in place.
@@ -79,7 +121,7 @@ impl Ctx {
     }
 }
 
-pub(super) fn resolve_ctx() -> Result<Ctx, Failure> {
+pub(super) fn resolve_ctx(check: bool, flag: Option<Channel>) -> Result<Ctx, Failure> {
     let exe_raw = std::env::current_exe().map_err(|e| {
         Failure::new(
             format!("cannot locate navctl: {}", san(&io_text(&e))),
@@ -92,12 +134,33 @@ pub(super) fn resolve_ctx() -> Result<Ctx, Failure> {
             "update must not run as root",
             "Nothing was changed. Run it as your normal user:",
         )
-        .cmd("navctl update".into()));
+        .cmd(rerun_cmd(check, flag)));
     }
     Ok(Ctx {
         who: Who::from_home()?,
         exe,
+        flag,
     })
+}
+
+/// The channel the receipt records, when it names the running binary;
+/// otherwise stable.
+pub(super) fn recorded_channel(ctx: &Ctx, state: &ReceiptState) -> RecordedChannel {
+    match state {
+        ReceiptState::Found(r) if Path::new(&r.binary_path) == ctx.exe => r.channel,
+        _ => RecordedChannel::Stable,
+    }
+}
+
+/// The channel this run follows: the option, else the receipt's. An unknown
+/// recorded channel is refused unless an option overrides it.
+pub(super) fn run_channel(ctx: &Ctx, state: &ReceiptState) -> Result<Channel, Failure> {
+    match (ctx.flag, recorded_channel(ctx, state)) {
+        (Some(c), _) => Ok(c),
+        (None, RecordedChannel::Stable) => Ok(Channel::Stable),
+        (None, RecordedChannel::Nightly) => Ok(Channel::Nightly),
+        (None, RecordedChannel::Unknown) => Err(ctx.unknown_channel()),
+    }
 }
 
 /// The managed install this run would replace.
@@ -136,7 +199,11 @@ fn require_managed<'a>(ctx: &Ctx, state: &'a ReceiptState) -> Result<Managed<'a>
                     ),
                     "Update that one with:",
                 )
-                .cmd(format!("{} update", ctx.who.shell_arg(other))));
+                .cmd(format!(
+                    "{} update{}",
+                    ctx.who.shell_arg(other),
+                    ctx.flag.map_or(String::new(), |c| format!(" {}", c.flag()))
+                )));
             }
             (
                 format!(

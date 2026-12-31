@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.138 (2026-12-31):** §8, §13: built the `navctl` half of the nightly channel (#661). `navctl update --nightly` and `--stable` choose the channel, and the receipt's `channel` remembers it; an unknown value is refused unless an option overrides it, and `uninstall` ignores it. The nightly channel reads the 30 newest releases from the GitHub API (4 MiB cap, drafts skipped, shape-checked) and offers the highest version, so a stable release or candidate sorts above its own nightlies. A switch with nothing newer rewrites only the receipt. The signer follows the version being installed, `nightly.yml@refs/heads/staging` for a nightly and `release.yml@refs/heads/main` otherwise. Every printed command keeps the option it was given. `install.sh` (`NAV_CHANNEL`) and `nightly.yml` are still to come.
+
+---
+
 **Changelog from v1.137 (2026-12-31):** §8, §13: designed the nightly channel (#661), not built yet. `staging` is published daily as a dated pre-release, `X.Y.Z-nightly.YYYYMMDD`, and `navctl update --nightly` or `NAV_CHANNEL=nightly` follows it. The channel is recorded in the receipt rather than derived from the installed version, since a newer stable release would otherwise drop a nightly user off it silently. The version decides which workflow must have signed the download, so a nightly can't pass as a stable release. A scheduled run dispatches the build on `staging`, because GitHub runs schedules from `main` and the attestation would name the wrong commit. The 7 newest nightlies are kept.
 
 ---

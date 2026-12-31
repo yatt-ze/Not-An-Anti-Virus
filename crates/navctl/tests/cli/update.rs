@@ -47,6 +47,23 @@ impl Drop for Fx {
     }
 }
 
+/// A receipt in install.sh's layout; `channel` is a raw JSON value.
+fn receipt_text(
+    version: &str,
+    bin: &Path,
+    sha: &str,
+    target: &str,
+    edit: Option<&Path>,
+    channel: Option<&str>,
+) -> String {
+    let edit = edit.map_or("null".to_string(), |p| format!("\"{}\"", p.display()));
+    let channel = channel.map_or(String::new(), |c| format!("  \"channel\": {c},\n"));
+    format!(
+        "{{\n  \"schema\": 1,\n  \"version\": \"{version}\",\n  \"target\": \"{target}\",\n  \"binary_path\": \"{}\",\n  \"binary_sha256\": \"{sha}\",\n{channel}  \"path_edit\": {edit}\n}}\n",
+        bin.display(),
+    )
+}
+
 /// What a managed install looked like before the run.
 struct Snapshot {
     bin: Vec<u8>,
@@ -88,15 +105,23 @@ impl Fx {
 
     /// Writes the receipt in install.sh's exact layout for `bin`.
     fn write_receipt(&self, bin: &Path, target: &str, edit: Option<&Path>) {
-        let edit = edit.map_or("null".to_string(), |p| format!("\"{}\"", p.display()));
+        self.write_receipt_as(bin, target, edit, VERSION, None);
+    }
+
+    /// `write_receipt` with a `version` and a raw JSON `channel` value.
+    fn write_receipt_as(
+        &self,
+        bin: &Path,
+        target: &str,
+        edit: Option<&Path>,
+        version: &str,
+        channel: Option<&str>,
+    ) {
         fs::create_dir_all(self.receipt().parent().unwrap()).unwrap();
+        let sha = sha_hex(&fs::read(bin).unwrap());
         fs::write(
             self.receipt(),
-            format!(
-                "{{\n  \"schema\": 1,\n  \"version\": \"{VERSION}\",\n  \"target\": \"{target}\",\n  \"binary_path\": \"{}\",\n  \"binary_sha256\": \"{}\",\n  \"path_edit\": {edit}\n}}\n",
-                bin.display(),
-                sha_hex(&fs::read(bin).unwrap()),
-            ),
+            receipt_text(version, bin, &sha, target, edit, channel),
         )
         .unwrap();
     }
@@ -167,7 +192,11 @@ esac"#,
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(self.navctl());
+        self.cmd_at(&self.navctl(), args)
+    }
+
+    fn cmd_at(&self, bin: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(bin);
         c.args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -176,6 +205,7 @@ esac"#,
                 format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.shims.display()),
             )
             .env("NAV_TEST_LATEST", NEW)
+            .env("NAV_TEST_RELEASES", self.root.join("releases.json"))
             .env(
                 "NAV_TEST_RELEASE_BASE",
                 format!("file://{}", self.rel.display()),
@@ -192,6 +222,10 @@ esac"#,
     fn assert_untouched(&self, before: &Snapshot) {
         assert_eq!(fs::read(self.navctl()).unwrap(), before.bin);
         assert_eq!(fs::read(self.receipt()).unwrap(), before.receipt);
+        self.assert_no_leftovers();
+    }
+
+    fn assert_no_leftovers(&self) {
         for (dir, only) in [
             (self.bin.clone(), "navctl"),
             (
@@ -428,7 +462,7 @@ fn check_json() {
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
-        format!("{{\"current\":\"{VERSION}\",\"latest\":\"{NEW}\",\"update_available\":true}}\n")
+        format!("{{\"current\":\"{VERSION}\",\"latest\":\"{NEW}\",\"update_available\":true,\"channel\":\"stable\"}}\n")
     );
     let o = fx
         .cmd(&["update", "--check", "--json"])
@@ -438,7 +472,7 @@ fn check_json() {
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(
         out(&o),
-        format!("{{\"current\":\"{VERSION}\",\"latest\":\"0.0.1\",\"update_available\":false}}\n")
+        format!("{{\"current\":\"{VERSION}\",\"latest\":\"0.0.1\",\"update_available\":false,\"channel\":\"stable\"}}\n")
     );
 }
 
@@ -883,7 +917,7 @@ fn check_drifted() {
         .unwrap();
     assert_eq!(
         out(&o),
-        format!("{{\"current\":\"{VERSION}\",\"latest\":\"{NEW}\",\"update_available\":true}}\n")
+        format!("{{\"current\":\"{VERSION}\",\"latest\":\"{NEW}\",\"update_available\":true,\"channel\":\"stable\"}}\n")
     );
 }
 
@@ -980,5 +1014,859 @@ fn check_bad_target() {
         format!(
             "navctl {NEW} is available (you have {VERSION})\nNothing was changed. Reinstall with: {SCRIPT}\n"
         )
+    );
+}
+
+// ---- channels (§8, §13, #661) ----
+
+const CUR: &str = "0.26.1";
+const N1: &str = "0.26.2-nightly.20261230";
+const N2: &str = "0.26.3-nightly.20270102";
+const OLD_NIGHT: &str = "0.26.1-nightly.20261201";
+const STABLE_ID: &str =
+    "https://github.com/yatt-ze/Not-An-Anti-Virus/.github/workflows/release.yml@refs/heads/main";
+const NIGHT_ID: &str =
+    "https://github.com/yatt-ze/Not-An-Anti-Virus/.github/workflows/nightly.yml@refs/heads/staging";
+const ATT_OK: &str = "Verified build attestation";
+const ATT_OLD: &str = "Only the checksum was checked (gh 2.50.0 is older than 2.102.0; install a newer one to also verify the build attestation)";
+const NIGHTLY: &str = "\"nightly\"";
+/// `1e400` is valid JSON that no number type holds.
+const UNKNOWN_CHANNELS: [&str; 5] = ["null", "5", "{}", "\"beta\"", "1e400"];
+
+fn script_with(env: &str) -> String {
+    format!("curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | {env}sh")
+}
+
+impl Fx {
+    /// A managed install running as `CUR`, with a raw JSON `channel`.
+    fn nx(name: &str, channel: Option<&str>) -> Fx {
+        let fx = Fx::new(name);
+        fx.write_receipt_as(&fx.navctl(), ARM, Some(&fx.zshrc()), CUR, channel);
+        fx
+    }
+
+    fn zshrc(&self) -> PathBuf {
+        self.home.join(".zshrc")
+    }
+
+    /// The release list the nightly channel reads.
+    fn offer(&self, tags: &[&str]) {
+        let items: Vec<String> = tags
+            .iter()
+            .map(|t| format!("{{\"tag_name\":\"v{t}\",\"draft\":false}}"))
+            .collect();
+        self.offer_raw(format!("[{}]", items.join(",")).as_bytes());
+    }
+
+    fn offer_raw(&self, body: &[u8]) {
+        fs::write(self.root.join("releases.json"), body).unwrap();
+    }
+
+    /// Runs navctl as version `cur`.
+    fn go(&self, args: &[&str], cur: &str) -> Output {
+        self.cmd(args)
+            .env("NAV_TEST_CURRENT", cur)
+            .output_retry()
+            .unwrap()
+    }
+
+    /// A `gh` that verifies only archives signed by `id`; it logs its calls.
+    fn gh_signer(&self, id: &str) {
+        script(
+            &self.shims.join("gh"),
+            &format!(
+                r#"case "$1" in
+--version) echo "gh version 2.102.0 (2026-01-01)";;
+auth) exit 0;;
+attestation) echo "$@" >> "{}"
+  case "$*" in *"--cert-identity {id}") exit 0;; *) exit 1;; esac;;
+esac"#,
+                self.root.join("gh.log").display()
+            ),
+        );
+    }
+
+    fn gh_log(&self) -> String {
+        fs::read_to_string(self.root.join("gh.log")).unwrap_or_default()
+    }
+
+    /// The text a good update prints.
+    fn installed(&self, from: &str, to: &str, attest: &str) -> String {
+        let asset = self.rel.join(format!("navctl-{to}-{ARM}.tar.gz"));
+        let mb = fs::metadata(asset).unwrap().len() as f64 / 1e6;
+        format!(
+            "Updating navctl {from} -> {to}\n\
+             \x20 - Downloaded ({mb:.1} MB)\n\
+             \x20 - Verified SHA-256 checksum\n\
+             \x20 - {attest}\n\
+             \x20 - Replaced ~/.local/bin/navctl\n\
+             \n\
+             Updated navctl {from} -> {to}\n"
+        )
+    }
+
+    /// The receipt must be exactly what an install of `version` writes now.
+    fn assert_receipt(&self, version: &str, channel: Option<&str>) {
+        let sha = sha_hex(&fs::read(self.navctl()).unwrap());
+        let want = receipt_text(
+            version,
+            &self.navctl(),
+            &sha,
+            ARM,
+            Some(&self.zshrc()),
+            channel,
+        );
+        assert_eq!(fs::read_to_string(self.receipt()).unwrap(), want);
+    }
+
+    /// Puts the real navctl back where the last update left a shell script,
+    /// and fixes only the receipt's hash, so the next run can update again.
+    fn again(&self) {
+        let old = sha_hex(&fs::read(self.navctl()).unwrap());
+        fs::copy(env!("CARGO_BIN_EXE_navctl"), self.navctl()).unwrap();
+        let new = sha_hex(&fs::read(self.navctl()).unwrap());
+        let text = fs::read_to_string(self.receipt()).unwrap();
+        assert!(text.contains(&old));
+        fs::write(self.receipt(), text.replace(&old, &new)).unwrap();
+    }
+
+    /// A copy of navctl outside `~/.local/bin`.
+    fn elsewhere(&self) -> PathBuf {
+        let dir = self.root.join("elsewhere");
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_navctl"), dir.join("navctl")).unwrap();
+        dir.join("navctl")
+    }
+}
+
+#[test]
+fn join_newer() {
+    let fx = Fx::nx("join-new", None);
+    fx.gh_signer(NIGHT_ID);
+    fx.release_with(N1, N1, None, &[]);
+    fx.offer(&["0.26.0", N1]);
+    let o = fx.go(&["update", "--nightly"], CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(out(&o), fx.installed(CUR, N1, ATT_OK));
+    assert_eq!(err(&o), "");
+    fx.assert_receipt(N1, Some(NIGHTLY));
+    fx.assert_no_leftovers();
+    assert!(fx
+        .gh_log()
+        .ends_with(&format!("--cert-identity {NIGHT_ID}\n")));
+}
+
+#[test]
+fn join_nothing() {
+    for (name, edit) in [("join-none", Some("zsh")), ("join-none-null", None)] {
+        let fx = Fx::nx(name, None);
+        let edit = edit.map(|_| fx.zshrc());
+        fx.write_receipt_as(&fx.navctl(), ARM, edit.as_deref(), CUR, None);
+        fx.offer(&[OLD_NIGHT]);
+        let bin = fs::read(fx.navctl()).unwrap();
+        let o = fx.go(&["update", "--nightly"], CUR);
+        assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+        assert_eq!(
+            out(&o),
+            format!(
+                "Switched to the nightly channel\n\
+                 navctl {CUR} stays installed; the newest on the nightly channel is {OLD_NIGHT}.\n\
+                 Later updates follow the nightly channel.\n"
+            )
+        );
+        assert_eq!(fs::read(fx.navctl()).unwrap(), bin);
+        let sha = sha_hex(&bin);
+        let want = receipt_text(CUR, &fx.navctl(), &sha, ARM, edit.as_deref(), Some(NIGHTLY));
+        assert_eq!(fs::read_to_string(fx.receipt()).unwrap(), want);
+        let mode = fs::metadata(fx.receipt()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fx.assert_no_leftovers();
+    }
+}
+
+impl Fx {
+    /// Runs as `cur` with `latest` as the stable channel's version.
+    fn go_stable(&self, args: &[&str], cur: &str, latest: &str) -> Output {
+        self.cmd(args)
+            .env("NAV_TEST_CURRENT", cur)
+            .env("NAV_TEST_LATEST", latest)
+            .output_retry()
+            .unwrap()
+    }
+}
+
+#[test]
+fn leave_nothing() {
+    let fx = Fx::nx("leave-none", Some(NIGHTLY));
+    let bin = fs::read(fx.navctl()).unwrap();
+    let o = fx.go_stable(&["update", "--stable"], CUR, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(
+        out(&o),
+        format!(
+            "Switched to stable releases\n\
+             navctl {CUR} stays installed; the latest stable release is {CUR}.\n\
+             Later updates follow stable releases.\n"
+        )
+    );
+    assert_eq!(fs::read(fx.navctl()).unwrap(), bin);
+    fx.assert_receipt(CUR, None);
+    fx.assert_no_leftovers();
+}
+
+#[test]
+fn leave_older() {
+    let fx = Fx::nx("leave-old", Some(NIGHTLY));
+    fx.write_receipt_as(&fx.navctl(), ARM, Some(&fx.zshrc()), N1, Some(NIGHTLY));
+    let o = fx.go_stable(&["update", "--stable"], N1, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(
+        out(&o),
+        format!(
+            "Switched to stable releases\n\
+             navctl {N1} stays installed; the latest stable release is {CUR}.\n\
+             Later updates follow stable releases.\n\
+             To go back to the latest stable release now, run: {}\n",
+            script_with("NAV_CHANNEL=stable ")
+        )
+    );
+    fx.assert_receipt(N1, None);
+    // Asked again, it still says how to go back.
+    let before = fx.snapshot();
+    let o = fx.go_stable(&["update", "--stable"], N1, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {N1} is newer than the latest release ({CUR}).\n{}",
+            go_back()
+        )
+    );
+    fx.assert_untouched(&before);
+}
+
+fn go_back() -> String {
+    format!(
+        "To go back to the latest stable release now, run: {}\n",
+        script_with("NAV_CHANNEL=stable ")
+    )
+}
+
+/// `--check` for a switch names the real versions and writes nothing.
+#[test]
+fn check_switch() {
+    let fx = Fx::nx("check-switch", Some(NIGHTLY));
+    fx.write_receipt_as(&fx.navctl(), ARM, Some(&fx.zshrc()), N1, Some(NIGHTLY));
+    let before = fx.snapshot();
+    let o = fx.go_stable(&["update", "--check", "--stable"], N1, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {N1} is newer than the latest release ({CUR}).\n\
+             To switch to stable releases, run: navctl update --stable\n{}",
+            go_back()
+        )
+    );
+    fx.assert_untouched(&before);
+
+    let fx = Fx::nx("check-switch-same", Some(NIGHTLY));
+    let before = fx.snapshot();
+    let o = fx.go_stable(&["update", "--check", "--stable"], CUR, CUR);
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {CUR} is already up to date.\n\
+             To switch to stable releases, run: navctl update --stable\n"
+        )
+    );
+    fx.assert_untouched(&before);
+}
+
+#[test]
+fn leave_newer() {
+    let fx = Fx::nx("leave-new", Some(NIGHTLY));
+    fx.write_receipt_as(&fx.navctl(), ARM, Some(&fx.zshrc()), N1, Some(NIGHTLY));
+    fx.gh_signer(STABLE_ID);
+    fx.release_with("0.26.2", "0.26.2", None, &[]);
+    let o = fx.go_stable(&["update", "--stable"], N1, "0.26.2");
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(out(&o), fx.installed(N1, "0.26.2", ATT_OK));
+    fx.assert_receipt("0.26.2", None);
+    assert!(fx
+        .gh_log()
+        .ends_with(&format!("--cert-identity {STABLE_ID}\n")));
+}
+
+#[test]
+fn plain_recorded() {
+    let fx = Fx::nx("plain-rec", Some(NIGHTLY));
+    fx.release_with(N1, N1, None, &[]);
+    // The stable lookup says 9.9.9; the recorded channel decides.
+    fx.offer(&[N1]);
+    let o = fx.go(&["update"], CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(out(&o), fx.installed(CUR, N1, ATT_OLD));
+    fx.assert_receipt(N1, Some(NIGHTLY));
+}
+
+#[test]
+fn plain_nothing() {
+    let fx = Fx::nx("plain-none", Some(NIGHTLY));
+    let before = fx.snapshot();
+    for (tag, want) in [
+        (
+            CUR,
+            format!("navctl {CUR} is already up to date on the nightly channel.\n"),
+        ),
+        (
+            "0.26.0",
+            format!("navctl {CUR} is newer than the nightly channel's newest (0.26.0).\n"),
+        ),
+    ] {
+        fx.offer(&[tag]);
+        let o = fx.go(&["update"], CUR);
+        assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+        assert_eq!(out(&o), want);
+        fx.assert_untouched(&before);
+    }
+}
+
+/// A nightly user is offered a newer stable release, then a newer nightly;
+/// the channel and the signer follow the version each time.
+#[test]
+fn nightly_chain() {
+    let fx = Fx::nx("chain", Some(NIGHTLY));
+    fx.gh("2.102.0", 0, 0);
+    fx.release_with("0.26.2", "0.26.2", None, &[]);
+    fx.offer(&[N1, "0.26.2"]);
+    let o = fx.go(&["update"], CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(out(&o), fx.installed(CUR, "0.26.2", ATT_OK));
+    fx.assert_receipt("0.26.2", Some(NIGHTLY));
+    assert!(fx
+        .gh_log()
+        .ends_with(&format!("--cert-identity {STABLE_ID}\n")));
+
+    fx.again();
+    fx.release_with(N2, N2, None, &[]);
+    fx.offer(&["0.26.2", N2]);
+    let o = fx.go(&["update"], "0.26.2");
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(out(&o), fx.installed("0.26.2", N2, ATT_OK));
+    fx.assert_receipt(N2, Some(NIGHTLY));
+    assert!(fx
+        .gh_log()
+        .ends_with(&format!("--cert-identity {NIGHT_ID}\n")));
+}
+
+/// `--stable` over a newer nightly changes only the receipt.
+#[test]
+fn leave_chain() {
+    let fx = Fx::nx("leave-chain", None);
+    fx.release_with(N1, N1, None, &[]);
+    fx.offer(&[N1]);
+    assert_eq!(fx.go(&["update", "--nightly"], CUR).status.code(), Some(0));
+    fx.again();
+    let real = fs::read(env!("CARGO_BIN_EXE_navctl")).unwrap();
+    let o = fx.go_stable(&["update", "--stable"], N1, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert!(
+        out(&o).starts_with("Switched to stable releases\n"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(fs::read(fx.navctl()).unwrap(), real);
+    fx.assert_receipt(N1, None);
+}
+
+#[test]
+fn check_writes_nothing() {
+    let fx = Fx::nx("check-flags", None);
+    fx.offer(&[N1]);
+    let before = fx.snapshot();
+    let o = fx.go(&["update", "--check", "--nightly"], CUR);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {N1} is available (you have {CUR})\nUpdate with: navctl update --nightly\n"
+        )
+    );
+    fx.assert_untouched(&before);
+    let o = fx.go_stable(&["update", "--check", "--stable"], CUR, "0.26.2");
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl 0.26.2 is available (you have {CUR})\nUpdate with: navctl update --stable\n"
+        )
+    );
+    fx.assert_untouched(&before);
+    let o = fx.go(&["update", "--check", "--nightly"], N1);
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {N1} is already up to date on the nightly channel.\n\
+             To switch to the nightly channel, run: navctl update --nightly\n"
+        )
+    );
+    fx.assert_untouched(&before);
+}
+
+/// A copy `update` would refuse is told how to replace it, not to switch.
+#[test]
+fn check_switch_unmanaged() {
+    let fx = Fx::nx("check-switch-un", None);
+    fx.offer(&[N1]);
+    fs::remove_file(fx.receipt()).unwrap();
+    let o = fx.go(&["update", "--check", "--nightly"], N1);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        out(&o),
+        format!(
+            "navctl {N1} is already up to date on the nightly channel.\n\
+             Replace it with the latest release: {}\n",
+            script_with("NAV_FORCE=1 NAV_CHANNEL=nightly ")
+        )
+    );
+    // The installer would refuse the plain go-back command too.
+    let o = fx.go_stable(&["update", "--check", "--stable"], N1, CUR);
+    assert_eq!(
+        out(&o),
+        format!("navctl {N1} is newer than the latest release ({CUR}).\n")
+    );
+}
+
+#[test]
+fn check_json_channel() {
+    let fx = Fx::nx("json-chan", None);
+    fx.offer(&[N1]);
+    let o = fx.go(&["update", "--check", "--json", "--nightly"], CUR);
+    assert_eq!(
+        out(&o),
+        format!("{{\"current\":\"{CUR}\",\"latest\":\"{N1}\",\"update_available\":true,\"channel\":\"nightly\"}}\n")
+    );
+    fx.write_receipt_as(&fx.navctl(), ARM, None, CUR, Some(NIGHTLY));
+    let o = fx.go(&["update", "--check", "--json"], CUR);
+    assert_eq!(
+        out(&o),
+        format!("{{\"current\":\"{CUR}\",\"latest\":\"{N1}\",\"update_available\":true,\"channel\":\"nightly\"}}\n")
+    );
+    // A receipt for another binary doesn't decide the channel.
+    let other = fx.elsewhere();
+    let o = fx
+        .cmd_at(&other, &["update", "--check", "--json"])
+        .env("NAV_TEST_CURRENT", CUR)
+        .output_retry()
+        .unwrap();
+    assert_eq!(
+        out(&o),
+        format!("{{\"current\":\"{CUR}\",\"latest\":\"{NEW}\",\"update_available\":true,\"channel\":\"stable\"}}\n")
+    );
+}
+
+#[test]
+fn both_flags() {
+    let fx = Fx::nx("both", None);
+    let o = fx.go(&["update", "--nightly", "--stable"], CUR);
+    assert_eq!(o.status.code(), Some(4));
+    assert_eq!(out(&o), "");
+    assert!(err(&o).contains("cannot be used with"), "{}", err(&o));
+}
+
+#[test]
+fn switch_refused() {
+    for what in ["hash", "target"] {
+        let fx = Fx::nx(&format!("refused-{what}"), None);
+        fx.offer(&[OLD_NIGHT]);
+        let want = if what == "hash" {
+            let mut data = fs::read(fx.navctl()).unwrap();
+            data.push(0);
+            fs::write(fx.navctl(), data).unwrap();
+            format!(
+                "error: ~/.local/bin/navctl was modified since it was installed\n\
+                 Nothing was changed. Reinstall it with: {}\n",
+                script_with("NAV_CHANNEL=nightly ")
+            )
+        } else {
+            fx.write_receipt_as(&fx.navctl(), "riscv64-apple-darwin", None, CUR, None);
+            format!(
+                "error: the install receipt names an unsupported target (riscv64-apple-darwin)\n\
+                 Nothing was changed. Reinstall with: {}\n",
+                script_with("NAV_CHANNEL=nightly ")
+            )
+        };
+        let before = fx.snapshot();
+        let o = fx.go(&["update", "--nightly"], CUR);
+        assert_eq!(o.status.code(), Some(4), "{what}: {}", out(&o));
+        assert_eq!(err(&o), want);
+        fx.assert_untouched(&before);
+    }
+}
+
+#[test]
+fn switch_failures() {
+    let fx = Fx::nx("switch-fail", None);
+    fx.offer(&[N1]);
+    // No archive for the offered nightly.
+    fx.refused_with(
+        &["update", "--nightly"],
+        &format!(
+            "error: could not download navctl-{N1}-{ARM}.tar.gz\n\
+             Nothing was changed. Check your connection, then run: navctl update --nightly\n"
+        ),
+    );
+    // An archive whose attestation is not the nightly workflow's.
+    fx.gh_signer(STABLE_ID);
+    fx.release_with(N1, N1, None, &[]);
+    fx.refused_with(
+        &["update", "--nightly"],
+        &format!(
+            "error: could not verify the build attestation for navctl-{N1}-{ARM}.tar.gz\n\
+             Nothing was changed. Check gh auth status and your network, then try again; if it keeps failing, report it at: {REPORT}\n"
+        ),
+    );
+    assert!(fx
+        .gh_log()
+        .ends_with(&format!("--cert-identity {NIGHT_ID}\n")));
+}
+
+impl Fx {
+    /// Runs as `CUR`, expecting exit 4 with exactly `want` on stderr and
+    /// nothing changed.
+    fn refused_with(&self, args: &[&str], want: &str) {
+        let before = self.snapshot();
+        let o = self.go(args, CUR);
+        assert_eq!(o.status.code(), Some(4), "stdout: {}", out(&o));
+        assert_eq!(err(&o), want);
+        self.assert_untouched(&before);
+    }
+}
+
+#[test]
+fn signer_other_way() {
+    let fx = Fx::nx("signer-other", Some(NIGHTLY));
+    fx.gh_signer(NIGHT_ID);
+    fx.release_with("0.26.2", "0.26.2", None, &[]);
+    fx.offer(&["0.26.2"]);
+    fx.refused_with(
+        &["update"],
+        &format!(
+            "error: could not verify the build attestation for navctl-0.26.2-{ARM}.tar.gz\n\
+             Nothing was changed. Check gh auth status and your network, then try again; if it keeps failing, report it at: {REPORT}\n"
+        ),
+    );
+    assert!(fx
+        .gh_log()
+        .ends_with(&format!("--cert-identity {STABLE_ID}\n")));
+}
+
+#[test]
+fn gh_nightly_skipped() {
+    let fx = Fx::new("gh-night");
+    fx.gh("2.103.0-nightly.20261222", 0, 1);
+    fx.release();
+    let o = fx.update();
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert!(
+        out(&o).contains("  - Only the checksum was checked (install a stable gh 2.102.0+ to also verify the build attestation)\n"),
+        "{}",
+        out(&o)
+    );
+}
+
+const UNKNOWN_MSG: &str = "error: the install receipt names a channel this navctl doesn't know\n  To keep this copy, run navctl update --stable or navctl update --nightly instead.\n";
+
+#[test]
+fn unknown_channel() {
+    for (i, raw) in UNKNOWN_CHANNELS.iter().enumerate() {
+        let fx = Fx::nx(&format!("unknown-{i}"), Some(raw));
+        fx.offer(&[N1]);
+        let want = format!(
+            "{UNKNOWN_MSG}Nothing was changed. Reinstall on the stable channel with: {}\n",
+            script_with("NAV_CHANNEL=stable ")
+        );
+        for args in [
+            &["update"][..],
+            &["update", "--check"],
+            &["update", "--check", "--json"],
+        ] {
+            let before = fx.snapshot();
+            let o = fx.go(args, CUR);
+            assert_eq!(o.status.code(), Some(4), "{raw} {args:?}");
+            assert_eq!(out(&o), "");
+            assert_eq!(err(&o), want, "{raw} {args:?}");
+            fx.assert_untouched(&before);
+        }
+        // An option overrides it.
+        let o = fx.go(&["update", "--check", "--nightly"], CUR);
+        assert_eq!(o.status.code(), Some(0), "{raw}");
+        assert_eq!(
+            out(&o),
+            format!(
+                "navctl {N1} is available (you have {CUR})\nUpdate with: navctl update --nightly\n"
+            )
+        );
+    }
+}
+
+/// NAV never writes `"stable"`, but it is a channel it knows.
+#[test]
+fn explicit_stable() {
+    let fx = Fx::nx("explicit-stable", Some("\"stable\""));
+    let o = fx.go_stable(&["update", "--check", "--json"], CUR, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert!(out(&o).contains("\"channel\":\"stable\""), "{}", out(&o));
+}
+
+/// `uninstall` ignores the channel field, whatever it holds.
+#[test]
+fn unknown_uninstall() {
+    for (i, raw) in UNKNOWN_CHANNELS.iter().enumerate() {
+        let fx = Fx::nx(&format!("unknown-un-{i}"), Some(raw));
+        let o = Command::new(fx.navctl())
+            .arg("uninstall")
+            .env_clear()
+            .env("HOME", &fx.home)
+            .env("NAV_TEST_SERVICE_ROOT", fx.root.join("svc"))
+            .output_retry()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{raw}: {}", err(&o));
+        assert!(!fx.navctl().exists() && !fx.receipt().exists(), "{raw}");
+    }
+}
+
+#[test]
+fn unknown_to_stable() {
+    let fx = Fx::nx("unknown-stable", Some("null"));
+    let o = fx.go_stable(&["update", "--stable"], CUR, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert!(
+        out(&o).starts_with("Switched to stable releases\n"),
+        "{}",
+        out(&o)
+    );
+    fx.assert_receipt(CUR, None);
+    let o = fx.go_stable(&["update", "--check"], CUR, CUR);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(out(&o), format!("navctl {CUR} is already up to date.\n"));
+}
+
+#[test]
+fn api_replies() {
+    let big = format!("[{}]", " ".repeat(5 * 1024 * 1024));
+    let lookup = "error: could not look up releases on GitHub (it limits lookups to 60 an hour)\n\
+        Nothing was changed. Check your connection, wait a while if it keeps failing, then run: navctl update --nightly\n";
+    let none = "error: GitHub lists no release this navctl can use\nNothing was changed. Try again later.\n";
+    let cases: [(&str, &str, &str); 7] = [
+        ("draft", r#"[{"tag_name":"v0.26.2-nightly.20261230","draft":true}]"#, none),
+        ("tags", r#"[{"tag_name":"0.26.2"},{"tag_name":"v0.26.2-beta.1"},{"tag_name":"v1.2"},{}]"#, none),
+        ("empty", "[]", none),
+        ("json", "{", "error: GitHub's release list could not be read\nNothing was changed. Try again later.\n"),
+        ("object", r#"{"tag_name":"v0.26.2"}"#, "error: GitHub's release list could not be read\nNothing was changed. Try again later.\n"),
+        ("big", &big, "error: GitHub's release list is too large\nNothing was changed. Try again later.\n"),
+        ("gone", "", lookup),
+    ];
+    for (name, body, want) in cases {
+        let fx = Fx::nx(&format!("api-{name}"), None);
+        if name == "gone" {
+            let _ = fs::remove_file(fx.root.join("releases.json"));
+        } else {
+            fx.offer_raw(body.as_bytes());
+        }
+        fx.refused_with(&["update", "--nightly"], want);
+    }
+}
+
+#[test]
+fn drafts_skipped() {
+    let fx = Fx::nx("drafts", None);
+    fx.offer_raw(
+        format!("[{{\"tag_name\":\"v{N2}\",\"draft\":true}},{{\"tag_name\":\"v{N1}\",\"draft\":false}}]")
+            .as_bytes(),
+    );
+    let o = fx.go(&["update", "--check", "--nightly"], CUR);
+    assert!(
+        out(&o).starts_with(&format!("navctl {N1} is available")),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn hint_root() {
+    let fx = Fx::nx("hint-root", None);
+    fx.offer(&[N1]);
+    for (args, tail) in [
+        (&["update", "--nightly"][..], "navctl update --nightly"),
+        (&["update", "--stable"], "navctl update --stable"),
+        (
+            &["update", "--check", "--nightly"],
+            "navctl update --check --nightly",
+        ),
+        (
+            &["update", "--check", "--stable"],
+            "navctl update --check --stable",
+        ),
+        (&["update", "--check"], "navctl update --check"),
+        (&["update"], "navctl update"),
+    ] {
+        let o = fx
+            .cmd(args)
+            .env("NAV_TEST_ROOT", "1")
+            .output_retry()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(4));
+        assert_eq!(
+            err(&o),
+            format!(
+                "error: update must not run as root\n\
+                 Nothing was changed. Run it as your normal user: {tail}\n"
+            ),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn hint_other_copy() {
+    let fx = Fx::nx("hint-other", None);
+    fx.offer(&[N1]);
+    let other = fx.elsewhere();
+    for (flag, tail) in [("--nightly", " --nightly"), ("--stable", " --stable")] {
+        let o = fx
+            .cmd_at(&other, &["update", flag])
+            .env("NAV_TEST_CURRENT", CUR)
+            .output_retry()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(4));
+        assert_eq!(
+            err(&o),
+            format!(
+                "error: this navctl isn't the one the NAV installer manages (~/.local/bin/navctl)\n\
+                 Update that one with: ~/.local/bin/navctl update{tail}\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn hint_receipt() {
+    for (flag, env) in [
+        ("--nightly", "NAV_CHANNEL=nightly "),
+        ("--stable", "NAV_CHANNEL=stable "),
+    ] {
+        let fx = Fx::nx("hint-rcpt", None);
+        fx.offer(&[N1]);
+        let force = script_with(&format!("NAV_FORCE=1 {env}"));
+        fs::remove_file(fx.receipt()).unwrap();
+        let o = fx.go_stable(&["update", flag], CUR, "0.26.2");
+        assert_eq!(
+            err(&o),
+            format!(
+                "error: navctl wasn't installed by the NAV installer, so update can't replace it\n\
+                 Replace it with the latest release: {force}\n"
+            )
+        );
+        let o = fx.go_stable(&["update", "--check", flag], CUR, "0.26.2");
+        let latest = if flag == "--nightly" { N1 } else { "0.26.2" };
+        assert_eq!(
+            out(&o),
+            format!("navctl {latest} is available (you have {CUR})\nReplace it with the latest release: {force}\n")
+        );
+        fs::create_dir_all(fx.receipt().parent().unwrap()).unwrap();
+        fs::write(fx.receipt(), "{ nope").unwrap();
+        let o = fx.go_stable(&["update", flag], CUR, "0.26.2");
+        assert!(
+            err(&o)
+                .starts_with("error: ~/.local/share/nav/install-receipt.json couldn't be read ("),
+            "{}",
+            err(&o)
+        );
+        assert!(err(&o).ends_with(&format!("{force}\n")), "{}", err(&o));
+    }
+}
+
+#[test]
+fn hint_download() {
+    for flag in ["--nightly", "--stable"] {
+        let fx = Fx::nx("hint-down", None);
+        fx.offer(&[N1]);
+        let version = if flag == "--nightly" { N1 } else { "0.26.2" };
+        let o = fx.go_stable(&["update", flag], CUR, "0.26.2");
+        assert_eq!(
+            err(&o),
+            format!(
+                "error: could not download navctl-{version}-{ARM}.tar.gz\n\
+                 Nothing was changed. Check your connection, then run: navctl update {flag}\n"
+            )
+        );
+    }
+}
+
+/// Runs `cmd` on a pseudo-terminal and returns its output with CRLF folded.
+fn run_tty(cmd: &mut Command) -> (bool, String) {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let (mut m, mut sl) = (0, 0);
+    // SAFETY: valid out-pointers; the name, termios and winsize may be null.
+    let rc = unsafe {
+        libc::openpty(
+            &mut m,
+            &mut sl,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0);
+    // SAFETY: openpty returned two fresh descriptors that nothing else owns.
+    let (mut master, slave) = unsafe { (fs::File::from_raw_fd(m), fs::File::from_raw_fd(sl)) };
+    cmd.stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = cmd.spawn().unwrap();
+    // Drop the parent's slave copies so the master sees EOF at exit.
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let (mut text, mut buf) = (String::new(), [0u8; 4096]);
+    while let Ok(n) = master.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        text.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    (child.wait().unwrap().success(), text.replace("\r\n", "\n"))
+}
+
+#[test]
+fn hint_tty() {
+    let fx = Fx::nx("hint-tty", None);
+    fx.offer(&[N1]);
+    let (ok, text) = run_tty(
+        fx.cmd(&["update", "--check", "--nightly"])
+            .env("NAV_TEST_CURRENT", CUR),
+    );
+    assert!(ok, "{text}");
+    assert!(
+        text.contains(&format!(
+            "\x1b[1mnavctl {N1} is available (you have {CUR})\x1b[0m\n"
+        )),
+        "{text:?}"
+    );
+    assert!(
+        text.contains("Update with: \x1b[36mnavctl update --nightly\x1b[0m\n"),
+        "{text:?}"
+    );
+    fs::remove_file(fx.receipt()).unwrap();
+    let (ok, text) = run_tty(fx.cmd(&["update", "--stable"]).env("NAV_TEST_CURRENT", CUR));
+    assert!(!ok);
+    let force = script_with("NAV_FORCE=1 NAV_CHANNEL=stable ");
+    assert!(
+        text.contains(&format!(
+            "Replace it with the latest release: \x1b[36m{force}\x1b[0m\n"
+        )),
+        "{text:?}"
     );
 }
