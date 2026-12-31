@@ -7,13 +7,43 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
 use crate::shellquote;
 
 pub(crate) const RECEIPT_REL: &str = ".local/share/nav/install-receipt.json";
 pub(crate) const RECEIPT_MAX: u64 = 64 * 1024;
+
+/// The receipt's `channel` (§13): absent or `"stable"` is stable, `"nightly"`
+/// is nightly, anything else, `null` included, is unknown.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum RecordedChannel {
+    #[default]
+    Stable,
+    Nightly,
+    Unknown,
+}
+
+/// The `channel` of `receipt`, whose other fields already parsed: any value
+/// that can't be read as a string is unknown, never an error.
+fn read_channel(receipt: &[u8]) -> RecordedChannel {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default, deserialize_with = "present")]
+        channel: Option<String>,
+    }
+    // Without this, `null` would read as absent.
+    fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        String::deserialize(d).map(Some)
+    }
+    match serde_json::from_slice::<Probe>(receipt) {
+        Ok(Probe { channel: None }) => RecordedChannel::Stable,
+        Ok(Probe { channel: Some(c) }) if c == "stable" => RecordedChannel::Stable,
+        Ok(Probe { channel: Some(c) }) if c == "nightly" => RecordedChannel::Nightly,
+        _ => RecordedChannel::Unknown,
+    }
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Receipt {
@@ -22,10 +52,14 @@ pub(crate) struct Receipt {
     pub(crate) target: String,
     pub(crate) binary_path: String,
     pub(crate) binary_sha256: String,
+    /// Read separately by `load_receipt`, so no value makes the receipt unreadable.
+    #[serde(skip)]
+    pub(crate) channel: RecordedChannel,
     pub(crate) path_edit: Option<String>,
 }
 
 /// A failure: one `error:` line, optional detail lines, then the next step.
+#[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) msg: String,
     pub(crate) detail: Vec<String>,
@@ -106,7 +140,10 @@ pub(crate) fn load_receipt(env: &Who) -> ReceiptState {
     match fs::read(&path) {
         Ok(b) => match serde_json::from_slice::<Receipt>(&b) {
             Ok(r) if r.schema == 1 && Path::new(&r.binary_path).is_absolute() => {
-                ReceiptState::Found(r)
+                ReceiptState::Found(Receipt {
+                    channel: read_channel(&b),
+                    ..r
+                })
             }
             Ok(_) => ReceiptState::Unreadable("unsupported contents".into()),
             Err(e) => ReceiptState::Unreadable(e.to_string()),

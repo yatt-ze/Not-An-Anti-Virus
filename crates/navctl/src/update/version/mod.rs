@@ -38,7 +38,8 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `YYYYMMDD[.N]` with exactly 8 date digits and `N` >= 2 without a leading zero.
+/// `YYYYMMDD[.N]` with a month of 1-12, a day of 1-31, and `N` >= 2 without a
+/// leading zero.
 fn parse_nightly(s: &str) -> Option<Nightly> {
     let (date, build) = match s.split_once('.') {
         Some((d, b)) => (d, Some(b)),
@@ -52,10 +53,12 @@ fn parse_nightly(s: &str) -> Option<Nightly> {
         Some(b) if digits(b) && !b.starts_with('0') => b.parse::<u32>().ok().filter(|n| *n >= 2)?,
         Some(_) => return None,
     };
-    Some(Nightly {
-        date: date.parse().ok()?,
-        build,
-    })
+    let date: u32 = date.parse().ok()?;
+    let (month, day) = (date / 100 % 100, date % 100);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(Nightly { date, build })
 }
 
 impl Version {

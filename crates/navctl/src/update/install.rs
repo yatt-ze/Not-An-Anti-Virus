@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::fsutil::{create_private_dir, write_new_file};
 use crate::lifecycle::{denied, io_text, san, sha256_file, Failure};
 
+use super::channel::Channel;
 use super::ctx::{Ctx, Managed};
 use super::leftovers::{RECEIPT_TMP_PREFIX, SCRATCH_PREFIX};
 use super::quiet;
@@ -26,6 +27,8 @@ pub(super) struct ReceiptOut<'a> {
     pub(super) target: &'a str,
     pub(super) binary_path: &'a str,
     pub(super) binary_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) channel: Option<&'a str>,
     pub(super) path_edit: Option<&'a str>,
 }
 
@@ -176,6 +179,47 @@ pub(super) fn stage_receipt(ctx: &Ctx, text: &str) -> Result<PathBuf, Failure> {
     Ok(receipt_tmp)
 }
 
+/// The receipt for this install at `version` with `sha` and `channel`; the
+/// target and `path_edit` are carried over.
+fn receipt_text(
+    ctx: &Ctx,
+    managed: &Managed,
+    version: &str,
+    sha: &str,
+    channel: Channel,
+) -> String {
+    let binary_path = ctx.exe.to_string_lossy();
+    render_receipt(&ReceiptOut {
+        schema: 1,
+        version,
+        target: managed.target,
+        binary_path: &binary_path,
+        binary_sha256: sha,
+        channel: channel.recorded(),
+        path_edit: managed.receipt.path_edit.as_deref(),
+    })
+}
+
+/// Rewrites only the receipt, for a channel change with nothing to install:
+/// the running `version` and the recorded hash stay. Staged, then renamed.
+pub(super) fn switch_receipt(
+    ctx: &Ctx,
+    managed: &Managed,
+    version: &str,
+    channel: Channel,
+) -> Result<(), Failure> {
+    let sha = &managed.receipt.binary_sha256;
+    let tmp = stage_receipt(ctx, &receipt_text(ctx, managed, version, sha, channel))?;
+    fs::rename(&tmp, ctx.who.receipt_path()).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        Failure::new(
+            format!("could not write the install receipt: {}", san(&io_text(&e))),
+            "Nothing was changed. Fix that, then run:",
+        )
+        .cmd(ctx.rerun(false))
+    })
+}
+
 /// Swaps `staged` in for the running binary and rewrites the receipt last,
 /// keeping the old binary in `scratch` until the receipt is in place; on a
 /// failed receipt rename the old binary is put back.
@@ -183,6 +227,7 @@ pub(super) fn replace_binary(
     ctx: &Ctx,
     managed: &Managed,
     latest: &str,
+    channel: Channel,
     staged: &Path,
     sha: &str,
     scratch: &Path,
@@ -192,15 +237,7 @@ pub(super) fn replace_binary(
     // The new receipt is staged first so that nothing after the binary
     // rename can fail for want of space or permission.
     let receipt_path = ctx.who.receipt_path();
-    let binary_path = exe.to_string_lossy();
-    let text = render_receipt(&ReceiptOut {
-        schema: 1,
-        version: latest,
-        target: managed.target,
-        binary_path: &binary_path,
-        binary_sha256: sha,
-        path_edit: managed.receipt.path_edit.as_deref(),
-    });
+    let text = receipt_text(ctx, managed, latest, sha, channel);
     let receipt_tmp = stage_receipt(ctx, &text)?;
     let drop_tmp = |_: &Failure| {
         let _ = fs::remove_file(&receipt_tmp);

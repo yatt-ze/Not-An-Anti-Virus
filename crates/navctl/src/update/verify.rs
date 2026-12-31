@@ -11,12 +11,24 @@ use crate::lifecycle::{io_text, san, sha256_file, Failure};
 use crate::ui::Ui;
 
 use super::quiet;
-use super::version::parse_version;
+use super::version::{parse_version, Version};
 use super::{REPO, REPORT_URL};
 
-/// Exact `--cert-identity` for `gh attestation verify` (§13).
+/// Exact `--cert-identity` for `gh attestation verify` of a stable release (§13).
 const SIGNER: &str =
     "https://github.com/yatt-ze/Not-An-Anti-Virus/.github/workflows/release.yml@refs/heads/main";
+/// The same for a nightly, which only the nightly workflow on `staging` signs.
+const NIGHTLY_SIGNER: &str =
+    "https://github.com/yatt-ze/Not-An-Anti-Virus/.github/workflows/nightly.yml@refs/heads/staging";
+
+/// The `--cert-identity` the version being installed must carry.
+pub(super) fn signer_for(v: &Version) -> &'static str {
+    if v.is_nightly() {
+        NIGHTLY_SIGNER
+    } else {
+        SIGNER
+    }
+}
 /// `gh` older than this matched `--signer-workflow` as a prefix (§13).
 const MIN_GH: (u64, u64, u64) = (2, 102, 0);
 
@@ -73,7 +85,7 @@ enum Attest {
     Skipped(String),
 }
 
-fn attest(archive: &Path) -> Result<Attest, Failure> {
+fn attest(archive: &Path, signer: &str) -> Result<Attest, Failure> {
     let skip = |why: &str| Ok(Attest::Skipped(why.to_string()));
     let version = quiet("gh").arg("--version").output();
     let Ok(version) = version else {
@@ -111,7 +123,7 @@ fn attest(archive: &Path) -> Result<Attest, Failure> {
     let ok = quiet("gh")
         .args(["attestation", "verify"])
         .arg(archive)
-        .args(["--repo", REPO, "--cert-identity", SIGNER])
+        .args(["--repo", REPO, "--cert-identity", signer])
         .stdout(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
@@ -176,10 +188,11 @@ pub(super) fn verify_download(
     archive: &Path,
     sums: &Path,
     asset: &str,
+    signer: &str,
 ) -> Result<(), Failure> {
     verify_checksum(sums, archive, asset)?;
     ui.step("Verified SHA-256 checksum");
-    match attest(archive)? {
+    match attest(archive, signer)? {
         Attest::Verified => ui.step("Verified build attestation"),
         Attest::Skipped(why) => ui.note(&format!("Only the checksum was checked ({why})")),
     }

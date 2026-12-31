@@ -52,6 +52,10 @@ fn malformed() {
         "1.2.3 ",
         "v1.2.3",
         "1.2.3-nightly.2026122a",
+        "1.2.3-nightly.20261322",
+        "1.2.3-nightly.20260022",
+        "1.2.3-nightly.20261200",
+        "1.2.3-nightly.99999999",
         "99999999999999999999.0.0",
     ] {
         assert!(Version::parse(bad).is_none(), "{bad:?}");
