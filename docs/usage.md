@@ -11,7 +11,10 @@ run the software it inspects; it may call macOS verification utilities such as
 
 ## Install
 
-On macOS, the install script downloads a released `navctl`, verifies it and
+NAV supports macOS 26 and later. Older versions may work, but they are
+untested and unsupported.
+
+The install script downloads a released `navctl`, verifies it and
 puts it in `~/.local/bin`:
 
 ```sh
