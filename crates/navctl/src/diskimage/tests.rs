@@ -320,6 +320,64 @@ fn a_held_run_lock_is_seen_as_held_and_a_released_one_as_free() {
     let _ = std::fs::remove_dir(&root);
 }
 
+/// A temp root holding `victim`, which has a file, an empty directory and
+/// an `mnt` directory with a file.
+fn victim_root(name: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("navctl-{name}-{}", std::process::id()));
+    let victim = root.join("victim");
+    std::fs::create_dir_all(victim.join("empty")).unwrap();
+    std::fs::create_dir(victim.join("mnt")).unwrap();
+    std::fs::write(victim.join("keep"), "keep").unwrap();
+    std::fs::write(victim.join("mnt/keep"), "keep").unwrap();
+    (root, victim)
+}
+
+fn assert_victim_intact(victim: &Path) {
+    assert_eq!(std::fs::read(victim.join("keep")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(victim.join("mnt/keep")).unwrap(), b"keep");
+    assert!(victim.join("empty").is_dir());
+}
+
+/// A symlinked mount directory is removed as a link (#689).
+#[test]
+fn symlinked_mnt_kept_out() {
+    let (root, victim) = victim_root("mnt-link");
+    let dir = root.join("1-a");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("lock"), "").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join("mnt")).unwrap();
+    let removed = remove_run_dir(&dir);
+    assert_victim_intact(&victim);
+    assert_eq!(removed, Ok(()));
+    assert!(!dir.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A symlinked run directory is refused, its target untouched (#689).
+#[test]
+fn symlinked_run_dir_refused() {
+    let (root, victim) = victim_root("run-link");
+    let dir = root.join("1-a");
+    std::os::unix::fs::symlink(&victim, &dir).unwrap();
+    let removed = remove_run_dir(&dir);
+    assert_victim_intact(&victim);
+    assert!(removed.is_err());
+    assert!(dir.is_symlink());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn real_run_dir_removed() {
+    let (root, _) = victim_root("run-real");
+    let dir = root.join("1-a");
+    std::fs::create_dir_all(dir.join("mnt/vol")).unwrap();
+    std::fs::write(dir.join("mnt/stray"), "").unwrap();
+    std::fs::write(dir.join("image"), "").unwrap();
+    assert_eq!(remove_run_dir(&dir), Ok(()));
+    assert!(!dir.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn run_dir_names_give_their_pid() {
     assert_eq!(owner_pid(OsStr::new("123-00ff")), Some(123));
