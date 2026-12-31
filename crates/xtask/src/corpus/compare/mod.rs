@@ -9,21 +9,19 @@ use anyhow::Result;
 use super::diff::DiffReport;
 use super::scan::Summary;
 use super::{diff, parse, scan, CompareArgs};
-use crate::build::{build_pair, repo_root, resolve_dirs, PairSpec};
+use crate::build::{build_pair, repo_root, resolve_out_dir, PairSpec};
 use crate::compare_tail::{warm_up, write_report};
 
 pub fn run(args: CompareArgs) -> Result<ExitCode> {
-    // Before resolve_dirs, which may create the output dir inside a root.
+    // Before resolve_out_dir, which may create the output dir inside a root.
     let planned = scan::plan_roots(&args.tuning)?;
     let repo = repo_root(Path::new("."))?;
-    let (target_dir, out_dir) = resolve_dirs(&repo, args.out_dir.as_deref(), "xtask-corpus")?;
+    let out_dir = resolve_out_dir(&repo, args.out_dir.as_deref(), "xtask-corpus")?;
     let (navctl_base, navctl_new) = build_pair(&PairSpec {
         repo: &repo,
         base_rev: &args.base,
         out_dir: &out_dir,
-        new_target: &target_dir,
-        base_target: &repo.join("target/xtask-corpus/base-target"),
-        stale_root: &repo.join("target/xtask-corpus"),
+        sub: "xtask-corpus",
     })?;
     let base_jsonl = out_dir.join("base.jsonl");
     let new_jsonl = out_dir.join("new.jsonl");

@@ -31,6 +31,9 @@ pub fn run(path: &Path, recursive: bool, json: bool) -> ExitCode {
     if scan.results.is_empty() {
         // Nothing readable, not a tool failure — matches `navctl rules
         // test`'s empty-target code, the baseline B3 compares against.
+        if let Some(note) = budget_note(&scan, path) {
+            nav_core::safe_eprintln!("{note}");
+        }
         if let Some(note) = unreadable_note(&scan) {
             nav_core::safe_eprintln!("{note}");
         }
@@ -57,11 +60,8 @@ pub fn run(path: &Path, recursive: bool, json: bool) -> ExitCode {
         }
     }
 
-    if let BudgetOutcome::Exhausted(_) = scan.budget {
-        nav_core::safe_eprintln!(
-            "navd scan-once: partial coverage — scan budget reached; more of {} was not scanned",
-            path.display()
-        );
+    if let Some(note) = budget_note(&scan, path) {
+        nav_core::safe_eprintln!("{note}");
     }
     if let Some(note) = unreadable_note(&scan) {
         nav_core::safe_eprintln!("{note}");
@@ -72,6 +72,23 @@ pub fn run(path: &Path, recursive: bool, json: bool) -> ExitCode {
     }
 
     nav_core::exit_code(nav_core::for_target(&scan))
+}
+
+// Kept local, not shared with nav-core or navctl: this whole module is a
+// throwaway spike instrument (see the module doc comment). budget_note and
+// unreadable_note follow navctl's budget_warning and unreadable_note with a
+// `navd scan-once:` prefix; budget_note omits the exhausted-limit list.
+
+/// The stderr partial-coverage warning for a budget stop, or `None` if the
+/// scan fit its budget (§11.12). Printed even when nothing was scanned.
+fn budget_note(scan: &TargetScan, path: &Path) -> Option<String> {
+    match scan.budget {
+        BudgetOutcome::Exhausted(_) => Some(format!(
+            "navd scan-once: partial coverage — scan budget reached; more of {} was not scanned",
+            path.display()
+        )),
+        BudgetOutcome::Within => None,
+    }
 }
 
 /// A stderr warning naming directories that couldn't be read during
@@ -107,10 +124,9 @@ fn print_summary(result: &ScanResult) {
     );
 }
 
-// Local, deliberately not shared with nav-core or navctl: this whole module
-// is a throwaway spike instrument (see the module doc comment), and these
-// just mirror the spellings in navctl/src/output/ so an operator sees identical
-// tokens from either binary.
+// Local for the same reason. completeness_str matches navctl's
+// (render/rules_test.rs); navctl's human output has no confidence or
+// recommendation tokens, so those spellings are navd's own.
 
 fn confidence_str(c: EvidenceConfidence) -> &'static str {
     match c {

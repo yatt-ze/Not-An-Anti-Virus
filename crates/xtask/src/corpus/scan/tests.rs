@@ -324,6 +324,34 @@ esac
         run(&targets, &plan(names), Some(1)).unwrap()
     }
 
+    /// `<out>.err` lands beside `out`, not in the directory spelt with U+FFFD.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn err_bytes_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = TempDir::new("err-bytes");
+        let navctl = stub(t.path(), "navctl", false);
+        let real = t.path().join(std::ffi::OsStr::from_bytes(b"o\xff"));
+        std::fs::create_dir(&real).unwrap();
+        let link = t.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let sibling = t.path().join("o\u{FFFD}");
+        std::fs::create_dir(&sibling).unwrap();
+        for (dir, name) in [(&real, "a.jsonl"), (&link, "b.jsonl")] {
+            let err = format!("{name}.err");
+            std::fs::write(sibling.join(&err), "keep").unwrap();
+            let target = Target {
+                navctl: &navctl,
+                out: &dir.join(name),
+            };
+            run(&[target], &plan(&["empty"]), Some(1)).unwrap();
+            let written = std::fs::read_to_string(real.join(&err)).unwrap();
+            assert!(written.contains("note: empty directory"), "{written}");
+            let kept = std::fs::read_to_string(sibling.join(&err)).unwrap();
+            assert_eq!(kept, "keep");
+        }
+    }
+
     /// Holds `path` open for writing for 100 ms, so on Linux an exec of it
     /// hits ETXTBSY first (#616); returns the thread releasing it.
     fn hold_busy(path: &Path) -> std::thread::JoinHandle<()> {

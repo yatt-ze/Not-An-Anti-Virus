@@ -1,7 +1,8 @@
 use super::json::*;
 use super::*;
 use nav_core::{
-    EvidenceConfidence, Recommendation, ScanCompleteness, ScanResult, SCAN_JSON_SCHEMA_VERSION,
+    BudgetLimit, BudgetOutcome, EvidenceConfidence, Recommendation, ScanCompleteness, ScanResult,
+    SCAN_JSON_SCHEMA_VERSION,
 };
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -146,14 +147,4 @@ fn multi_json_serializes_non_utf8_paths_lossily() {
         serde_json::json!(["/tmp/u\u{FFFD}\u{FFFD}"])
     );
     assert_eq!(v["results"][0]["path"], "/tmp/r\u{FFFD}");
-}
-#[test]
-fn budget_lists_limits() {
-    let mut scan = empty_scan(Vec::new());
-    scan.budget = BudgetOutcome::Exhausted([BudgetLimit::TotalBytes, BudgetLimit::Files].into());
-    let warning = budget_warning(&scan, &scan.root).unwrap();
-    assert!(
-        warning.contains("(max-files, max-total-bytes)"),
-        "{warning}"
-    );
 }

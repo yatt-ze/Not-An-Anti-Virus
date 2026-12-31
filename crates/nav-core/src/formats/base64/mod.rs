@@ -1,5 +1,5 @@
 //! Bounded base64 decoding shared by [`crate::formats::plist`] (tolerant: any
-//! non-alphabet byte is skipped) and [`crate::rules::entropy`] (a run
+//! non-alphabet byte is skipped) and `rules::entropy` (a run
 //! decoder: malformed padding stops decoding outright). §3/§11.9: no
 //! external crate, no panics, output capped by the caller.
 
@@ -22,7 +22,7 @@ pub(crate) enum OnInvalid {
     /// Ignore it and keep decoding — [`crate::formats::plist`]'s tolerant `<data>` reader.
     Skip,
     /// End decoding there, keeping bytes already produced —
-    /// [`crate::rules::entropy`]'s run decoder.
+    /// `rules::entropy`'s run decoder.
     Stop,
 }
 

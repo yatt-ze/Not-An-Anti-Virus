@@ -115,6 +115,7 @@ fn members_spliced_in() {
     );
     assert_eq!(walk.mounted, [PathBuf::from("/d/a.dmg"), "/d/z.dmg".into()]);
     assert!(walk.unmounted.is_empty() && walk.gaps.is_empty());
+    assert_eq!(scan.bytes_used, 140, "the walk's 100 plus 20 per image");
     assert!(walk.is_member(Path::new("/d/a.dmg!x")));
     assert!(!walk.is_member(Path::new("/d/a.dmg")));
     assert!(!walk.is_member(Path::new("/d/a.dmgx!y")));
@@ -171,6 +172,7 @@ fn zero_images_mounted() {
     })
     .unwrap();
     assert_eq!(unmounted(&walk), ["/d/a.dmg"]);
+    assert_eq!(scan.bytes_used, 100);
 }
 
 /// No image is started once the mount time is spent; one already

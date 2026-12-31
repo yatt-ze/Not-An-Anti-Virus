@@ -58,6 +58,12 @@ group_files '*.png'
 seed parse_png fixtures/formats/png/*.png ${files[@]+"${files[@]}"}
 find_files fixtures -path fixtures/formats -prune -o -name '*.plist' -print0
 seed parse_plist ${files[@]+"${files[@]}"}
+# Mutation won't reach the amplification shapes; a separate call keeps the
+# fixture set's own missing-source check.
+plist="${scratch}/plist"
+mkdir "${plist}"
+python3 -I fuzz/seeds/gen_plist_amplification.py "${plist}"
+seed parse_plist "${plist}"/*.plist
 seed parse_der_entitlements fixtures/formats/der_entitlements/*.der
 # Mach-O by magic (thin 32/64-bit either endian, fat 32/64), not by
 # name. Java .class shares cafebabe; its bytes 4-7 are a version

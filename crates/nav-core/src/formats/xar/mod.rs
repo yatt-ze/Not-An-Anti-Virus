@@ -142,9 +142,10 @@ pub enum XarHalt {
     /// The TOC's byte range lies outside the data we hold (lying header, or a
     /// bounded read that stopped short).
     TocOutOfRange,
-    /// The TOC inflates to more than `max_toc_bytes` or exceeds inflate's
-    /// work cap; its declared size is ignored, as libxar ignores it. Not a
-    /// maliciousness finding on its own (§6.2).
+    /// The TOC inflates to more than `max_toc_bytes`, or its inflate passes
+    /// its work cap or the caller's work limit (`parse_metered`); its
+    /// declared size is ignored, as libxar ignores it. Not a maliciousness
+    /// finding on its own (§6.2).
     TocTooLarge,
     /// The TOC is not a valid zlib stream.
     TocUndecodable,
@@ -244,6 +245,19 @@ pub(crate) fn has_xar_magic(data: &[u8]) -> bool {
 /// Once the magic matches, every later failure yields an archive carrying a
 /// [`XarHalt`] — the header and recovered entries are still evidence.
 pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
+    parse_metered(data, limits, usize::MAX).map(|(archive, _)| archive)
+}
+
+/// [`parse`], with the TOC inflate's metered work (output plus block
+/// charges, [`XarArchive::toc_bytes`]) capped at `max_toc_work`, a stop
+/// there halting [`XarHalt::TocTooLarge`]. The flag is true when that cap
+/// refused output or a block charge, even if `max_toc_bytes` would have
+/// stopped a later block anyway.
+pub(crate) fn parse_metered(
+    data: &[u8],
+    limits: &XarLimits,
+    max_toc_work: usize,
+) -> Option<(XarArchive, bool)> {
     if !has_xar_magic(data) {
         return None;
     }
@@ -271,29 +285,29 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
     let header_size = header.header_size as usize;
     if !(XAR_HEADER_LEN..=MAX_HEADER_LEN).contains(&header_size) {
         archive.halted = Some(XarHalt::BadHeader);
-        return Some(archive);
+        return Some((archive, false));
     }
     if header.version != SUPPORTED_VERSION {
         archive.halted = Some(XarHalt::UnsupportedVersion);
-        return Some(archive);
+        return Some((archive, false));
     }
 
     let toc_end = match header_size.checked_add(usize_or_max(header.toc_len_compressed)) {
         Some(e) => e,
         None => {
             archive.halted = Some(XarHalt::TocOutOfRange);
-            return Some(archive);
+            return Some((archive, false));
         }
     };
     archive.heap_start = toc_end as u64;
 
     let Some(toc_compressed) = data.get(header_size..toc_end) else {
         archive.halted = Some(XarHalt::TocOutOfRange);
-        return Some(archive);
+        return Some((archive, false));
     };
     if toc_compressed.is_empty() {
         archive.halted = Some(XarHalt::TocUndecodable);
-        return Some(archive);
+        return Some((archive, false));
     }
 
     // libxar ignores the declared uncompressed size, so only the cap bounds it.
@@ -301,7 +315,7 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
     let (_, paid, result) = inflate::zlib_decompress_metered_to(
         toc_compressed,
         limits.max_toc_bytes,
-        usize::MAX,
+        max_toc_work,
         &mut |b| toc.extend_from_slice(b),
     );
     archive.toc_bytes = paid.work;
@@ -310,11 +324,11 @@ pub fn parse(data: &[u8], limits: &XarLimits) -> Option<XarArchive> {
             DecodeError::BudgetExceeded => XarHalt::TocTooLarge,
             _ => XarHalt::TocUndecodable,
         });
-        return Some(archive);
+        return Some((archive, paid.refused));
     }
 
     walk_toc(&toc, limits, &mut archive);
-    Some(archive)
+    Some((archive, false))
 }
 
 /// Read one entry's bytes back out of the heap, decompressing under budget.
@@ -379,6 +393,19 @@ pub(crate) fn xar_from_zlib_toc(z: &[u8], toc_len_uncompressed: u64) -> Vec<u8> 
     v.extend_from_slice(&1u32.to_be_bytes());
     v.extend_from_slice(z);
     v
+}
+
+#[cfg(test)]
+/// [`stored_zlib`] with `n` empty stored blocks ahead of `toc`: each costs
+/// inflate a block charge and decodes to nothing.
+pub(crate) fn padded_zlib(toc: &[u8], n: usize) -> Vec<u8> {
+    let stored = stored_zlib(toc);
+    let mut z = stored[..2].to_vec();
+    for _ in 0..n {
+        z.extend_from_slice(&[0x00, 0x00, 0x00, 0xff, 0xff]);
+    }
+    z.extend_from_slice(&stored[2..]);
+    z
 }
 
 #[cfg(test)]

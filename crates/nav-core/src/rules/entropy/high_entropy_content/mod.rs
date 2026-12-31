@@ -17,6 +17,7 @@ use std::ops::Range;
 use crate::engine::context::ScanContext;
 use crate::engine::evaluate::{Rule, RuleOutcome};
 use crate::formats::base64;
+use crate::formats::carrier::{Carrier, CARRIER_MAGIC_PREFIX_BYTES};
 use crate::formats::macho;
 use crate::formats::png;
 use crate::formats::source::ByteSource;
@@ -30,10 +31,8 @@ use crate::rules::helpers::macho_ranges::{budgeted_ranges, payload_regions, Payl
 use crate::rules::helpers::zip_inspection::scored_through_members;
 
 pub(super) mod base64_run;
-pub(super) mod carrier;
 
 use base64_run::{next_base64_run, next_base64_segment};
-use carrier::{Carrier, CARRIER_MAGIC_PREFIX_BYTES};
 
 /// Entry gate (bits/byte, max 8.0) for the script/text and base64 paths and
 /// for the elevated `__TEXT` tier; packed `__TEXT` needs
@@ -242,7 +241,7 @@ impl HighEntropyRule {
         self.eval_macho_images_with(ctx, content, images, true, || false)
     }
 
-    /// [`Self::eval_macho_images`] with the Apple-anchor check injected. A
+    /// `Self::eval_macho_images` with the Apple-anchor check injected. A
     /// payload region that reaches weight 15 only by non-standard name plus
     /// small `__text` (not writable+executable) is demoted to corroboration
     /// when the file verifies to an Apple anchor (§5.2). `anchored` runs at

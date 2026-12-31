@@ -57,7 +57,7 @@ Each item has one class, by what changing it puts at risk.
 | MIN_BASE64_RUN | 1024 chars | nav-core/src/rules/entropy/high_entropy_content/mod.rs:61 | Shortest base64 payload run | Detection |
 | MIN_DECODED_BYTES | 768 B | nav-core/src/rules/entropy/high_entropy_content/mod.rs:65 | Shortest decoded run measured | Detection |
 | MIN_WRAPPED_LINE_LEN / MIN_FREEFORM_LINE_LEN | 16 / 48 | nav-core/src/rules/entropy/high_entropy_content/mod.rs:71, 77 | Wrap-merge line widths | Detection |
-| PEM_LOOKBACK_LINES / MAX_PEM_LINE_BYTES / MAX_MIME_LOOKBACK / CARRIER_MAGIC_PREFIX_BYTES | 8 / 1024 B / 64 B / 8 B | nav-core/src/rules/entropy/high_entropy_content/carrier.rs:5-61 | Entropy exemption lookbacks | Detection |
+| PEM_LOOKBACK_LINES / MAX_PEM_LINE_BYTES / MAX_MIME_LOOKBACK / CARRIER_MAGIC_PREFIX_BYTES | 8 / 1024 B / 64 B / 8 B | nav-core/src/formats/carrier.rs:7-63 | Entropy exemption lookbacks | Detection |
 | PATTERN_SPAN | 4096 B | nav-core/src/rules/helpers/text_scan/suspicious_strings/mod.rs:93 | Span of a multi-token pattern | Detection |
 | CONTEXT_LOOKBACK | 64 B | nav-core/src/rules/helpers/text_scan/suspicious_strings/mod.rs:97 | Pattern context lookback | Detection |
 | MAX_WALK_BACK / MAX_ASSIGNMENTS / MAX_PIPE_TOKENS / MAX_FORM_ARG | 256 B / 16 / 64 / 256 B | nav-core/src/rules/helpers/text_scan/suspicious_strings/shell.rs:51, 52, 179, 278 | Shell-command parsing bounds | Detection |
@@ -155,11 +155,11 @@ All Detection: raising a threshold or lowering a weight hides content.
 | SHORT_INTERVAL_SECS | 300 s | nav-core/src/rules/persistence/launchd_persistence_plist.rs:30 | Beaconing interval |
 | Persistence weights (RunAtLoad+KeepAlive, unusual location, inline interpreter, short interval, staged location) | 8 / 12 / 12 / 6 / 10 | nav-core/src/rules/persistence/launchd_persistence_plist.rs:98-136 | launchd findings (literals in the rule body) |
 | DIFFERING_REPEAT_WEIGHT | 8 | nav-core/src/rules/persistence/launchd_persistence_plist.rs:33 | A launchd key repeated with differing values (corroboration only) |
-| MAX_SCRIPT / DISTRIBUTION_INTERPRETER / INSTALLER_SCRIPTS_STARVED / UNSIGNED_PACKAGE weights | 20 / 8 / 10 / 6 | nav-core/src/rules/package/installer_script_suspicious.rs:5, 12; rules/package/distribution.rs:5; rules/package/unsigned_installer_package.rs:6 | Packages |
+| MAX_SCRIPT / DISTRIBUTION_INTERPRETER / INSTALLER_SCRIPTS_STARVED / UNSIGNED_PACKAGE weights | 20 / 8 / 10 / 6 | nav-core/src/rules/package/installer_script_suspicious.rs:6, 13; rules/package/distribution.rs:8; rules/package/unsigned_installer_package.rs:6 | Packages |
 | MAX_ZIP_MEMBER_WEIGHT | 20 | nav-core/src/rules/zip_member/zip_member_suspicious.rs:5 | Zip members |
 | MISMATCH / MISMATCH_WEAK / NO_RUNTIME_BONUS / LOAD_FROM_RESOURCES / MAX_PER_MEMBER weights | 4 / 6 / 2 / 6 / 8 | nav-core/src/rules/bundle/mod.rs:20-31 | Bundle signer mismatch and load-from-Resources; `MAX_PER_MEMBER` caps what bundle signals add to one member |
 | ROOT / ROOT_UNSIGNED weights | 10 / 15 | nav-core/src/rules/container/disk_image_root_executable.rs:9, 12 | Executable at a disk image's root (unsigned) |
-| Lists: TRANSIENT_PREFIXES, TOOL_ROOTS, SUSPICIOUS_ENTITLEMENTS, SYSTEM_PREFIXES, TEMP_PREFIXES, SCRIPT_EXTS, MARKERS, PATTERNS, STANDARD/PAYLOAD_EXCLUDED_SEGMENTS, IMAGE_FORMATS, INSTALL_SCRIPT_NAMES, INTERPRETERS | — | nav-core/src/rules/helpers/transient_path.rs:6, rules/persistence/launchd_persistence_plist.rs:350, rules/macho/macho_loader_anomaly.rs:99, rules/helpers/text_scan/quarantine_strip_exec/mod.rs:54, formats/textclass/mod.rs:50, rules/helpers/text_scan/suspicious_strings/mod.rs:28, 112, rules/helpers/macho_ranges.rs:31, 35, formats/disk_image.rs:21, rules/package/scripts.rs:97, rules/package/distribution.rs:686 | Allowlist/denylist-like tables |
+| Lists: TRANSIENT_PREFIXES, TOOL_ROOTS, SUSPICIOUS_ENTITLEMENTS, SYSTEM_PREFIXES, TEMP_PREFIXES, SCRIPT_EXTS, MARKERS, PATTERNS, STANDARD/PAYLOAD_EXCLUDED_SEGMENTS, IMAGE_FORMATS, INSTALL_SCRIPT_NAMES, INTERPRETERS | — | nav-core/src/rules/helpers/transient_path.rs:6, rules/persistence/launchd_persistence_plist.rs:350, rules/macho/macho_loader_anomaly.rs:99, rules/helpers/text_scan/quarantine_strip_exec/mod.rs:54, formats/textclass/mod.rs:50, rules/helpers/text_scan/suspicious_strings/mod.rs:28, 112, rules/helpers/macho_ranges.rs:31, 35, formats/disk_image.rs:21, rules/package/scripts.rs:97, rules/package/distribution.rs:87 | Allowlist/denylist-like tables |
 
 ## Paths
 

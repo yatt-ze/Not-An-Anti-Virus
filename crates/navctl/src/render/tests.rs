@@ -1,3 +1,4 @@
+use super::rules_test::wrapped;
 use super::*;
 use nav_core::{BudgetLimit, CoverageGap, EvidenceConfidence, MatchedSignal, SignalCategory};
 use std::path::PathBuf;
@@ -778,4 +779,30 @@ fn walk_member_next() {
     let out = scan_folder(&view, false);
     assert!(out.contains("navctl scan /d/b.dmg"), "{out}");
     assert!(!out.contains("navctl scan /d/a.dmg"), "{out}");
+}
+
+#[test]
+fn budget_lists_limits() {
+    let mut scan = target("/tmp/root", TargetKind::Directory, Vec::new());
+    assert_eq!(budget_warning(&scan, &scan.root), None);
+    assert_eq!(budget_labels(&scan), Vec::<&str>::new());
+    scan.budget = BudgetOutcome::Exhausted([BudgetLimit::TotalBytes, BudgetLimit::Files].into());
+    assert_eq!(
+        budget_warning(&scan, &scan.root).unwrap(),
+        "navctl: partial coverage — scan budget reached (max-files, max-total-bytes); \
+         more of /tmp/root was not scanned"
+    );
+    assert_eq!(budget_labels(&scan), ["max-files", "max-total-bytes"]);
+}
+
+#[test]
+fn unreadable_lists_dirs() {
+    let mut scan = target("/tmp/root", TargetKind::Directory, Vec::new());
+    assert_eq!(unreadable_note(&scan), None);
+    scan.unreadable = vec![PathBuf::from("/tmp/root/a"), PathBuf::from("/tmp/root/b")];
+    assert_eq!(
+        unreadable_note(&scan).unwrap(),
+        "navctl: partial coverage — 2 director(ies) could not be read under /tmp/root: \
+         /tmp/root/a, /tmp/root/b"
+    );
 }

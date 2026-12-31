@@ -30,7 +30,7 @@ const DISKUTIL: &str = "/usr/sbin/diskutil";
 const MAX_EFI_MOUNTS: usize = 1;
 
 /// Checks the clone, attaches it under `run/mnt` and scans its volumes,
-/// labelling results with `label`. `attaching` as in [`mount_and_scan`].
+/// labelling results with `label`. `attaching` as in [`super::mount_and_scan`].
 pub(super) fn scan_clone(
     image: &Path,
     label: &Path,
@@ -122,7 +122,7 @@ fn check_image_info(image_arg: &OsStr) -> Result<(), String> {
 
 /// Runs `hdiutil attach` on the clone under `mounts` and parses the result;
 /// errs unless at least one volume mounted, all read-only, nosuid and
-/// nodev. `attaching` as in [`mount_and_scan`].
+/// nodev. `attaching` as in [`super::mount_and_scan`].
 fn attach_clone(
     image_arg: &OsStr,
     mounts: &Path,

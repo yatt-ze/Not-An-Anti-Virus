@@ -286,10 +286,12 @@ fn skips_test_items() {
     let src = "#[cfg(test)]\nuse crate::a;\n#[cfg(test)] fn t() { crate::b::f(); }\n\
                #[cfg(test)] mod tests;\n#[test] fn u() { crate::c::f(); }\n\
                #[cfg_attr(unix, ignore)] #[test] fn v() { crate::model::x(); }\n\
+               #[r#test] fn w() { crate::d::f(); }\n\
+               #[r#cfg_attr(unix, ignore)] #[test] fn y() { crate::model::y(); }\n\
                use crate::model::Own;\n";
     assert_eq!(
         firsts(&[(TARGET, src)], TARGET),
-        ["crate::model::x", "crate::model::Own"]
+        ["crate::model::x", "crate::model::y", "crate::model::Own"]
     );
 }
 
@@ -305,6 +307,9 @@ fn test_only_code() {
         format!("fn f(x: u8) {{ match x {{ #[cfg(test)] 0 => {call}, _ => () }} }}\n"),
         format!("#[cfg(all(test, unix))] fn g() {{ {call}; }}\n"),
         format!("#[cfg(all(unix, all(test)))] fn g() {{ {call}; }}\n"),
+        format!("fn f() {{ #[r#cfg(test)] {call}; }}\n"),
+        format!("#[cfg(r#test)] fn g() {{ {call}; }}\n"),
+        format!("#[cfg(r#all(test, unix))] fn g() {{ {call}; }}\n"),
     ] {
         assert!(run_on(&[(TARGET, &skipped)]).is_empty(), "{skipped}");
     }
@@ -406,6 +411,250 @@ fn macro_use_group() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].target, "crate::engine::context");
     assert!(run_on(&[(zip, &group("crate::model"))]).is_empty());
+}
+
+/// A `$a` leaf directly under the crate root names one root item, not a
+/// glob; its named siblings and a real root glob are still checked.
+#[test]
+fn macro_root_leaf() {
+    let lib = ("lib.rs", "pub mod engine;\npub use model::ScanResult;\n");
+    let zip = "formats/zip/mod.rs";
+    for src in [
+        "macro_rules! m { () => { use crate::{$a, ScanResult}; } }\n",
+        "macro_rules! m { () => { use $crate::{$a}; } }\n",
+        "macro_rules! m { () => { use super::super::{$a, ScanResult}; } }\n",
+    ] {
+        assert!(run_on(&[lib, (zip, src)]).is_empty(), "{src}");
+    }
+    let sibling = "macro_rules! m { () => { use crate::{$a, engine::context::ScanContext}; } }\n";
+    let got: Vec<_> = run_on(&[lib, (zip, sibling)])
+        .into_iter()
+        .map(|v| (v.target, v.rule))
+        .collect();
+    assert_eq!(
+        got,
+        [(
+            "crate::engine::context::ScanContext".to_string(),
+            Layer::Formats.rule()
+        )]
+    );
+    let glob = "macro_rules! m { () => {\n    use crate::*;\n    use crate::{$a};\n} }\n";
+    let got: Vec<_> = run_on(&[lib, (zip, glob)])
+        .into_iter()
+        .map(|v| (v.line, v.target, v.rule))
+        .collect();
+    let rule = "import crate-root items by name, not by glob";
+    assert_eq!(got, [(2, "crate::*".to_string(), rule)]);
+}
+
+/// A `#[cfg(test)]` closure parameter is test code: its type isn't
+/// checked and it binds nothing, also when destructured.
+#[test]
+fn test_closure_params() {
+    let ctx = "crate::engine::context::ScanContext";
+    let zip = "formats/zip/mod.rs";
+    let typed = |attr: &str| format!("fn f() {{ let _ = |{attr}_x: {ctx}| (); }}\n");
+    assert!(run_on(&[(zip, &typed("#[cfg(test)] "))]).is_empty());
+    assert_eq!(
+        edges(&[(zip, &typed(""))]),
+        [pair(ctx, Layer::Formats.rule())].into()
+    );
+    let glob = "use crate::engine::scan::*;\n";
+    let fwd = BTreeSet::from([pair(
+        "crate::engine::scan::pick via crate::rules::default_ruleset",
+        PICKS,
+    )]);
+    let tuple = |attr: &str| format!("{glob}fn f() {{ let _ = |{attr}(pick,)| pick(); }}\n");
+    assert_eq!(edges(&[SCAN_PICK, (TARGET, &tuple("#[cfg(test)] "))]), fwd);
+    assert!(edges(&[SCAN_PICK, (TARGET, &tuple(""))]).is_empty());
+    // Nor does it add a block module's exported macro to the crate root.
+    let hidden = |attr: &str| {
+        format!(
+            "fn f() {{ let _ = |{attr}_: [u8; {{ mod hidden {{ \
+             #[macro_export] macro_rules! pick {{ () => {{}} }} }} 0 }}]| (); }}\n"
+        )
+    };
+    let files = |attr: &str| {
+        [
+            ("lib.rs", "pub use model::pick;\n".to_string()),
+            ("model/mod.rs", "pub fn pick() {}\n".into()),
+            (zip, "fn g() { crate::pick(); }\n".into()),
+            (TARGET, hidden(attr)),
+        ]
+    };
+    let run = |attr: &str| {
+        let f = files(attr);
+        run_on(&f.iter().map(|(p, s)| (*p, s.as_str())).collect::<Vec<_>>())
+    };
+    assert!(run("#[cfg(test)] ").is_empty());
+    assert!(!run("").is_empty());
+}
+
+/// `#[r#macro_export]` exports a macro to the crate root like the plain form.
+#[test]
+fn raw_macro_export() {
+    let run = |attr: &str| {
+        let src = format!("mod hidden {{ {attr} macro_rules! pick {{ () => {{}} }} }}\n");
+        edges(&[
+            ("lib.rs", "pub use model::pick;\n"),
+            ("model/mod.rs", "pub fn pick() {}\n"),
+            ("formats/zip/mod.rs", "fn g() { crate::pick(); }\n"),
+            (TARGET, &src),
+        ])
+    };
+    let plain = run("#[macro_export]");
+    assert_eq!(plain.len(), 1);
+    assert_eq!(run("#[r#macro_export]"), plain);
+    assert!(run("").is_empty());
+}
+
+/// A block module in test-only code (fn arg, `let`, statement macro,
+/// expression, arm, field, impl or trait item) adds no exported macro.
+#[test]
+fn test_block_modules() {
+    let module = "mod hidden { #[macro_export] macro_rules! pick { () => {} } }";
+    let forms = [
+        "fn f(ATTR_: [u8; { MOD 0 }]) {}",
+        "fn f() { ATTRlet _ = { MOD 0 }; }",
+        "fn f() { ATTRm! { MOD } }",
+        "fn f() { ATTR{ MOD } }",
+        "fn f() { match 0 { ATTR_ => { MOD } } }",
+        "struct S { ATTRx: [u8; { MOD 0 }] }",
+        "struct S; impl S { ATTRfn g() { MOD } }",
+        "trait T { ATTRfn g() { MOD } }",
+    ];
+    for form in forms {
+        let run = |attr: &str| {
+            let src = form.replace("ATTR", attr).replace("MOD", module) + "\n";
+            edges(&[
+                ("lib.rs", "pub use model::pick;\n"),
+                ("model/mod.rs", "pub fn pick() {}\n"),
+                ("formats/zip/mod.rs", "fn g() { crate::pick(); }\n"),
+                (TARGET, &src),
+            ])
+        };
+        assert!(run("#[cfg(test)] ").is_empty(), "{form}");
+        let control: Vec<_> = run("").into_iter().collect();
+        let [(target, rule)] = &control[..] else {
+            panic!("{form}: {control:?}");
+        };
+        assert!(
+            target.starts_with("crate::pick via crate::engine::target::hidden#"),
+            "{form}: {target}"
+        );
+        assert_eq!(*rule, Layer::Formats.rule(), "{form}");
+    }
+}
+
+/// A name an unconditional `use` reaches only through a `#[cfg]` item
+/// doesn't hide a glob's item of that name in its namespace.
+#[test]
+fn cond_reached_mask() {
+    let src = |pick: &str, call: &str| {
+        format!(
+            "mod platform {{ pub mod pick {{}} {pick} pub fn pick() {{}} }}\n\
+             use self::platform::pick;\nuse crate::engine::scan::*;\nfn f() {{ {call}(); }}\n"
+        )
+    };
+    for (call, written) in [
+        ("pick", "crate::engine::scan::pick"),
+        ("self::pick", "crate::engine::target::pick"),
+    ] {
+        let linux = src("#[cfg(target_os = \"linux\")]", call);
+        let want = pair(
+            &format!("{written} via crate::rules::default_ruleset"),
+            PICKS,
+        );
+        assert_eq!(
+            edges(&[SCAN_PICK, (TARGET, &linux)]),
+            [want].into(),
+            "{call}"
+        );
+        let always = src("", call);
+        assert!(edges(&[SCAN_PICK, (TARGET, &always)]).is_empty(), "{call}");
+    }
+}
+
+/// In a macro body parsed as statements, a `let` shadows calls after it
+/// and only inside that body; a `#[cfg(test)]` or `#[cfg_attr]` `let`,
+/// raw-spelled or not, hides no call.
+#[test]
+fn macro_let_shadows() {
+    let glob = "use crate::engine::scan::*;\n";
+    let target = "crate::engine::scan::pick via crate::rules::default_ruleset";
+    let lines = |body: &str| -> Vec<usize> {
+        run_on(&[SCAN_PICK, (TARGET, &format!("{glob}{body}"))])
+            .into_iter()
+            .inspect(|v| assert_eq!((v.target.as_str(), v.rule), (target, PICKS)))
+            .map(|v| v.line)
+            .collect()
+    };
+    let after = "macro_rules! m { () => {\n    let pick = || ();\n    pick();\n} }\n";
+    assert_eq!(lines(after), Vec::<usize>::new());
+    let before = "macro_rules! m { () => {\n    pick();\n    let pick = || ();\n} }\n";
+    assert_eq!(lines(before), [3]);
+    let arms =
+        "macro_rules! m {\n    () => { let pick = || (); pick(); };\n    (x) => { pick(); };\n}\n";
+    assert_eq!(lines(arms), [4]);
+    let outer = "fn f() {\n    m! { let pick = || (); pick(); }\n    pick();\n}\n";
+    assert_eq!(lines(outer), [4]);
+    let test_let =
+        "macro_rules! m { () => {\n    #[cfg(test)] let pick = || ();\n    pick();\n} }\n";
+    assert_eq!(lines(test_let), [4]);
+    for gate in [
+        "#[r#cfg(test)]",
+        "#[r#cfg(unix)]",
+        "#[r#cfg_attr(unix, cfg(test))]",
+    ] {
+        let raw = format!(
+            "macro_rules! m {{ () => {{\n    {gate} let pick = || ();\n    pick();\n}} }}\n"
+        );
+        assert_eq!(lines(&raw), [4], "{gate}");
+    }
+}
+
+/// A `#[cfg]` on a struct-pattern field makes that field's bindings, and no
+/// sibling's, conditional: a later call still reaches the glob import.
+#[test]
+fn field_cfg_binds() {
+    let binders = [
+        "macro_rules! m { () => { let PAT = h(); pick(); } }",
+        "fn f() { let PAT = h(); pick(); }",
+        "fn f() { h(|PAT| pick()); }",
+        "fn f(PAT: Hooks) { pick(); }",
+        "fn f() { match h() { PAT => pick() } }",
+    ];
+    let run = |binder: &str, pat: &str| {
+        let src = format!(
+            "use crate::engine::scan::*;\n{}\n",
+            binder.replace("PAT", pat)
+        );
+        let rules: Vec<_> = run_on(&[SCAN_PICK, (TARGET, &src)])
+            .into_iter()
+            .map(|v| v.rule)
+            .collect();
+        rules
+    };
+    let gates = [
+        "#[cfg(test)]",
+        "#[cfg(unix)]",
+        "#[r#cfg(test)]",
+        "#[cfg_attr(unix, cfg(test))]",
+    ];
+    for binder in binders {
+        for field in ["pick", "select: pick", "select: Some(pick)"] {
+            for gate in gates {
+                let pat = format!("Hooks {{ {gate} {field}, .. }}");
+                assert_eq!(run(binder, &pat), [PICKS], "{binder} {pat}");
+            }
+            for pat in [
+                format!("Hooks {{ {field}, .. }}"),
+                format!("Hooks {{ #[cfg(test)] other, {field}, .. }}"),
+            ] {
+                assert!(run(binder, &pat).is_empty(), "{binder} {pat}");
+            }
+        }
+    }
 }
 
 /// `as $name` in a macro body's use group is a rename, not another leaf.
@@ -929,6 +1178,10 @@ fn path_attr() {
         "#[cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
         "#[cfg_attr(unix, cfg_attr(all(), path = \"other.rs\"))]\nmod x;\n",
         "#[cfg_attr(unix, doc = \"x\", path = \"other.rs\")]\nmod x;\n",
+        "#[r#path = \"other.rs\"]\nmod x;\n",
+        "#[cfg_attr(unix, r#path = \"other.rs\")]\nmod x;\n",
+        "#[r#cfg_attr(unix, path = \"other.rs\")]\nmod x;\n",
+        "#[cfg_attr(unix, r#cfg_attr(all(), r#path = \"other.rs\"))]\nmod x;\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
@@ -940,6 +1193,8 @@ fn path_attr() {
     for src in [
         "macro_rules! m { ($n:ident) => { #[path = \"o.inc\"] mod $n; } }\n",
         "macro_rules! m { ($n:ident) => { #[cfg_attr(unix, path = \"o.inc\")] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#path = \"o.inc\"] mod $n; } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#cfg_attr(unix, r#path = \"o.inc\")] mod $n; } }\n",
     ] {
         assert_eq!(
             diags(&[(TARGET, src)], TARGET),
@@ -947,8 +1202,13 @@ fn path_attr() {
             "{src}"
         );
     }
-    let doc = "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n";
-    assert!(run_on(&[(TARGET, doc)]).is_empty());
+    for doc in [
+        "macro_rules! m { ($n:ident) => { #[doc = \"x\"] mod $n {} } }\n",
+        "macro_rules! m { ($n:ident) => { #[r#doc = \"x\"] mod $n {} } }\n",
+        "#[r#doc = \"x\"]\nmod x {}\n",
+    ] {
+        assert!(run_on(&[(TARGET, doc)]).is_empty(), "{doc}");
+    }
     // Only an attribute named `path` counts, not the word elsewhere.
     for src in [
         "#[cfg_attr(unix, doc = stringify!(path))]\nmod x;\n",

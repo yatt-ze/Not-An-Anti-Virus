@@ -2223,3 +2223,30 @@ fn partial_marker_agreement() {
         "{readings:?}"
     );
 }
+
+/// A compressed member's consumed input is masked even when it delivers
+/// no output: an empty deflated member, and one whose first block fails
+/// (§6.2, #507).
+#[test]
+fn compressed_input_masked_without_output() {
+    let (seen, r) = read_all(&plain(&[Spec::deflated("e", b"")]));
+    assert!(seen.is_empty() && r.gaps.is_empty(), "{:?}", r.gaps);
+    // Data at 30 + 1: a 5-byte empty stored block.
+    assert_eq!(r.data_spans, vec![31..36]);
+
+    // A stored block whose NLEN is not LEN's complement.
+    let mut bad = Spec::deflated("b", b"hello");
+    bad.payload = vec![0x01, 0x05, 0x00, 0x00, 0x00, b'h', b'e', b'l', b'l', b'o'];
+    bad.csize = bad.payload.len() as u64;
+    bad.local_csize = bad.csize;
+    let (seen, r) = read_all(&plain(&[bad]));
+    assert!(seen.is_empty());
+    assert!(
+        kinds(&r).contains(&GapKind::Damaged(Damage::Undecodable)),
+        "{:?}",
+        r.gaps
+    );
+    assert_eq!(r.data_spans.len(), 1);
+    assert_eq!(r.data_spans[0].start, 31);
+    assert!(!r.data_spans[0].is_empty(), "{:?}", r.data_spans);
+}

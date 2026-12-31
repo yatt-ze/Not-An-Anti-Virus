@@ -1,6 +1,7 @@
 use std::io::Read;
 
 use super::*;
+use crate::test_util::{git as tgit, TempDir};
 
 #[test]
 fn sha_validation() {
@@ -74,4 +75,47 @@ fn caps_bytes_read() {
     let mut r = Endless(0);
     assert!(read_text(&mut r, 100).is_err());
     assert!(r.0 <= 101 + 8192, "read {}", r.0);
+}
+
+/// Repo `name` under `t` whose one commit has message `msg`.
+fn mk_repo(t: &TempDir, name: &str, msg: &str) -> PathBuf {
+    let p = t.path().join(name);
+    std::fs::create_dir(&p).unwrap();
+    tgit(&p, &["init", "--quiet"]);
+    tgit(&p, &["commit", "--quiet", "--allow-empty", "-m", msg]);
+    p
+}
+
+/// A trailing space in the repository name is kept, so the sibling spelt
+/// without it is not used.
+#[test]
+fn prepare_spaced_repo() {
+    let t = TempDir::new("vm-spaced");
+    let spaced = mk_repo(&t, "r ", "spaced");
+    let sibling = mk_repo(&t, "r", "sibling");
+    let want = tgit(&spaced, &["rev-parse", "HEAD"]);
+    assert_ne!(want, tgit(&sibling, &["rev-parse", "HEAD"]));
+    let out = t.path().join("out");
+    let run = prepare_compare(&spaced, "x", "HEAD", "HEAD", Some(&out)).unwrap();
+    assert_eq!((&run.new, &run.base), (&want, &want));
+    let heads = tgit(
+        &spaced,
+        &["bundle", "list-heads", run.bundle.to_str().unwrap()],
+    );
+    assert!(heads.contains(&want), "{heads}");
+}
+
+/// [`prepare_spaced_repo`] with the caller's `GIT_DIR` naming another
+/// repository. Runs in a child because the environment is process-wide.
+#[test]
+fn prepare_ignores_git_dir() {
+    let t = TempDir::new("vm-gitdir");
+    let other = mk_repo(&t, "other", "other");
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "vm::tests::prepare_spaced_repo"])
+        .env("GIT_DIR", other.join(".git"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
 }

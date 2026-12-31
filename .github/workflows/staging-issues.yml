@@ -1,7 +1,8 @@
 # When a PR merges into staging, mark each issue its body says it fixes
-# ("Fixes #n", "Closes #n", "Resolves #n") with the fixed-in-staging label
-# and a "Fixed in staging by #PR" comment. Merges into staging close
-# nothing; the release PR lists one `Fixes #n` per labelled issue (§13).
+# ("Fixes #n", "Closes #n", "Resolves #n") with the fixed-in-staging label,
+# creating the label if needed. It doesn't comment: the PR body's reference
+# already links them. Merges into staging close nothing; the release PR lists
+# one `Fixes #n` per labelled issue (§13).
 name: staging issues
 
 on:

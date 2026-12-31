@@ -1,4 +1,5 @@
 use super::*;
+use crate::formats::distribution::RefQuery;
 
 /// Ceiling on what the script rule can contribute — the sub-scan total climbs
 /// fast when several markers match, and Phase 0a scoring is a plain sum (§12).

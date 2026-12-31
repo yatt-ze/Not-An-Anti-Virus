@@ -20,7 +20,7 @@ use super::{
 /// has entries or a directory record where its size or start puts one; or
 /// either that record or the last one, trailing bytes allowed, by any
 /// reading of which a directory a reader finds names a local header
-/// ([`finds_member`]). `None` if a read in range fails.
+/// (`finds_member`). `None` if a read in range fails.
 pub fn is_zip_format<S: ByteSource + ?Sized>(src: &S) -> Option<bool> {
     let budget = Cell::new(MAX_PROBE_BYTES);
     let len = src.source_len();

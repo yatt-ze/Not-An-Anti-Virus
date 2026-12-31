@@ -2,6 +2,7 @@
 #   cargo fmt --all -- --check
 #   cargo clippy --workspace --all-targets -- -D warnings
 #   cargo test --workspace
+#   cargo xtask arch
 # plus fmt, clippy and a build of the nightly-only fuzz targets
 # (crates/nav-core/fuzz is a separate workspace by design, so it is not
 # covered by --all/--workspace), a
@@ -95,6 +96,7 @@ jobs:
       - run: shellcheck install.sh .github/scripts/*.sh
       - run: .github/scripts/staging-issues-test.sh
       - run: .github/scripts/release-notes-test.sh
+      - run: .github/scripts/release-state-test.sh
       - run: .github/scripts/ci-dedupe-test.sh
 
   test:

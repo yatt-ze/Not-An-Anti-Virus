@@ -417,6 +417,22 @@ keep_prev_edit() {
     path_hint "$1" nointro "$2"
 }
 
+# Reports that startup file $2 already puts $1 on PATH. True if it may be
+# recorded; else says why uninstall won't remove the line, unless the receipt
+# already names $2 (§13): then uninstall decides.
+block_held() {
+    _why=
+    if rc_editable "$2"; then
+        _held=0
+    else
+        _held=1
+        [ "$PATH_EDIT" = "$2" ] || _why="; navctl uninstall won't remove that line: $RC_WHY"
+    fi
+    note "$(pretty "$1") is already added to PATH in $(pretty "$2")$_why"
+    printf 'Open a new terminal to start using navctl.\n\n'
+    return $_held
+}
+
 # Puts $1 on PATH in the user's zsh or bash startup file, after asking
 # unless NAV_MODIFY_PATH says otherwise; else prints how. Sets PATH_EDIT.
 # While an earlier install's edit in another file remains, only prints how.
@@ -431,12 +447,21 @@ offer_path() {
         /*) path_chars_ok "$_rc" || _rc= ;;
         *) _rc= ;;
     esac
-    if [ -z "$_rc" ] || [ "$_mode" = 0 ]; then
+    if [ -z "$_rc" ]; then
         path_hint "$1" "" "$_rc"
         return
     fi
     path_value "$1"
     _export="export PATH=\"$PVAL:\$PATH\""
+    if [ "$_mode" = 0 ]; then
+        # Edits are off, but a block already there is reported, not re-suggested.
+        if rc_has_block "$_rc" "$_export"; then
+            block_held "$1" "$_rc" || :
+        else
+            path_hint "$1" "" "$_rc"
+        fi
+        return
+    fi
     if [ -n "$PREV_PATH_EDIT" ] && [ "$PREV_PATH_EDIT" != "$_rc" ]; then
         prev_edit_state "$PREV_PATH_EDIT"
         if [ "$PREV_STATE" != gone ]; then
@@ -445,9 +470,7 @@ offer_path() {
         fi
     fi
     if rc_has_block "$_rc" "$_export"; then
-        note "$(pretty "$1") is already added to PATH in $(pretty "$_rc")"
-        printf 'Open a new terminal to start using navctl.\n\n'
-        PATH_EDIT=$_rc
+        if block_held "$1" "$_rc"; then PATH_EDIT=$_rc; fi
         return
     fi
     if ! rc_editable "$_rc"; then

@@ -8,7 +8,6 @@
 //! removable-volume prompt (#187) and flakes under load (#243). CI always runs them.
 #![cfg(target_os = "macos")]
 
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -31,10 +30,7 @@ macro_rules! sandbox {
         {
             Sandbox::new($tag)
         } else {
-            let _ = writeln!(
-                std::io::stderr(),
-                "skipped: set NAV_DISK_IMAGE_TESTS=1 to run disk-image tests"
-            );
+            nav_core::safe_eprintln!("skipped: set NAV_DISK_IMAGE_TESTS=1 to run disk-image tests");
             return;
         }
     };
@@ -164,8 +160,7 @@ fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
             return true;
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let _ = writeln!(
-            std::io::stderr(),
+        nav_core::safe_eprintln!(
             "hdiutil {args:?} attempt {attempt}: {}: {}",
             out.status,
             stderr.trim()

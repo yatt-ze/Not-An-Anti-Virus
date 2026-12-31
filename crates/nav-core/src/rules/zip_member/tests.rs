@@ -769,3 +769,75 @@ fn fixture_zips_scan_as_expected() {
     assert_eq!(r.recommendation, Recommendation::NoAction);
     assert!(r.signals.iter().any(|s| s.id == "uninspected-container"));
 }
+
+/// `in.zip` holding a zip whose `z.txt` the local header sizes to `short`
+/// and the directory to `short` plus `tail`, then a descriptor-backed
+/// member behind `junk`.
+fn conflicting_nested(tail: &str, junk: &str) -> ScanContext {
+    let mut z = Spec::stored("z.txt", format!("short{tail}").as_bytes());
+    z.local_csize = 5;
+    z.local_usize = 5;
+    z.local_crc = zip::tests_support::crc(b"short");
+    let mut d = Spec::stored("d.txt", b"descriptor data").streamed();
+    d.gap_before = junk.as_bytes().to_vec();
+    let inner = plain(&[z, d]);
+    ctx(plain(&[Spec::stored("in.zip", &inner)]))
+}
+
+/// Findings starting `{label}: ` for `CURL_LINE`.
+fn curl_findings(read: &ZipInspection, label: &str) -> usize {
+    let prefix = format!("{label}: ");
+    read.findings
+        .kept
+        .iter()
+        .filter(|f| f.starts_with(&prefix) && f.contains("piped to a shell"))
+        .count()
+}
+
+/// Stored bytes that only a longer reading covers are scanned once, by
+/// that member's visit, and masked from the nested zip's raw visit; the
+/// disagreement stays a gap. Outside both extents they reach the raw
+/// visit (§6.2, #507).
+#[test]
+fn stored_extent_scanned_once() {
+    let ctx = conflicting_nested(CURL_LINE, "");
+    let read = inspect(&ctx, &ZipLimits::default(), embedded_content_ruleset).unwrap();
+    assert_eq!(
+        curl_findings(&read, "in.zip!z.txt"),
+        1,
+        "{:?}",
+        read.findings.kept
+    );
+    assert_eq!(
+        curl_findings(&read, "in.zip"),
+        0,
+        "{:?}",
+        read.findings.kept
+    );
+    let gaps = read.gaps.join(MAX_LISTED);
+    assert!(
+        gaps.contains("central directory and local header disagree"),
+        "{gaps}"
+    );
+
+    let ctx = conflicting_nested("", CURL_LINE);
+    let read = inspect(&ctx, &ZipLimits::default(), embedded_content_ruleset).unwrap();
+    assert_eq!(
+        curl_findings(&read, "in.zip"),
+        1,
+        "{:?}",
+        read.findings.kept
+    );
+    assert_eq!(
+        curl_findings(&read, "in.zip!z.txt"),
+        0,
+        "{:?}",
+        read.findings.kept
+    );
+    assert_eq!(
+        curl_findings(&read, "in.zip!d.txt"),
+        0,
+        "{:?}",
+        read.findings.kept
+    );
+}

@@ -69,8 +69,20 @@ impl Walker<'_> {
         self.record_as(segs, line, true);
     }
 
+    /// Records the module prefix of a metavariable `use` leaf, except where
+    /// it is the crate root: the leaf names one root item, not a glob.
+    pub(super) fn record_prefix(&mut self, segs: &[String], line: usize) {
+        let mut res = self.resolve(segs, true);
+        res.retain(|r| !(r.end == End::Module && r.hops.last().is_some_and(|h| h.is_empty())));
+        self.push_ref(res, line);
+    }
+
     fn record_as(&mut self, segs: &[String], line: usize, import: bool) {
         let res = self.resolve(segs, import);
+        self.push_ref(res, line);
+    }
+
+    fn push_ref(&mut self, res: Vec<Res>, line: usize) {
         if !res.is_empty() {
             self.refs.push(Ref {
                 line,
@@ -131,6 +143,21 @@ impl Walker<'_> {
             route: self.route,
             field: None,
         });
+    }
+
+    /// Walks `stmts` in order; each `let` binds from the next statement on,
+    /// over what it shadows, until the end of `stmts`.
+    pub(super) fn stmts(&mut self, stmts: &[Stmt]) {
+        let depth = self.locals.len();
+        for s in stmts {
+            self.visit_stmt(s);
+            if let Stmt::Local(l) = s {
+                if !skipped(&l.attrs) {
+                    self.bind_pat(&l.pat, collect::conditional(&l.attrs));
+                }
+            }
+        }
+        self.locals.truncate(depth);
     }
 
     /// Runs `f` with `frame` pushed, unless it binds nothing.
@@ -276,7 +303,9 @@ fn pat_binds(p: &Pat, cond: bool, out: &mut Frame) {
         Pat::Paren(x) => pat_binds(&x.pat, cond, out),
         Pat::Reference(x) => pat_binds(&x.pat, cond, out),
         Pat::Slice(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
-        Pat::Struct(x) => x.fields.iter().for_each(|f| pat_binds(&f.pat, cond, out)),
+        Pat::Struct(x) => x.fields.iter().for_each(|f| {
+            pat_binds(&f.pat, cond || collect::conditional(&f.attrs), out);
+        }),
         Pat::Tuple(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
         Pat::TupleStruct(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
         Pat::Type(x) => pat_binds(&x.pat, cond || collect::conditional(&x.attrs), out),
@@ -333,14 +362,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_impl_item(&mut self, i: &'ast ImplItem) {
-        let attrs = match i {
-            ImplItem::Const(x) => &x.attrs,
-            ImplItem::Fn(x) => &x.attrs,
-            ImplItem::Type(x) => &x.attrs,
-            ImplItem::Macro(x) => &x.attrs,
-            _ => return,
-        };
-        if !skipped(attrs) {
+        if !skipped(collect::impl_item_attrs(i)) {
             visit::visit_impl_item(self, i);
         }
     }
@@ -350,14 +372,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_trait_item(&mut self, i: &'ast TraitItem) {
-        let attrs = match i {
-            TraitItem::Const(x) => &x.attrs,
-            TraitItem::Fn(x) => &x.attrs,
-            TraitItem::Type(x) => &x.attrs,
-            TraitItem::Macro(x) => &x.attrs,
-            _ => return,
-        };
-        if !skipped(attrs) {
+        if !skipped(collect::trait_item_attrs(i)) {
             visit::visit_trait_item(self, i);
         }
     }
@@ -435,11 +450,7 @@ impl<'ast> Visit<'ast> for Walker<'_> {
     }
 
     fn visit_fn_arg(&mut self, a: &'ast FnArg) {
-        let attrs = match a {
-            FnArg::Typed(t) => &t.attrs,
-            FnArg::Receiver(r) => &r.attrs,
-        };
-        if !skipped(attrs) {
+        if !skipped(collect::fn_arg_attrs(a)) {
             visit::visit_fn_arg(self, a);
         }
     }
@@ -458,25 +469,29 @@ impl<'ast> Visit<'ast> for Walker<'_> {
         let depth = self.locals.len();
         self.krate.number(&mut frame);
         self.locals.push(frame);
-        for s in &b.stmts {
-            self.visit_stmt(s);
-            // A `let` binds from the next statement on, over what it shadows.
-            if let Stmt::Local(l) = s {
-                if !skipped(&l.attrs) {
-                    self.bind_pat(&l.pat, collect::conditional(&l.attrs));
-                }
-            }
-        }
+        self.stmts(&b.stmts);
         self.locals.truncate(depth);
         self.nested -= 1;
     }
 
     fn visit_expr_closure(&mut self, c: &'ast ExprClosure) {
-        let mut frame = Frame::default();
-        c.inputs
+        // A `#[cfg(test)]` parameter is test code: neither bound nor walked.
+        let inputs: Vec<&Pat> = c
+            .inputs
             .iter()
-            .for_each(|p| pat_binds(p, false, &mut frame));
-        self.scoped(frame, |w| visit::visit_expr_closure(w, c));
+            .filter(|p| !skipped(collect::pat_attrs(p)))
+            .collect();
+        let mut frame = Frame::default();
+        inputs.iter().for_each(|p| pat_binds(p, false, &mut frame));
+        self.scoped(frame, |w| {
+            c.attrs.iter().for_each(|a| w.visit_attribute(a));
+            if let Some(l) = &c.lifetimes {
+                w.visit_bound_lifetimes(l);
+            }
+            inputs.iter().for_each(|p| w.visit_pat(p));
+            w.visit_return_type(&c.output);
+            w.visit_expr(&c.body);
+        });
     }
 
     fn visit_expr_path(&mut self, e: &'ast ExprPath) {

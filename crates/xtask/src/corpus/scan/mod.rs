@@ -168,7 +168,9 @@ fn open_target(t: &Target) -> Result<(Navctl, Mutex<Sink>)> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let err_path = PathBuf::from(format!("{}.err", out.display()));
+    let mut err_path = out.clone().into_os_string();
+    err_path.push(".err");
+    let err_path = PathBuf::from(err_path);
     let sink = Sink {
         out: BufWriter::new(File::create(&out).with_context(|| out.display().to_string())?),
         err: BufWriter::new(

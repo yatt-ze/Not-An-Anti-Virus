@@ -21,7 +21,7 @@ const _: () = assert!(
 /// image volume, where a legitimate image holds an `.app`. One signal: weight
 /// 10 when `codesign` reads a real signing identity, else 15. An unreadable
 /// signature scores 15, since the file's author can force one. Needs
-/// [`ScanContext::image_root`], so it never fires outside `navctl`'s image
+/// `ScanContext::image_root`, so it never fires outside `navctl`'s image
 /// mounts; elsewhere it reports no match, not a gap.
 pub struct DiskImageRootRule;
 
