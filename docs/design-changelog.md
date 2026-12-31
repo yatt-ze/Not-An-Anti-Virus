@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.140 (2026-12-31):** §8, §13: added `nightly.yml`, which publishes the nightly builds (#661). Its decisions (whether to build, which version, what to prune) are in `nightly.sh`, tested against a stub `gh` and the version table `navctl` and `install.sh` share. A build is tagged only if `staging` still points at the planned commit: re-running failed jobs reuses an earlier plan, and could otherwise publish old code as the newest nightly. The cost is that a push during the build drops that night's nightly. A withdrawn nightly keeps its tag and counts as built, so a commit that failed smoke isn't rebuilt every night. Pruning runs only after a new nightly passed smoke, and a failed lookup deletes nothing. The schedule starts once the workflow is on `main`.
+
+---
+
 **Changelog from v1.139 (2026-12-31):** §8, §13: `install.sh` follows the nightly channel (#661). `NAV_CHANNEL` sets it, and unset keeps the channel recorded for that install path, read before anything is looked up so a deleted `navctl` stays on its channel. The release list is parsed with macOS's own `plutil`, since a stock Mac has no `jq` and splitting JSON as text can't tell a release's tag from a nested one; the reply must be one whole JSON array, checked against JSON's grammar too because `plutil` takes comments and trailing commas, and drafts are skipped. The commands the script prints now repeat an explicit `NAV_INSTALL_DIR`; without it they installed a second copy in the default directory. The request ignores `.curlrc`, because a saved login would list withdrawn drafts. One version table tests the script and `navctl` alike; the one intended difference is that the script takes at most 18 digits per number.
 
 ---

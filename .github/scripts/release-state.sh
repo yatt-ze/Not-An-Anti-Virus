@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Moves a release candidate between states (§13, #517). Needs bash, gh and jq.
+# Moves a release candidate or nightly between states (§13, #517, #661).
+# Needs bash, gh and jq. A nightly tag can be withdrawn or cleaned up, never promoted.
 #   release-state.sh promote ID TAG   pre-release -> stable and latest
 #   release-state.sh withdraw ID TAG  pre-release -> draft (tag and assets kept)
 #   release-state.sh cleanup ID TAG   after a failed publish; ID may be empty
@@ -14,7 +15,15 @@ api="repos/$repo/releases/$id"
 
 fail() { echo "::error::$*"; exit 1; }
 
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "release-state: bad tag '$tag'"
+nightly=false
+if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  # nightly.sh decides what a nightly tag is.
+  known=$("$(dirname "$0")/nightly.sh" keys <<<"$tag" | cut -d' ' -f6)
+  if [ "$cmd" = promote ] || [ -z "$tag" ] || [ "$known" != "$tag" ]; then
+    fail "release-state: bad tag '$tag'"
+  fi
+  nightly=true
+fi
 if [ -n "$id" ] || [ "$cmd" != cleanup ]; then
   [[ "$id" =~ ^[0-9]+$ ]] || fail "release-state: bad release ID '$id'"
 fi
@@ -67,6 +76,10 @@ case "$cmd" in
   withdraw)
     require_candidate
     gh api -X PATCH "$api" -F draft=true >/dev/null
+    if [ "$nightly" = true ]; then
+      echo "::error::$tag failed its smoke test and is back to a draft; its tag is kept, so this commit isn't built again. For a transient failure, un-draft it and re-run the failed jobs: gh api -X PATCH $api -F draft=false -F prerelease=true. For a real defect, fix it on staging; the next nightly picks it up."
+      exit 0
+    fi
     echo "::error::$tag was not promoted (smoke or promote did not succeed) and is back to a draft; its tag and assets are kept and the tag is never reused. For a transient failure, un-draft it and re-run the failed jobs, which re-runs promote, after smoke if smoke failed: gh api -X PATCH $api -F draft=false -F prerelease=true. For a real defect, release the fix as a new version."
     ;;
   cleanup)
@@ -86,6 +99,10 @@ case "$cmd" in
     fi
     # Published (a PATCH may have applied with the reply lost) or unreadable:
     # keep the tag, since it names assets users may already have.
+    if [ "$nightly" = true ]; then
+      echo "::error::publishing $tag failed after release $id was made, and it may be published without a smoke test. Nothing was deleted. If it is not a draft, hide it: gh api -X PATCH $api -F draft=true. Keep its tag; the next nightly gets a new version."
+      exit 1
+    fi
     echo "::error::publishing $tag failed after release $id was made, and it may be published as a pre-release. Nothing was deleted. Smoke did not run, and re-running publish fails on the existing tag, so this candidate cannot be promoted. If it is not a draft, hide it: gh api -X PATCH $api -F draft=true. Keep its tag, and release the fixes as a new version."
     exit 1
     ;;

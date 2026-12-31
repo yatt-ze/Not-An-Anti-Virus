@@ -232,6 +232,54 @@ check "deletes only the tag" patches 0
 check "no release call" no_release_call
 check "one call" [ "$(wc -l <"$STUB/calls")" -eq 1 ]
 
+# --- nightlies (#661): withdraw and cleanup only
+nightly=v0.26.2-nightly.20261222.2
+case_dir nightly-withdraw
+release 7 $nightly false true
+run withdraw 7 $nightly
+check "withdraws" ok
+check "one PATCH" patches 1
+check "back to draft" patched "draft=true"
+check "recovery by release ID" says "gh api -X PATCH repos/o/r/releases/7 -F draft=false -F prerelease=true"
+check "no talk of promotion" silent "promote"
+
+case_dir nightly-cleanup-draft
+release 7 $nightly true false
+run cleanup 7 $nightly
+check "ok" ok
+check "deletes the release" deleted "repos/o/r/releases/7"
+check "deletes the tag" deleted "repos/o/r/git/refs/tags/$nightly"
+
+case_dir nightly-cleanup-published
+release 7 $nightly false true
+run cleanup 7 $nightly
+check "fails" refused
+check "deletes nothing" unchanged
+check "hides it by ID" says "gh api -X PATCH repos/o/r/releases/7 -F draft=true"
+
+case_dir nightly-promote
+release 7 $nightly false true; stable v0.26.1
+run promote 7 $nightly
+check "refuses" refused
+check "no change" unchanged
+check "blames the tag" says "bad tag"
+
+# Every nightly-like version the table shared with navctl and install.sh refuses.
+versions="$(dirname "$script")/../../crates/navctl/tests/data/release_versions.txt"
+bad_nightlies=$(sed -n 's/^bad \([0-9].*-.*\)/v\1/p' "$versions")
+case_dir nightly-bad-table
+check "table has bad nightlies" [ "$(wc -l <<<"$bad_nightlies")" -ge 10 ]
+for bad in $bad_nightlies; do
+  for cmd in withdraw cleanup; do
+    case_dir "nightly-bad-$cmd-$bad"
+    if [ "$cmd" = cleanup ]; then release 7 "$bad" true true; else release 7 "$bad" false true; fi
+    run $cmd 7 "$bad"
+    check "refuses" refused
+    check "no change" unchanged
+    check "blames the tag" says "bad tag"
+  done
+done
+
 if [ "$fails" -gt 0 ]; then
   echo "$fails release-state check(s) failed"
   exit 1

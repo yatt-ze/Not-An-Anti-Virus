@@ -97,6 +97,7 @@ jobs:
       - run: .github/scripts/staging-issues-test.sh
       - run: .github/scripts/release-notes-test.sh
       - run: .github/scripts/release-state-test.sh
+      - run: .github/scripts/nightly-test.sh
       - run: .github/scripts/ci-dedupe-test.sh
 
   test:
@@ -123,6 +124,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+      # nightly.sh stamps the version on macOS: bash 3.2 and BSD awk.
+      - name: nightly script tests
+        if: runner.os == 'macOS'
+        run: /bin/bash .github/scripts/nightly-test.sh
       - name: verify install/uninstall (fake prefix)
         run: cargo run --locked -p xtask -- verify --fake
       - name: nav-core layering (§2.1)
