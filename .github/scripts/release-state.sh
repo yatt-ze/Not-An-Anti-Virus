@@ -54,7 +54,8 @@ delete_tag() {
   local list users
   list=$(gh api --paginate "repos/$repo/releases?per_page=100" -q '
     if type != "array" then error("not a list") else .[] end
-    | if (.id | type) == "number" and (.tag_name | type) == "string"
+    | if (.id | type) == "number" and .id > 0 and .id == (.id | floor)
+        and (.tag_name | type) == "string" and (.tag_name | test("^\\S+$"))
       then "\(.id) \(.tag_name)" else error("malformed release") end') ||
     fail "could not list the releases, so $tag was kept. If no release uses it: gh api -X DELETE $tag_api"
   users=$(awk -v tag="$tag" -v gone="${1:-}" '$2 == tag && $1 != gone { print $1 }' <<<"$list" | paste -sd ' ' -)

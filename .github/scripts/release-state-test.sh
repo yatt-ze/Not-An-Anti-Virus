@@ -307,11 +307,22 @@ run cleanup "" v0.26.2
 check "fails" refused
 check "deletes nothing" unchanged
 
-case_dir cleanup-no-id-list-malformed
-reply "$list_path" '[{"id":7,"draft":true}]'
+n=0
+for bad in '[{"id":7,"draft":true}]' '[{"id":7,"tag_name":""}]' '[{"id":7,"tag_name":"v0.26.1 x"}]' \
+  '[{"id":7.5,"tag_name":"v0.26.1"}]' '[{"id":0,"tag_name":"v0.26.1"}]' '[{"tag_name":"v0.26.1"}]' '{}'; do
+  n=$((n + 1))
+  case_dir "cleanup-no-id-list-malformed-$n"
+  reply "$list_path" "$bad"
+  run cleanup "" v0.26.2
+  check "fails" refused
+  check "deletes nothing" unchanged
+done
+
+case_dir cleanup-no-id-no-releases
+listed
 run cleanup "" v0.26.2
-check "fails" refused
-check "deletes nothing" unchanged
+check "ok" ok
+check "deletes the tag" deleted "$tag_ref"
 
 # --- nightlies (#661): withdraw and cleanup only
 nightly=v0.26.2-nightly.20261222.2
