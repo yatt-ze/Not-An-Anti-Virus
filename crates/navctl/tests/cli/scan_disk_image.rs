@@ -377,14 +377,10 @@ fn a_corrupted_image_is_partial_with_a_reason() {
     sb.assert_clean();
 }
 
-/// An encrypted image stops at `hdiutil isencrypted`, never reaching
-/// `imageinfo` or `attach`, so no passphrase prompt can appear; it scans
-/// `Partial` through `uninspected-container`.
-#[test]
-fn an_encrypted_image_is_never_attached() {
-    let sb = sandbox!("encrypted");
-    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
-    let image = sb.root.join("enc.dmg");
+/// An AES-128 encrypted UDZO image of `sb.src()`, password `pw`.
+fn encrypted_image(sb: &Sandbox, name: &str) -> PathBuf {
+    use std::io::Write;
+    let image = sb.root.join(name);
     let mut child = Command::new("/usr/bin/hdiutil")
         .args(["create", "-quiet", "-encryption", "AES-128", "-stdinpass"])
         .args(["-format", "UDZO", "-srcfolder"])
@@ -393,10 +389,20 @@ fn an_encrypted_image_is_never_attached() {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    use std::io::Write;
     child.stdin.take().unwrap().write_all(b"pw").unwrap();
     assert!(child.wait().unwrap().success());
     sb.wait_released();
+    image
+}
+
+/// An encrypted image stops at `hdiutil isencrypted`, never reaching
+/// `imageinfo` or `attach`, so no passphrase prompt can appear; it scans
+/// `Partial` through `uninspected-container`.
+#[test]
+fn an_encrypted_image_is_never_attached() {
+    let sb = sandbox!("encrypted");
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    let image = encrypted_image(&sb, "enc.dmg");
 
     let start = Instant::now();
     let out = sb.navctl(&["scan"], &image);
@@ -1158,6 +1164,173 @@ fn two_scans_overlap() {
         sb.assert_clean();
         return;
     }
+}
+
+/// `navctl args image` run to completion within [`RUN_BOUND`].
+fn bounded(sb: &Sandbox, args: &[&str], image: &Path) -> Output {
+    Spawned::start(sb, args, image).finish(RUN_BOUND)
+}
+
+/// Replaces `target` with `with` (a rename, as `mv -f`) while navctl's
+/// `hdiutil imageinfo` child is stopped, then resumes it. `None` if the
+/// window was missed; the run's output is dropped then.
+fn swap_during_info(sb: &Sandbox, target: &Path, with: &Path) -> Option<Output> {
+    let mut run = Spawned::start(sb, &["scan", "--json"], target);
+    let paused = run
+        .find_child("imageinfo", Duration::from_secs(30))
+        .filter(|pid| run.pause(*pid));
+    let Some(info) = paused else {
+        run.finish(RUN_BOUND);
+        return None;
+    };
+    std::fs::rename(with, target).unwrap();
+    run.resume(info);
+    Some(run.finish(RUN_BOUND))
+}
+
+/// An image replaced after navctl cloned it, while its `imageinfo` runs, is
+/// not the one scanned: the clone is (§6.2). A plain and an encrypted
+/// replacement both leave the original's member in the report.
+#[test]
+fn a_replaced_image_is_not_scanned() {
+    let sb = sandbox!("replace");
+    std::fs::write(sb.src().join("a-only.txt"), "original\n").unwrap();
+    let original = sb.image("original.dmg", "UDZO");
+    std::fs::remove_file(sb.src().join("a-only.txt")).unwrap();
+    std::fs::copy(DROPPER_SH, sb.src().join("swapped-in.sh")).unwrap();
+    let plain = sb.image("plain.dmg", "UDZO");
+    let encrypted = encrypted_image(&sb, "enc.dmg");
+
+    let target = sb.root.join("target.dmg");
+    for replacement in [&plain, &encrypted] {
+        let next = sb.root.join("next.dmg");
+        let start = Instant::now();
+        let mut swapped = None;
+        for _ in 0..3 {
+            std::fs::copy(&original, &target).unwrap();
+            std::fs::copy(replacement, &next).unwrap();
+            swapped = swap_during_info(&sb, &target, &next);
+            if swapped.is_some() {
+                break;
+            }
+        }
+        let out = swapped.expect("never replaced the image during imageinfo");
+        let (now, wanted) = (std::fs::metadata(&target), std::fs::metadata(replacement));
+        assert_eq!(now.unwrap().len(), wanted.unwrap().len(), "not replaced");
+        assert!(
+            start.elapsed() < Duration::from_secs(40),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let text = stdout(&out);
+        assert!(text.contains("target.dmg!a-only.txt"), "{text}");
+        assert!(!text.contains("swapped-in"), "{text}");
+        assert!(!text.contains("not inspected"), "{text}");
+        sb.assert_clean();
+    }
+}
+
+/// An image with one file, for the scratch-tampering tests.
+fn small_image(sb: &Sandbox) -> PathBuf {
+    std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
+    sb.image("small.dmg", "UDZO")
+}
+
+/// A scratch root other users can read is refused, not repaired: the scan
+/// is `Partial`, no run directory is made and the mode is left as found.
+#[test]
+fn an_open_scratch_root_is_refused() {
+    let sb = sandbox!("scratch-open");
+    let image = small_image(&sb);
+    std::fs::create_dir(sb.scratch()).unwrap();
+    std::fs::set_permissions(sb.scratch(), PermissionsExt::from_mode(0o755)).unwrap();
+    let out = bounded(&sb, &["scan"], &image);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("scratch directory unusable"),
+        "{}",
+        stdout(&out)
+    );
+    let mode = std::fs::metadata(sb.scratch())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(std::fs::read_dir(sb.scratch()).unwrap().count(), 0);
+    sb.assert_clean();
+}
+
+/// A scratch root that is a symlink is refused, and nothing is written
+/// through it.
+#[test]
+fn a_symlinked_scratch_root_is_refused() {
+    let sb = sandbox!("scratch-link");
+    let image = small_image(&sb);
+    let elsewhere = sb.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::set_permissions(&elsewhere, PermissionsExt::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, sb.scratch()).unwrap();
+    let out = bounded(&sb, &["scan"], &image);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("scratch directory unusable"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    assert!(std::fs::symlink_metadata(sb.scratch())
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    sb.assert_clean();
+}
+
+/// Run directories of a dead pid that a stranger planted are swept without
+/// following symlinks: links are removed as links, a directory holding a
+/// non-empty subdirectory is kept with a warning, and the targets stay.
+#[test]
+fn planted_run_dirs_do_no_harm() {
+    let sb = sandbox!("scratch-planted");
+    let image = small_image(&sb);
+    std::fs::create_dir(sb.scratch()).unwrap();
+    std::fs::set_permissions(sb.scratch(), PermissionsExt::from_mode(0o700)).unwrap();
+    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    let (empty, full) = (sb.root.join("victim-empty"), sb.root.join("victim-full"));
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("file"), "precious\n").unwrap();
+    let run = |tag: &str| sb.scratch().join(format!("{dead}-{tag}"));
+    let (files, link, links, mounts) = (run("aaaa"), run("bbbb"), run("cccc"), run("dddd"));
+    std::fs::create_dir_all(files.join("keep")).unwrap();
+    std::fs::write(files.join("keep/file"), "precious\n").unwrap();
+    std::os::unix::fs::symlink(&empty, &link).unwrap();
+    std::fs::create_dir(&links).unwrap();
+    std::os::unix::fs::symlink(&empty, links.join("link-empty")).unwrap();
+    std::os::unix::fs::symlink(&full, links.join("link-full")).unwrap();
+    std::fs::create_dir_all(mounts.join("mnt/mp")).unwrap();
+
+    let out = bounded(&sb, &["scan"], &image);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("keeping stale scratch directory"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(files.join("keep/file")).unwrap(),
+        "precious\n"
+    );
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(!links.exists() && !mounts.exists());
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(full.join("file")).unwrap(),
+        "precious\n"
+    );
+    assert_eq!(mounts_under(&sb.root), Vec::new());
 }
 
 /// The summary line of `scan --json`.
