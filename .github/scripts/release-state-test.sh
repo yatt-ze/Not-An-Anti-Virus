@@ -232,6 +232,46 @@ check "deletes only the tag" patches 0
 check "no release call" no_release_call
 check "one call" [ "$(wc -l <"$STUB/calls")" -eq 1 ]
 
+# --- nightlies (#661): withdraw and cleanup only
+nightly=v0.26.2-nightly.20261222.2
+case_dir nightly-withdraw
+release 7 $nightly false true
+run withdraw 7 $nightly
+check "withdraws" ok
+check "one PATCH" patches 1
+check "back to draft" patched "draft=true"
+check "recovery by release ID" says "gh api -X PATCH repos/o/r/releases/7 -F draft=false -F prerelease=true"
+check "no talk of promotion" silent "promote"
+
+case_dir nightly-cleanup-draft
+release 7 $nightly true false
+run cleanup 7 $nightly
+check "ok" ok
+check "deletes the release" deleted "repos/o/r/releases/7"
+check "deletes the tag" deleted "repos/o/r/git/refs/tags/$nightly"
+
+case_dir nightly-cleanup-published
+release 7 $nightly false true
+run cleanup 7 $nightly
+check "fails" refused
+check "deletes nothing" unchanged
+check "hides it by ID" says "gh api -X PATCH repos/o/r/releases/7 -F draft=true"
+
+case_dir nightly-promote
+release 7 $nightly false true; stable v0.26.1
+run promote 7 $nightly
+check "refuses" refused
+check "no change" unchanged
+check "blames the tag" says "bad tag"
+
+for bad in v0.26.2-nightly v0.26.2-nightly.2026122 $nightly.3 v0.26.2-nightly.20261222.1 v0.26.2-beta.1; do
+  case_dir "nightly-bad-$bad"
+  release 7 "$bad" false true
+  run withdraw 7 "$bad"
+  check "refuses" refused
+  check "no change" unchanged
+done
+
 if [ "$fails" -gt 0 ]; then
   echo "$fails release-state check(s) failed"
   exit 1
