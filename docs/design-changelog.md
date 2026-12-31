@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.141 (2026-12-31):** §13: cleanup after a failed publish keeps the tag unless no release uses it (#682). It deleted the tag when no release ID was recorded, without looking for a release whose create reply was lost, and also when deleting the draft had failed; either could leave a draft with no tag. It now lists every release before any tag deletion and keeps the tag if one still carries it or the list can't be read. A release found that way is reported, not deleted: without the ID nothing shows this run made it.
+
+---
+
 **Changelog from v1.140 (2026-12-31):** §8, §13: added `nightly.yml`, which publishes the nightly builds (#661). Its decisions (whether to build, which version, what to prune) are in `nightly.sh`, tested against a stub `gh` and the version table `navctl` and `install.sh` share. A build is tagged only if `staging` still points at the planned commit: re-running failed jobs reuses an earlier plan, and could otherwise publish old code as the newest nightly. The cost is that a push during the build drops that night's nightly. A withdrawn nightly keeps its tag and counts as built, so a commit that failed smoke isn't rebuilt every night. Pruning runs only after a new nightly passed smoke, and a failed lookup deletes nothing. The schedule starts once the workflow is on `main`.
 
 ---

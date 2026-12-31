@@ -8,7 +8,8 @@ mkdir "$tmp/bin"
 
 # The stub handles `gh api [-X M] [--paginate] PATH [-F|-f K=V] [-q FILTER]`.
 # GETs are served from $STUB/api/<key> (jq runs the script's own filter; a
-# missing file is a 404); every call is appended to $STUB/calls.
+# missing file is a 404); every call is appended to $STUB/calls. A line of
+# $STUB/fail names a "METHOD PATH" that fails, after any reply it has.
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -26,10 +27,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 echo "$method $path $all" >>"$STUB/calls"
-[ "$method" = GET ] || exit 0
+failing() { [ -f "$STUB/fail" ] && grep -Fxq "$method $path" "$STUB/fail"; }
+if [ "$method" != GET ]; then
+  if failing; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+  exit 0
+fi
 reply="$STUB/api/$(printf '%s' "$path" | tr '/?&=.' '_____')"
 [ -f "$reply" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 if [ -n "$filter" ]; then jq -r "$filter" "$reply"; else cat "$reply"; fi
+if failing; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
 STUB
 chmod +x "$tmp/bin/gh"
 
@@ -53,6 +59,17 @@ stable() {
   for t in "$@"; do list="$list,{\"tag_name\":\"$t\",\"draft\":false,\"prerelease\":false}"; done
   reply "repos/o/r/releases?per_page=100" "[$list]"
 }
+# listed [ID TAG DRAFT]...: the release list
+listed() {
+  local list=
+  while [ $# -gt 0 ]; do
+    list="$list${list:+,}{\"id\":$1,\"tag_name\":\"$2\",\"draft\":$3,\"prerelease\":true}"
+    shift 3
+  done
+  reply "$list_path" "[$list]"
+}
+list_path="repos/o/r/releases?per_page=100"
+failing() { printf '%s\n' "$1" >>"$STUB/fail"; } # failing "METHOD PATH"
 run() { # run SUBCOMMAND ID TAG
   set +e
   PATH="$tmp/bin:$PATH" GH_REPO=o/r "$script" "$@" >"$STUB/out" 2>&1
@@ -71,7 +88,7 @@ refused() { [ "$status" != 0 ]; }
 patches() { [ "$(grep -c '^PATCH' "$STUB/calls")" = "$1" ]; }
 patched() { grep -q "^PATCH repos/o/r/releases/7 .*$1" "$STUB/calls"; }
 unchanged() { ! grep -q '^\(PATCH\|DELETE\)' "$STUB/calls"; }
-no_release_call() { ! grep -q releases "$STUB/calls"; }
+kept_tag() { ! grep -q '^DELETE repos/o/r/git/' "$STUB/calls"; }
 deleted() { grep -q "^DELETE $1" "$STUB/calls"; }
 says() { grep -Fq -- "$1" "$STUB/out"; }
 silent() { ! grep -Fq -- "$1" "$STUB/out"; }
@@ -191,7 +208,7 @@ check "refuses" refused
 
 # --- cleanup after a failed publish
 case_dir cleanup-draft
-release 7 v0.26.2 true false
+release 7 v0.26.2 true false; listed 6 v0.26.1 false
 run cleanup 7 v0.26.2
 check "ok" ok
 check "deletes the release" deleted "repos/o/r/releases/7"
@@ -224,13 +241,77 @@ check "fails" refused
 check "deletes nothing" unchanged
 check "names the release ID" says "release 7"
 
+tag_ref=repos/o/r/git/refs/tags/v0.26.2
+case_dir cleanup-draft-stale-list
+release 7 v0.26.2 true false; listed 7 v0.26.2 true
+run cleanup 7 v0.26.2
+check "ok" ok
+check "deletes the tag" deleted "$tag_ref"
+
+case_dir cleanup-draft-tag-shared
+release 7 v0.26.2 true false; listed 7 v0.26.2 true 8 v0.26.2 true
+run cleanup 7 v0.26.2
+check "fails" refused
+check "deletes the release" deleted "repos/o/r/releases/7"
+check "keeps the tag" kept_tag
+check "names the other release" says "release ID(s) 8,"
+
+case_dir cleanup-draft-delete-fails
+release 7 v0.26.2 true false; listed
+failing "DELETE repos/o/r/releases/7"
+run cleanup 7 v0.26.2
+check "fails" refused
+check "keeps the tag" kept_tag
+check "names the release ID" says "release 7"
+
+case_dir cleanup-draft-list-fails
+release 7 v0.26.2 true false
+run cleanup 7 v0.26.2
+check "fails" refused
+check "keeps the tag" kept_tag
+
+case_dir cleanup-tag-delete-fails
+release 7 v0.26.2 true false; listed
+failing "DELETE $tag_ref"
+run cleanup 7 v0.26.2
+check "fails" refused
+check "says how to remove the tag" says "gh api -X DELETE $tag_ref"
+
+# No ID: the create call failed, or its reply was lost.
 case_dir cleanup-no-id
+listed 6 v0.26.1 false 5 v0.26.20 false
 run cleanup "" v0.26.2
 check "ok" ok
-check "deletes the tag" deleted "repos/o/r/git/refs/tags/v0.26.2"
-check "deletes only the tag" patches 0
-check "no release call" no_release_call
-check "one call" [ "$(wc -l <"$STUB/calls")" -eq 1 ]
+check "lists every page" grep -q -- '--paginate' "$STUB/calls"
+check "deletes the tag" deleted "$tag_ref"
+check "deletes only the tag" [ "$(grep -c '^DELETE' "$STUB/calls")" = 1 ]
+
+for draft in true false; do
+  case_dir "cleanup-no-id-release-draft-$draft"
+  listed 6 v0.26.1 false 7 v0.26.2 $draft
+  run cleanup "" v0.26.2
+  check "fails" refused
+  check "deletes nothing" unchanged
+  check "names the release ID" says "release ID(s) 7,"
+done
+
+case_dir cleanup-no-id-list-fails
+run cleanup "" v0.26.2
+check "fails" refused
+check "deletes nothing" unchanged
+
+# The first page arrives and a later one fails.
+case_dir cleanup-no-id-list-cut
+listed 6 v0.26.1 false; failing "GET $list_path"
+run cleanup "" v0.26.2
+check "fails" refused
+check "deletes nothing" unchanged
+
+case_dir cleanup-no-id-list-malformed
+reply "$list_path" '[{"id":7,"draft":true}]'
+run cleanup "" v0.26.2
+check "fails" refused
+check "deletes nothing" unchanged
 
 # --- nightlies (#661): withdraw and cleanup only
 nightly=v0.26.2-nightly.20261222.2
@@ -244,11 +325,17 @@ check "recovery by release ID" says "gh api -X PATCH repos/o/r/releases/7 -F dra
 check "no talk of promotion" silent "promote"
 
 case_dir nightly-cleanup-draft
-release 7 $nightly true false
+release 7 $nightly true false; listed
 run cleanup 7 $nightly
 check "ok" ok
 check "deletes the release" deleted "repos/o/r/releases/7"
 check "deletes the tag" deleted "repos/o/r/git/refs/tags/$nightly"
+
+case_dir nightly-cleanup-no-id
+listed 7 $nightly true
+run cleanup "" $nightly
+check "fails" refused
+check "deletes nothing" unchanged
 
 case_dir nightly-cleanup-published
 release 7 $nightly false true
