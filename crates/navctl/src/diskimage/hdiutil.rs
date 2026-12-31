@@ -144,7 +144,10 @@ pub(super) fn query_plist(args: &[&OsStr]) -> Result<PlistValue, String> {
 }
 
 /// The plist an `hdiutil args` run printed, or why there is none.
-fn plist_result(args: &[&OsStr], out: io::Result<Captured>) -> Result<PlistValue, String> {
+pub(super) fn plist_result(
+    args: &[&OsStr],
+    out: io::Result<Captured>,
+) -> Result<PlistValue, String> {
     let verb = args[0].to_string_lossy().into_owned();
     let out = out.map_err(|e| format!("hdiutil {verb}: {e}"))?;
     if out.timed_out {
