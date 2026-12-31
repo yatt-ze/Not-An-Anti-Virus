@@ -45,7 +45,8 @@ list_releases() {
       else error("malformed release") end' || fail "could not list the releases"
 }
 
-# "TAG SHA" lines, likewise.
+# "TAG SHA" lines, likewise. An annotated release tag lists its tag object, not
+# its commit; nightly tags are lightweight, so theirs is the commit.
 list_tags() {
   gh api --paginate "$api/git/matching-refs/tags/v" -q '
     if type != "array" then error("not a list") else .[] end
