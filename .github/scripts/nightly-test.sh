@@ -182,6 +182,14 @@ reply "$CI" '{"total_count":0}'
 run plan
 check "skips" skips "CI has not passed"
 
+for count in '"1"' '"0"' null true -1 1.5; do
+  plan_case "ci-count-$count"
+  reply "$CI" "{\"total_count\":$count}"
+  run plan
+  check "fails" refused
+  check "no output" no_output
+done
+
 plan_case same-tree
 reply "$R/commits/tags/v0.26.1" "{\"commit\":{\"tree\":{\"sha\":\"$T\"}}}"
 run plan

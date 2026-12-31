@@ -115,7 +115,7 @@ plan() {
   tip=$(staging_tip)
   [ "$tip" = "$SHA" ] || skip "$SHA is no longer staging's tip"
   ok=$(gh api "$api/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=staging&status=success" \
-    -q .total_count) || fail "could not look up CI for $SHA"
+    -q '.total_count | if type == "number" then . else error("not a number") end') || fail "could not look up CI for $SHA"
   [[ "$ok" =~ ^[0-9]+$ ]] || fail "bad reply for CI runs: '$ok'"
   [ "$ok" -gt 0 ] || skip "CI has not passed on a push of $SHA to staging"
   tree=$(sha "$SHA's tree" "$api/git/commits/$SHA" .tree.sha)
