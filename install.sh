@@ -753,7 +753,11 @@ main() {
     # A deleted install dir is created now, so its receipt can be matched by
     # the real path; a run that then fails removes it again.
     if [ ! -d "$dir" ] && [ -f "$RECEIPT" ]; then
-        MADE_DIR=$dir
+        # Past a `..`, mkdir can end at a directory that was already there.
+        case $dir/ in
+            */../*) ;;
+            *) MADE_DIR=$dir ;;
+        esac
         mkdir -p "$dir" || die "cannot create $dir" "Choose another NAV_INSTALL_DIR."
     fi
     checked=

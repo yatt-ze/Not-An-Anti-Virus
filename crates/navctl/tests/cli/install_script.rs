@@ -5,7 +5,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -1823,6 +1823,33 @@ esac"#;
         fx.fake_release(STABLE);
         expect_ok(&run(&mut online(&fx)));
         assert_installed(&fx, STABLE, false);
+    }
+
+    /// A refused run keeps an empty install dir that was already there, also
+    /// when a missing part before `..` hides it from the first lookup.
+    #[test]
+    fn empty_dir_kept() {
+        let fx = channel_fx("ch-empty-dir", &[N1]);
+        join_nightly(&fx);
+        fs::remove_file(fx.root.join("curl.log")).unwrap();
+        fs::remove_file(fx.installed()).unwrap();
+        fs::set_permissions(&fx.bin, fs::Permissions::from_mode(0o710)).unwrap();
+        let id = || {
+            let m = fs::metadata(&fx.bin).unwrap();
+            (m.ino(), m.mode())
+        };
+        let (before, r) = (id(), receipt_text(&fx));
+        for long in ["gone/../in stall", "in stall/gone/.."] {
+            let dir = fx.root.join(long);
+            assert!(!dir.exists());
+            let o = run(online(&fx)
+                .env("NAV_INSTALL_DIR", dir)
+                .env("NAV_VERSION", "bad"));
+            expect_fail(&o, "NAV_VERSION");
+            assert_eq!(id(), before);
+            assert_eq!(receipt_text(&fx), r);
+            assert_eq!(curl_log(&fx), "");
+        }
     }
 
     #[test]
