@@ -31,6 +31,12 @@ struct Fx {
 /// `answer` once the `[Y/n] ` prompt appears, and returns the exit status
 /// and the terminal output with CRLF folded to LF.
 fn run_pty(cmd: &mut Command, answer: &str) -> (bool, String) {
+    run_pty_with(cmd, answer, || ())
+}
+
+/// `run_pty`, calling `before_answer` while the prompt is open; never called
+/// if no prompt appears.
+fn run_pty_with(cmd: &mut Command, answer: &str, before_answer: impl FnOnce()) -> (bool, String) {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     use std::os::unix::process::CommandExt;
@@ -67,15 +73,18 @@ fn run_pty(cmd: &mut Command, answer: &str) -> (bool, String) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let (mut buf, mut text, mut sent) = ([0u8; 4096], String::new(), false);
+    let (mut buf, mut text) = ([0u8; 4096], String::new());
+    let mut before_answer = Some(before_answer);
     while let Ok(n) = master.read(&mut buf) {
         if n == 0 {
             break;
         }
         text.push_str(&String::from_utf8_lossy(&buf[..n]));
-        if !sent && text.contains("[Y/n] ") {
-            master.write_all(answer.as_bytes()).unwrap();
-            sent = true;
+        if text.contains("[Y/n] ") {
+            if let Some(f) = before_answer.take() {
+                f();
+                master.write_all(answer.as_bytes()).unwrap();
+            }
         }
     }
     let ok = child.wait().unwrap().success();
@@ -1521,5 +1530,31 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert!(text.contains("Added "), "{text}");
         assert_eq!(fs::read_to_string(rc(&fx)).unwrap(), block(&fx));
         assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+    }
+
+    /// A startup file swapped for a symlink while the prompt is open is
+    /// checked again after the answer, not appended to.
+    #[test]
+    fn rc_swapped_at_prompt() {
+        let fx = Fx::new("rcswap");
+        fx.release(ARM);
+        fs::write(rc(&fx), "# mine\n").unwrap();
+        let target = fx.root.join("real zshrc");
+        fs::write(&target, "# target\n").unwrap();
+        let (ok, text) = run_pty_with(zsh(&fx).env("NO_COLOR", "1"), "y\n", || {
+            let link = fx.home.join("link");
+            symlink(&target, &link).unwrap();
+            fs::rename(&link, rc(&fx)).unwrap();
+        });
+        assert!(ok && text.contains("Installed navctl"), "{text}");
+        assert!(text.contains("[Y/n] y\n"), "{text}");
+        assert!(
+            text.contains("Not changing ~/.zshrc automatically: it is a symlink"),
+            "{text}"
+        );
+        assert!(!text.contains("Added "), "{text}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# target\n");
+        assert_eq!(fs::read_link(rc(&fx)).unwrap(), target);
+        assert_eq!(path_edit(&fx), "null");
     }
 }
