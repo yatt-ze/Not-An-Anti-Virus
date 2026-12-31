@@ -14,7 +14,6 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use nav_core::engine::process::run_capped;
 use nav_core::PlistValue;
 
 const DROPPER_SH: &str = concat!(
@@ -57,14 +56,39 @@ fn root_refused() {
 /// Longest any helper tool may take.
 const TOOL_BOUND: Duration = Duration::from_secs(120);
 
-/// Runs `program args` with empty stdin; `None` if it was killed at `bound`.
+/// How long a killed process may take to be reaped before it is abandoned.
+const REAP_BOUND: Duration = Duration::from_secs(5);
+
+/// Runs `program args` with empty stdin; `None` if it couldn't start or was
+/// killed at `bound`. Never panics and never blocks for much longer.
 fn try_tool(program: &str, args: &[&std::ffi::OsStr], bound: Duration) -> Option<Output> {
-    let got = run_capped(program, args, bound, None).unwrap();
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let stdout = drain(child.stdout.take()?);
+    let stderr = drain(child.stderr.take()?);
+    let status = wait_child(&mut child, bound)?;
+    // A helper that outlives the tool may hold the pipes open.
     Some(Output {
-        status: got.status?,
-        stdout: got.stdout,
-        stderr: got.stderr,
+        status,
+        stdout: stdout.recv_timeout(REAP_BOUND).ok()?,
+        stderr: stderr.recv_timeout(REAP_BOUND).ok()?,
     })
+}
+
+/// Reads `pipe` to its end on a thread.
+fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = pipe.read_to_end(&mut all);
+        let _ = tx.send(all);
+    });
+    rx
 }
 
 /// As [`try_tool`] within [`TOOL_BOUND`]; panics if it was killed.
@@ -75,17 +99,52 @@ fn tool(program: &str, args: &[&std::ffi::OsStr]) -> Output {
 
 /// Waits up to `bound` for `child`, then kills it and returns `None`.
 fn wait_child(child: &mut Child, bound: Duration) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + bound;
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return Some(status);
+    let child = std::cell::RefCell::new(child);
+    wait_or_kill(
+        || child.borrow_mut().try_wait().ok().flatten(),
+        || {
+            let _ = child.borrow_mut().kill();
+        },
+        bound,
+        REAP_BOUND,
+    )
+}
+
+/// Polls `exited` for up to `bound`; then calls `kill`, polls for up to
+/// `reap` more so the process is reaped, and returns `None` either way.
+fn wait_or_kill<T>(
+    mut exited: impl FnMut() -> Option<T>,
+    kill: impl FnOnce(),
+    bound: Duration,
+    reap: Duration,
+) -> Option<T> {
+    let mut poll = |bound: Duration| {
+        let deadline = Instant::now() + bound;
+        loop {
+            let status = exited();
+            if status.is_some() || Instant::now() >= deadline {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    };
+    let status = poll(bound);
+    if status.is_none() {
+        kill();
+        poll(reap);
     }
+    status
+}
+
+/// A process that never reports its exit, even once killed, is abandoned.
+#[test]
+fn unreaped_child_abandoned() {
+    let mut killed = false;
+    let ms = Duration::from_millis(50);
+    let start = Instant::now();
+    assert!(wait_or_kill(|| None::<()>, || killed = true, ms, ms).is_none());
+    assert!(killed);
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
 
 /// The pid of a process that has exited.
@@ -861,6 +920,74 @@ fn reading_volume(pid: i32, volume: &Path) -> bool {
         .any(|name| Path::new(name).starts_with(&volume))
 }
 
+/// The process group of `pid`, or -1 if there is no such process.
+fn process_group(pid: i32) -> i32 {
+    // SAFETY: getpgid only reads.
+    unsafe { libc::getpgid(pid) }
+}
+
+/// Whether our child `pid` is stopped within `bound`; false at once if it
+/// has exited. Leaves its state for the next wait.
+fn confirm_stopped(pid: i32, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    let flags = libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    loop {
+        // SAFETY: a zeroed siginfo_t is a valid out-buffer.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid(2) on our own child with a valid out-pointer.
+        let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+        if rc == 0 && info.si_pid == pid {
+            return info.si_code == libc::CLD_STOPPED;
+        }
+        if rc != 0 || Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Only a process that has really stopped counts as stopped.
+#[test]
+fn stop_confirmed() {
+    let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let pid = child.id() as i32;
+    let running = confirm_stopped(pid, Duration::from_millis(50));
+    signal(pid, libc::SIGSTOP);
+    let stopped = confirm_stopped(pid, REAP_BOUND);
+    let again = confirm_stopped(pid, REAP_BOUND);
+    signal(pid, libc::SIGCONT);
+    let resumed = confirm_stopped(pid, Duration::from_millis(50));
+    signal(pid, libc::SIGKILL);
+    let exited = confirm_stopped(pid, REAP_BOUND);
+    assert!(wait_child(&mut child, TOOL_BOUND).is_some());
+    assert!(!running && stopped && again && !resumed && !exited);
+}
+
+/// Once navctl has exited nothing pins a child's pid, so even a process in
+/// its group isn't signalled.
+#[test]
+fn orphan_not_signalled() {
+    use std::os::unix::process::CommandExt;
+    let sb = sandbox!("orphan");
+    let image = small_image(&sb);
+    let mut run = Spawned::start(&sb, &["scan"], &image);
+    let mut orphan = Command::new("/bin/sleep")
+        .arg("300")
+        .process_group(run.pid())
+        .spawn()
+        .unwrap();
+    let pid = orphan.id() as i32;
+    let grouped = process_group(pid) == run.pid();
+    let exited = wait_child(&mut run.child, RUN_BOUND).is_some();
+    let sent = run.pause(pid) || run.resume(pid);
+    let stopped = confirm_stopped(pid, Duration::from_millis(100));
+    orphan.kill().unwrap();
+    assert!(wait_child(&mut orphan, TOOL_BOUND).is_some());
+    assert!(grouped && exited, "grouped {grouped}, exited {exited}");
+    assert!(!sent && !stopped);
+    sb.assert_clean();
+}
+
 /// `waitpid` on our child `pid` without blocking: whether `flags` reports a
 /// state change.
 fn state_changed(pid: i32, flags: i32) -> bool {
@@ -986,16 +1113,17 @@ impl Spawned {
         None
     }
 
-    /// Signals `pid` only if it is in navctl's process group. navctl is
-    /// stopped meanwhile, so it can't reap the child and free its pid.
+    /// Signals `pid` only if it is in navctl's process group, with navctl
+    /// confirmed stopped so it can't reap the child and free its pid. Sends
+    /// nothing and returns false if navctl has exited or doesn't stop.
     fn signal_child(&mut self, pid: i32, sig: i32) -> bool {
-        let held = self.signal(libc::SIGSTOP);
-        // SAFETY: getpgid only reads.
-        let ours = unsafe { libc::getpgid(pid) } == self.pid();
-        let sent = ours && signal(pid, sig);
-        if held {
-            self.signal(libc::SIGCONT);
+        if !self.signal(libc::SIGSTOP) {
+            return false;
         }
+        let sent = confirm_stopped(self.pid(), REAP_BOUND)
+            && process_group(pid) == self.pid()
+            && signal(pid, sig);
+        self.signal(libc::SIGCONT);
         sent
     }
 
@@ -1038,12 +1166,14 @@ impl Spawned {
 
 impl Drop for Spawned {
     fn drop(&mut self) {
-        for pid in std::mem::take(&mut self.stopped) {
-            self.signal_child(pid, libc::SIGKILL);
+        let group = self.pid();
+        // The group id can't be reused while navctl is unreaped or a stopped
+        // child is still in the group.
+        let live = matches!(self.child.try_wait(), Ok(None));
+        if live || self.stopped.iter().any(|pid| process_group(*pid) == group) {
+            signal(-group, libc::SIGKILL);
         }
-        if self.signal_group(libc::SIGKILL) {
-            wait_child(&mut self.child, Duration::from_secs(10));
-        }
+        wait_child(&mut self.child, REAP_BOUND);
     }
 }
 
