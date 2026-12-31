@@ -4,7 +4,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | sh
 #
 # Environment:
-#   NAV_VERSION        install X.Y.Z (no leading "v") instead of the latest release
+#   NAV_VERSION        install X.Y.Z (no leading "v") instead of the latest release;
+#                      on the nightly channel also X.Y.Z-nightly.YYYYMMDD[.N]
+#   NAV_CHANNEL        nightly or stable; unset: keep the installed navctl's channel
 #   NAV_INSTALL_DIR    install directory (default: $HOME/.local/bin)
 #   NAV_FORCE=1        overwrite a navctl that this script did not install
 #   NAV_MODIFY_PATH    1: add the install dir to PATH in ~/.zshrc or ~/.bash_profile
@@ -22,18 +24,26 @@
 set -eu
 
 REPO=yatt-ze/Not-An-Anti-Virus
-SIGNER="https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main"
+STABLE_SIGNER="https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main"
+NIGHTLY_SIGNER="https://github.com/$REPO/.github/workflows/nightly.yml@refs/heads/staging"
 SCRIPT_URL="https://raw.githubusercontent.com/$REPO/main/install.sh"
 REPORT_URL="https://github.com/$REPO/security/advisories/new"
 MIN_GH="2.102.0"
+MAX_LIST=4194304
 
 WORK=
 TMP_BIN=
 TMP_RECEIPT=
+MADE_DIR=
 PREV_VERSION=
 PREV_PATH_EDIT=
 PATH_EDIT=
 EXIST_NOTE=
+CHANNEL=stable
+# An explicit NAV_CHANNEL and NAV_INSTALL_DIR, repeated in the commands this
+# script prints.
+KEEP_CHANNEL=
+KEEP_DIR=
 # Contract with `navctl uninstall` (§13): it matches this line exactly.
 PATH_MARKER="# Added by the NAV installer; navctl uninstall removes it"
 
@@ -90,6 +100,8 @@ cleanup() {
     [ -z "$TMP_BIN" ] || rm -f "$TMP_BIN"
     [ -z "$TMP_RECEIPT" ] || rm -f "$TMP_RECEIPT"
     [ -z "$WORK" ] || rm -rf "$WORK"
+    # Only if still empty.
+    [ -z "$MADE_DIR" ] || rmdir "$MADE_DIR" 2>/dev/null || :
 }
 
 # Exactly X.Y.Z, digits only.
@@ -117,6 +129,76 @@ version_ge() {
     [ "$2" -gt "$5" ] && return 0
     [ "$2" -lt "$5" ] && return 1
     [ "$3" -ge "$6" ]
+}
+
+# Exactly X.Y.Z, each short enough for [ -gt ] (navctl allows up to u64).
+valid_stable() {
+    valid_version "$1" || return 1
+    _ifs=$IFS
+    IFS=.
+    # shellcheck disable=SC2086
+    set -- $1
+    IFS=$_ifs
+    [ ${#1} -le 18 ] && [ ${#2} -le 18 ] && [ ${#3} -le 18 ]
+}
+
+# Exactly X.Y.Z-nightly.YYYYMMDD[.N], N from 2 to navctl's u32 limit (§13).
+valid_nightly() {
+    case $1 in *-nightly.*) ;; *) return 1 ;; esac
+    valid_stable "${1%%-*}" || return 1
+    _rest=${1#*-nightly.}
+    [ "$1" = "${1%%-*}-nightly.$_rest" ] || return 1
+    case $_rest in
+        *.*)
+            _build=${_rest#*.}
+            case $_build in '' | 0* | *[!0-9]*) return 1 ;; esac
+            [ ${#_build} -le 10 ] && [ "$_build" -ge 2 ] && [ "$_build" -le 4294967295 ] || return 1
+            ;;
+    esac
+    _date=${_rest%%.*}
+    case $_date in *[!0-9]*) return 1 ;; esac
+    case $_date in
+        ????0[1-9]?? | ????1[0-2]??) ;;
+        *) return 1 ;;
+    esac
+    case $_date in
+        ??????0[1-9] | ??????[12][0-9] | ??????3[01]) ;;
+        *) return 1 ;;
+    esac
+}
+
+valid_release() {
+    valid_stable "$1" || valid_nightly "$1"
+}
+
+# Prints valid release $1 as six numbers that order it (§13): a nightly sorts
+# before the stable release of its base version.
+release_key() {
+    case $1 in
+        *-*)
+            _rest=${1#*-nightly.}
+            case $_rest in
+                *.*) _tail="0 ${_rest%%.*} ${_rest#*.}" ;;
+                *) _tail="0 $_rest 1" ;;
+            esac
+            ;;
+        *) _tail="1 0 0" ;;
+    esac
+    # Without leading zeros, which some shells read as octal.
+    printf '%s %s\n' "${1%%-*}" "$_tail" | tr . ' ' | awk '{ for (i = 1; i <= NF; i++) sub(/^0+/, "", $i)
+        for (i = 1; i <= 6; i++) printf "%s ", ($i == "" ? 0 : $i) }'
+}
+
+# True if valid release $1 sorts after $2.
+newer_release() {
+    # shellcheck disable=SC2046
+    set -- $(release_key "$1") $(release_key "$2")
+    for _i in 1 2 3 4 5 6; do
+        [ "$1" -gt "$7" ] && return 0
+        [ "$1" -lt "$7" ] && return 1
+        shift
+    done
+    return 1
 }
 
 # Rejects characters that would need escaping in the receipt's JSON.
@@ -153,20 +235,106 @@ detect_target() {
     esac
 }
 
+# Sets CHANNEL from NAV_CHANNEL, else from the receipt if it names install path
+# $1, else stable (§13).
+pick_channel() {
+    if [ -n "${NAV_CHANNEL:-}" ]; then
+        CHANNEL=$NAV_CHANNEL
+        KEEP_CHANNEL="NAV_CHANNEL=$NAV_CHANNEL "
+        return
+    fi
+    [ -f "$RECEIPT" ] || return 0
+    grep -Fxq "  \"binary_path\": \"$1\"," "$RECEIPT" || return 0
+    case $(grep '^ *"channel"' "$RECEIPT") in
+        '' | '  "channel": "stable",') ;;
+        '  "channel": "nightly",') CHANNEL=nightly ;;
+        *) die "the install receipt names a channel this script doesn't know" "Nothing was changed. Choose one:
+  ${ECY}curl -fsSL $SCRIPT_URL | ${KEEP_DIR}NAV_CHANNEL=stable sh$ERZ
+  ${ECY}curl -fsSL $SCRIPT_URL | ${KEEP_DIR}NAV_CHANNEL=nightly sh$ERZ" ;;
+    esac
+}
+
+# True if file $1 is strictly valid JSON, given that plutil could parse it:
+# plutil also takes comments and trailing commas. Reduces every value to 0.
+strict_json() {
+    _left=$(LC_ALL=C sed -E -e 's/\\(["\\/bfnrt]|u[0-9A-Fa-f]{4})//g' -e 's/"[^"\\[:cntrl:]]*"/"/g' "$1" |
+        LC_ALL=C tr -d ' \t\r\n' |
+        LC_ALL=C sed -E -e 's/-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?|true|false|null/0/g' \
+            -e ':a' -e 's/\[(["0](,["0])*)?\]|\{(":["0](,":["0])*)?\}/0/g' -e 'ta')
+    [ "$_left" = 0 ]
+}
+
+# Prints the newest release on the nightly channel: nightly, stable or release
+# candidate. Asks unauthenticated and without .curlrc, so GitHub lists no
+# drafts; one listed anyway is skipped, as navctl does.
+latest_nightly() {
+    _list=$WORK/releases.json
+    _st=0
+    curl -q --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 60 --max-filesize "$MAX_LIST" \
+        -H 'Accept: application/vnd.github+json' -fsSL -o "$_list" \
+        "https://api.github.com/repos/$REPO/releases?per_page=30" 2>/dev/null || _st=$?
+    # 63: curl stopped at --max-filesize.
+    if [ "$_st" -eq 63 ] || { [ "$_st" -eq 0 ] && [ "$(wc -c <"$_list")" -gt "$MAX_LIST" ]; }; then
+        die "GitHub's release list is too large" "Nothing was changed. Try again later."
+    fi
+    [ "$_st" -eq 0 ] ||
+        die "could not look up releases on GitHub (it limits lookups to 60 an hour)" "Nothing was changed. Check your connection, and wait a while if it keeps failing."
+    # plutil also takes property lists and objects.
+    _first=$(LC_ALL=C tr -d ' \t\r\n' <"$_list" | head -c 1)
+    _err=$(plutil -type 0 "$_list" 2>&1 >/dev/null) || :
+    case $_first$_err in
+        '['*"JSON error"*) _first= ;;
+    esac
+    { [ "$_first" = '[' ] && strict_json "$_list"; } ||
+        die "GitHub's release list could not be read" "Nothing was changed. Try again later."
+    _best=
+    _n=0
+    while [ "$_n" -lt 30 ] && plutil -type "$_n" "$_list" >/dev/null 2>&1; do
+        _at=$_n
+        _n=$((_n + 1))
+        if _type=$(plutil -type "$_at.draft" "$_list" 2>/dev/null); then
+            [ "$_type" = bool ] || continue
+            [ "$(plutil -extract "$_at.draft" raw -o - "$_list" 2>/dev/null)" = false ] || continue
+        fi
+        # The x keeps a newline that ends the tag, which makes it invalid.
+        _tag=$(plutil -extract "$_at.tag_name" raw -expect string -o - "$_list" 2>/dev/null && printf x) || continue
+        _tag=${_tag%?x}
+        case $_tag in v*) _tag=${_tag#v} ;; *) continue ;; esac
+        valid_release "$_tag" || continue
+        if [ -z "$_best" ] || newer_release "$_tag" "$_best"; then _best=$_tag; fi
+    done
+    [ -n "$_best" ] ||
+        die "GitHub lists no release this script can install" "Nothing was changed. Try again later."
+    echo "$_best"
+}
+
+# Checks NAV_VERSION, if set, before any network traffic.
+check_pin() {
+    [ -n "${NAV_VERSION:-}" ] || return 0
+    if valid_nightly "$NAV_VERSION"; then
+        [ "$CHANNEL" = nightly ] ||
+            die "navctl $NAV_VERSION is a nightly build" "To install it, set NAV_CHANNEL=nightly as well."
+    elif ! valid_stable "$NAV_VERSION"; then
+        die "NAV_VERSION must look like 1.2.3" "Use digits only, with no leading 'v'."
+    fi
+}
+
 resolve_version() {
     if [ -n "${NAV_VERSION:-}" ]; then
-        valid_version "$NAV_VERSION" ||
-            die "NAV_VERSION must look like 1.2.3" "Use digits only, with no leading 'v'."
         echo "$NAV_VERSION"
+        return
+    fi
+    if [ "$CHANNEL" = nightly ]; then
+        latest_nightly
         return
     fi
     _url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
         "https://github.com/$REPO/releases/latest" 2>/dev/null) ||
         die "could not look up the latest release" "Check your connection and try again."
     _tag=${_url##*/}
-    valid_version "${_tag#v}" ||
+    valid_stable "${_tag#v}" ||
         die "unexpected latest-release URL" "Pin a version instead:
-  ${ECY}curl -fsSL $SCRIPT_URL | NAV_VERSION=X.Y.Z sh$ERZ"
+  ${ECY}curl -fsSL $SCRIPT_URL | ${KEEP_DIR}${KEEP_CHANNEL}NAV_VERSION=X.Y.Z sh$ERZ"
     echo "${_tag#v}"
 }
 
@@ -188,7 +356,11 @@ verify_checksum() {
     step "Verified SHA-256 checksum"
 }
 
+# Checks archive $1's attestation; version $2 decides which workflow must have
+# signed it, so a nightly can't pass as a stable release (§13).
 verify_attestation() {
+    _signer=$STABLE_SIGNER
+    if valid_nightly "$2"; then _signer=$NIGHTLY_SIGNER; fi
     _why=
     if ! command -v gh >/dev/null 2>&1; then
         _why="install gh $MIN_GH+ to enable it"
@@ -210,7 +382,7 @@ EOT
         note "Skipped build attestation check ($_why)"
         return
     fi
-    gh attestation verify "$WORK/$1" --repo "$REPO" --cert-identity "$SIGNER" >/dev/null 2>&1 ||
+    gh attestation verify "$WORK/$1" --repo "$REPO" --cert-identity "$_signer" >/dev/null 2>&1 ||
         die "could not verify the build attestation for $1" "Nothing was changed. Check gh auth status and your network, then try again; if it keeps failing, report it at:
   $ECY$REPORT_URL$ERZ"
     step "Verified build attestation"
@@ -249,7 +421,7 @@ check_existing() {
         EXIST_NOTE="Replacing a navctl this script didn't install (NAV_FORCE=1)"
     else
         die "$(pretty "$1") already exists and wasn't installed by this script" "Remove it, or replace it with:
-  ${ECY}curl -fsSL $SCRIPT_URL | NAV_FORCE=1 sh$ERZ"
+  ${ECY}curl -fsSL $SCRIPT_URL | ${KEEP_DIR}NAV_FORCE=1 ${KEEP_CHANNEL}sh$ERZ"
     fi
 }
 
@@ -273,6 +445,7 @@ place_binary() {
     TMP_BIN=
 }
 
+# write_receipt VERSION TARGET BINARY SHA256 PATH_EDIT CHANNEL
 write_receipt() {
     _rdir=$(dirname "$RECEIPT")
     if [ ! -d "$_rdir" ]; then
@@ -283,8 +456,12 @@ write_receipt() {
         die "navctl was installed but the receipt could not be written" "Check that $_rdir is writable, then rerun this script."
     # Same layout as serde_json::to_string_pretty, so navctl rewrites match.
     if [ -n "$5" ]; then _edit="\"$5\""; else _edit=null; fi
-    printf '{\n  "schema": 1,\n  "version": "%s",\n  "target": "%s",\n  "binary_path": "%s",\n  "binary_sha256": "%s",\n  "path_edit": %s\n}\n' \
-        "$1" "$2" "$3" "$4" "$_edit" >"$TMP_RECEIPT"
+    # Only nightly is recorded, so stable receipts keep their bytes.
+    _chan=
+    if [ "$6" = nightly ]; then _chan='  "channel": "nightly",
+'; fi
+    printf '{\n  "schema": 1,\n  "version": "%s",\n  "target": "%s",\n  "binary_path": "%s",\n  "binary_sha256": "%s",\n%s  "path_edit": %s\n}\n' \
+        "$1" "$2" "$3" "$4" "$_chan" "$_edit" >"$TMP_RECEIPT"
     mv -f "$TMP_RECEIPT" "$RECEIPT"
     TMP_RECEIPT=
 }
@@ -553,6 +730,10 @@ main() {
         '' | 0 | 1) ;;
         *) die "NAV_MODIFY_PATH must be 1 or 0" "Leave it unset to be asked." ;;
     esac
+    case ${NAV_CHANNEL:-} in
+        '' | nightly | stable) ;;
+        *) die "NAV_CHANNEL must be nightly or stable" "Leave it unset to keep the installed navctl's channel." ;;
+    esac
     if [ -n "${NAV_DOWNLOAD_BASE:-}" ] && [ -z "${NAV_VERSION:-}" ]; then
         die "NAV_DOWNLOAD_BASE requires NAV_VERSION" "Set NAV_VERSION as well."
     fi
@@ -564,12 +745,34 @@ main() {
         *) die "NAV_INSTALL_DIR must be an absolute path (got $dir)" "Use a full path, such as \$HOME/bin." ;;
     esac
     check_path_chars NAV_INSTALL_DIR "$dir"
-    # Refuse an unmanaged navctl before any network traffic.
+    [ -z "${NAV_INSTALL_DIR:-}" ] || KEEP_DIR="NAV_INSTALL_DIR='$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")' "
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    # A deleted install dir is created now, so its receipt can be matched by
+    # the real path; a run that then fails removes it again.
+    if [ ! -d "$dir" ] && [ -f "$RECEIPT" ]; then
+        # Past a `..`, mkdir can end at a directory that was already there.
+        case $dir/ in
+            */../*) ;;
+            *) MADE_DIR=$dir ;;
+        esac
+        mkdir -p "$dir" || die "cannot create $dir" "Choose another NAV_INSTALL_DIR."
+    fi
+    checked=
     if [ -d "$dir" ]; then
         canon=$(cd "$dir" && pwd -P) || die "cannot enter $dir" "Check its permissions."
         check_path_chars "install path" "$canon"
-        check_existing "$canon/navctl"
+        checked=$canon/navctl
     fi
+    pick_channel "$checked"
+    # Refuse an unmanaged navctl before any network traffic.
+    [ -z "$checked" ] || check_existing "$checked"
+    check_pin
+
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/nav-install.XXXXXX") ||
+        die "cannot create a temp directory" "Check that TMPDIR is writable."
     version=$(resolve_version)
 
     if [ -n "${NAV_DOWNLOAD_BASE:-}" ]; then
@@ -580,25 +783,20 @@ main() {
         PROTO='=https'
     fi
 
-    trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
-    WORK=$(mktemp -d "${TMPDIR:-/tmp}/nav-install.XXXXXX") ||
-        die "cannot create a temp directory" "Check that TMPDIR is writable."
-
     case $target in
         aarch64-*) chip="Apple silicon" ;;
         *) chip="Intel" ;;
     esac
-    printf '%sInstalling navctl %s for %s%s %s(%s)%s\n' "$B" "$version" "$chip" "$Z" "$DIM" "$target" "$Z"
+    _on=
+    [ "$CHANNEL" = stable ] || _on=" (nightly channel)"
+    printf '%sInstalling navctl %s%s for %s%s %s(%s)%s\n' "$B" "$version" "$_on" "$chip" "$Z" "$DIM" "$target" "$Z"
     asset=navctl-$version-$target.tar.gz
     fetch "$asset" "$WORK/$asset"
     fetch SHA256SUMS "$WORK/SHA256SUMS"
     _size=$(wc -c <"$WORK/$asset" | awk '{ printf "%.1f MB", $1 / 1000000 }')
     step "Downloaded ${DIM}($_size)${Z}"
     verify_checksum "$asset"
-    verify_attestation "$asset"
+    verify_attestation "$asset" "$version"
     extract_and_check "$version" "$asset"
     [ -z "$EXIST_NOTE" ] || note "$EXIST_NOTE"
 
@@ -606,16 +804,17 @@ main() {
     canon=$(cd "$dir" && pwd -P) || die "cannot enter $dir" "Check its permissions."
     check_path_chars "install path" "$canon"
     dest=$canon/navctl
+    [ -z "$checked" ] || [ "$dest" = "$checked" ] || die "$dir changed while installing" "Nothing was installed. Run the script again."
     carry_path_edit "$dest"
     place_binary "$canon" "$dest"
     sha=$(shasum -a 256 "$dest" | awk '{ print $1 }')
-    write_receipt "$version" "$target" "$dest" "$sha" "$PATH_EDIT"
+    write_receipt "$version" "$target" "$dest" "$sha" "$PATH_EDIT" "$CHANNEL"
 
     if [ -z "$PREV_VERSION" ]; then
         result="Installed navctl $version"
     elif [ "$PREV_VERSION" = "$version" ]; then
         result="Reinstalled navctl $version"
-    elif valid_version "$PREV_VERSION" && version_ge "$PREV_VERSION" "$version"; then
+    elif valid_release "$PREV_VERSION" && newer_release "$PREV_VERSION" "$version"; then
         result="Downgraded navctl $PREV_VERSION $ARROW $version"
     else
         result="Updated navctl $PREV_VERSION $ARROW $version"
@@ -632,7 +831,7 @@ main() {
         *) offer_path "$dir" ;;
     esac
     if [ "$PATH_EDIT" != "$PREV_PATH_EDIT" ]; then
-        write_receipt "$version" "$target" "$dest" "$sha" "$PATH_EDIT"
+        write_receipt "$version" "$target" "$dest" "$sha" "$PATH_EDIT" "$CHANNEL"
     fi
     printf 'Get started: %snavctl scan <file or .app>%s  (%snavctl --help%s for more)\n' "$CYN" "$Z" "$CYN" "$Z"
 }

@@ -840,27 +840,42 @@ fn receipt_dir_locked() {
 }
 
 /// The receipt navctl writes is what install.sh's `write_receipt` writes
-/// for the same values, with and without a PATH edit.
+/// for the same values, with and without a PATH edit, on each channel.
 #[test]
 fn receipt_matches_script() {
     let sh =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh")).unwrap();
     let start = sh.find("write_receipt() {").unwrap();
     let func = &sh[start..start + sh[start..].find("\n}\n").unwrap() + 3];
-    for edit in [None, Some("/Users/x/.zshrc")] {
+    for (edit, channel) in [
+        (None, None),
+        (Some("/Users/x/.zshrc"), None),
+        (None, Some(NIGHTLY)),
+        (Some("/Users/x/.zshrc"), Some(NIGHTLY)),
+    ] {
         let fx = Fx::new("layout");
-        fx.write_receipt(&fx.navctl(), ARM, edit.map(Path::new));
-        fx.release();
-        assert_eq!(fx.update().status.code(), Some(0));
+        fx.write_receipt_as(&fx.navctl(), ARM, edit.map(Path::new), CUR, channel);
+        let version = if channel.is_some() { N1 } else { "0.26.2" };
+        fx.release_with(version, version, None, &[]);
+        fx.offer(&[N1]);
+        let o = fx
+            .cmd(&["update"])
+            .env("NAV_TEST_CURRENT", CUR)
+            .env("NAV_TEST_LATEST", version)
+            .output_retry()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
         let got = fs::read_to_string(fx.receipt()).unwrap();
+        assert_eq!(got.contains("nightly\",\n  \"path_edit"), channel.is_some());
 
         let sha = sha_hex(&fs::read(fx.navctl()).unwrap());
         let want_file = fx.root.join("want/install-receipt.json");
         let prog = format!(
-            "die() {{ exit 1; }}\n{func}\nRECEIPT='{}'\nwrite_receipt '{NEW}' '{ARM}' '{}' '{sha}' '{}'",
+            "die() {{ exit 1; }}\n{func}\nRECEIPT='{}'\nwrite_receipt '{version}' '{ARM}' '{}' '{sha}' '{}' '{}'",
             want_file.display(),
             fx.navctl().display(),
-            edit.unwrap_or("")
+            edit.unwrap_or(""),
+            if channel.is_some() { "nightly" } else { "stable" },
         );
         let st = Command::new("sh")
             .arg("-c")

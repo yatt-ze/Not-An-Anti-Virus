@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.139 (2026-12-31):** §8, §13: `install.sh` follows the nightly channel (#661). `NAV_CHANNEL` sets it, and unset keeps the channel recorded for that install path, read before anything is looked up so a deleted `navctl` stays on its channel. The release list is parsed with macOS's own `plutil`, since a stock Mac has no `jq` and splitting JSON as text can't tell a release's tag from a nested one; the reply must be one whole JSON array, checked against JSON's grammar too because `plutil` takes comments and trailing commas, and drafts are skipped. The commands the script prints now repeat an explicit `NAV_INSTALL_DIR`; without it they installed a second copy in the default directory. The request ignores `.curlrc`, because a saved login would list withdrawn drafts. One version table tests the script and `navctl` alike; the one intended difference is that the script takes at most 18 digits per number.
+
+---
+
 **Changelog from v1.138 (2026-12-31):** §8, §13: built the `navctl` half of the nightly channel (#661). `navctl update --nightly` and `--stable` choose the channel, and the receipt's `channel` remembers it; an unknown value is refused unless an option overrides it, and `uninstall` ignores it. The nightly channel reads the 30 newest releases from the GitHub API (4 MiB cap, drafts skipped, shape-checked) and offers the highest version, so a stable release or candidate sorts above its own nightlies. A switch with nothing newer rewrites only the receipt. The signer follows the version being installed, `nightly.yml@refs/heads/staging` for a nightly and `release.yml@refs/heads/main` otherwise. Every printed command keeps the option it was given. `install.sh` (`NAV_CHANNEL`) and `nightly.yml` are still to come.
 
 ---

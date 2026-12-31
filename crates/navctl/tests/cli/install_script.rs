@@ -5,7 +5,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -156,11 +156,16 @@ esac"#,
     /// Builds the release for `target`: `stage` populates the archive's
     /// source dir, `members` is what goes into the tarball.
     fn release_with(&self, target: &str, stage: impl FnOnce(&Path), members: &[&str]) {
+        self.release_of(VERSION, target, stage, members);
+    }
+
+    /// As `release_with`, for release `version`.
+    fn release_of(&self, version: &str, target: &str, stage: impl FnOnce(&Path), members: &[&str]) {
         let dir = self.root.join("stage");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         stage(&dir);
-        let asset = format!("navctl-{VERSION}-{target}.tar.gz");
+        let asset = format!("navctl-{version}-{target}.tar.gz");
         let st = Command::new("/usr/bin/tar")
             .arg("-czf")
             .arg(self.rel.join(&asset))
@@ -186,6 +191,17 @@ esac"#,
             |d| {
                 fs::copy(env!("CARGO_BIN_EXE_navctl"), d.join("navctl")).unwrap();
             },
+            &["navctl"],
+        );
+    }
+
+    /// An arm64 release whose navctl only reports `version`.
+    fn fake_release(&self, version: &str) {
+        let print = format!("echo 'navctl {version}'");
+        self.release_of(
+            version,
+            ARM,
+            |d| script(&d.join("navctl"), &print),
             &["navctl"],
         );
     }
@@ -392,8 +408,9 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(
             err(&o),
             format!(
-                "error: {} already exists and wasn't installed by this script\nRemove it, or replace it with:\n  curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_FORCE=1 sh\n",
-                canon.display()
+                "error: {} already exists and wasn't installed by this script\nRemove it, or replace it with:\n  curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_INSTALL_DIR='{}' NAV_FORCE=1 sh\n",
+                canon.display(),
+                fx.bin.display()
             )
         );
     }
@@ -1556,5 +1573,592 @@ Get started: navctl scan <file or .app>  (navctl --help for more)
         assert_eq!(fs::read_to_string(&target).unwrap(), "# target\n");
         assert_eq!(fs::read_link(rc(&fx)).unwrap(), target);
         assert_eq!(path_edit(&fx), "null");
+    }
+
+    const N1: &str = "0.99.0-nightly.20261230";
+    const N2: &str = "0.99.0-nightly.20261230.2";
+    const STABLE: &str = "0.98.0";
+
+    /// Logs each call, then serves `list.json` for the release list
+    /// (`drafts.json` if `.curlrc` applies), `$FAKE_LATEST` for the latest
+    /// release and `rel` for downloads.
+    const CURL: &str = r#"echo "$@" >> "$FAKE_CURL_LOG"
+args=$*
+list=drafts.json; [ "$1" != -q ] || list=list.json
+o='' url=''
+while [ $# -gt 0 ]; do
+    case "$1" in -o) o=$2; shift ;; https://*) url=$1 ;; esac
+    shift
+done
+case $url in
+https://api.github.com/*)
+    [ -z "${FAKE_API_EXIT:-}" ] || exit "$FAKE_API_EXIT"
+    case $args in *" --connect-timeout 20 --max-time 60 "*) ;; *) exit 28 ;; esac
+    cp "$FAKE_REL/$list" "$o" 2>/dev/null || exit 22 ;;
+*/releases/latest) printf '%s' "$FAKE_LATEST" ;;
+*) cp "$FAKE_REL/${url##*/}" "$o" 2>/dev/null || exit 22 ;;
+esac"#;
+
+    /// A fixture whose release list is `tags`, each with release notes that
+    /// quote a higher tag.
+    fn channel_fx(name: &str, tags: &[&str]) -> Fx {
+        let fx = Fx::new(name);
+        script(&fx.shims.join("curl"), CURL);
+        fx.fake_release(tags.last().unwrap());
+        list(&fx, &release_list(tags));
+        fx
+    }
+
+    fn release_list(tags: &[&str]) -> String {
+        let one = |t: &&str| {
+            format!(
+                r#"{{"tag_name":"v{t}","assets":[{{"name":"a"}}],"body":"x, \"tag_name\": \"v9.0.0\", ]}} y"}}"#
+            )
+        };
+        format!("[{}]", tags.iter().map(one).collect::<Vec<_>>().join(","))
+    }
+
+    fn list(fx: &Fx, json: &str) {
+        fs::write(fx.rel.join("list.json"), json).unwrap();
+    }
+
+    /// The installer looking releases up through the curl shim.
+    fn online(fx: &Fx) -> Command {
+        let mut c = fx.cmd();
+        c.env_remove("NAV_VERSION")
+            .env_remove("NAV_DOWNLOAD_BASE")
+            .env("FAKE_REL", &fx.rel)
+            .env("FAKE_CURL_LOG", fx.root.join("curl.log"))
+            .env(
+                "FAKE_LATEST",
+                format!("https://github.com/x/y/releases/tag/v{STABLE}"),
+            );
+        c
+    }
+
+    fn curl_log(fx: &Fx) -> String {
+        fs::read_to_string(fx.root.join("curl.log")).unwrap_or_default()
+    }
+
+    fn receipt_text(fx: &Fx) -> String {
+        fs::read_to_string(fx.receipt()).unwrap()
+    }
+
+    fn assert_installed(fx: &Fx, version: &str, nightly: bool) {
+        let v = run(Command::new(fx.installed()).arg("--version"));
+        assert_eq!(out(&v), format!("navctl {version}\n"));
+        let r = receipt_text(fx);
+        assert!(r.contains(&format!("\"version\": \"{version}\"")), "{r}");
+        let recorded = r.contains("\",\n  \"channel\": \"nightly\",\n  \"path_edit\": ");
+        assert_eq!(recorded, nightly, "{r}");
+        assert_eq!(r.contains("channel"), nightly, "{r}");
+        fx.assert_clean();
+    }
+
+    fn join_nightly(fx: &Fx) {
+        let o = run(online(fx).env("NAV_CHANNEL", "nightly"));
+        expect_ok(&o);
+    }
+
+    /// `NAV_CHANNEL=nightly` installs the highest listed release and records
+    /// the channel; a tag quoted in release notes doesn't count.
+    #[test]
+    fn nightly_joined() {
+        let fx = channel_fx("ch-join", &[STABLE, N1, N2]);
+        list(&fx, &release_list(&[N1, N2, STABLE, "0.99.0-beta.1"]));
+        let o = run(online(&fx).env("NAV_CHANNEL", "nightly"));
+        expect_ok(&o);
+        assert!(
+            out(&o).starts_with(&format!(
+                "Installing navctl {N2} (nightly channel) for Apple silicon ({ARM})\n"
+            )),
+            "{}",
+            out(&o)
+        );
+        assert_installed(&fx, N2, true);
+    }
+
+    /// A stable release above every nightly is what the channel offers, from
+    /// a pretty-printed list too.
+    #[test]
+    fn nightly_takes_stable() {
+        let fx = channel_fx("ch-stable", &[N1, "0.99.0"]);
+        let pretty: serde_json::Value =
+            serde_json::from_str(&release_list(&["0.99.0", N2])).unwrap();
+        list(&fx, &serde_json::to_string_pretty(&pretty).unwrap());
+        join_nightly(&fx);
+        assert_installed(&fx, "0.99.0", true);
+    }
+
+    /// A rerun without `NAV_CHANNEL` stays on nightly and keeps `path_edit`,
+    /// even if navctl itself was deleted.
+    #[test]
+    fn nightly_carried() {
+        let fx = channel_fx("ch-carry", &[N1]);
+        let mut c = online(&fx);
+        c.env("NAV_CHANNEL", "nightly")
+            .env("SHELL", "/bin/zsh")
+            .env("NAV_MODIFY_PATH", "1");
+        expect_ok(&run(&mut c));
+        assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+
+        fx.fake_release(N2);
+        list(&fx, &release_list(&[N1, N2]));
+        // An empty NAV_CHANNEL counts as unset, as the other variables do.
+        expect_ok(&run(online(&fx).env("NAV_CHANNEL", "")));
+        assert_installed(&fx, N2, true);
+
+        for gone in [fx.installed(), fx.bin.clone()] {
+            if gone.is_dir() {
+                fs::remove_dir_all(gone).unwrap();
+            } else {
+                fs::remove_file(gone).unwrap();
+            }
+            fs::remove_file(fx.root.join("curl.log")).unwrap();
+            expect_ok(&run(&mut online(&fx)));
+            assert!(curl_log(&fx).contains("api.github.com"));
+            assert_installed(&fx, N2, true);
+            assert_eq!(path_edit(&fx), rc_quoted(&rc(&fx)));
+        }
+        // Other spellings of the missing directory name the same install.
+        let link = fx.root.join("link");
+        symlink(&fx.bin, &link).unwrap();
+        for tail in [
+            ".",
+            "x/..",
+            "x/.././y/z/../..",
+            "sub/x/../..",
+            "",
+            "sub/x/../../../link",
+            "../gone/../link",
+            "deep/..",
+        ] {
+            fs::remove_dir_all(&fx.bin).unwrap();
+            if tail.starts_with("deep") {
+                // The shell takes `deep/..` as the link's parent, not its target's.
+                fs::create_dir_all(fx.root.join("else/where")).unwrap();
+                fs::create_dir_all(&fx.bin).unwrap();
+                symlink(fx.root.join("else/where"), fx.bin.join("deep")).unwrap();
+            } else if tail.starts_with("sub") || tail.ends_with("link") {
+                fs::create_dir_all(fx.bin.join("sub")).unwrap();
+            }
+            let dir = format!("{}/{tail}", fx.bin.display());
+            expect_ok(&run(online(&fx).env("NAV_INSTALL_DIR", &dir)));
+            assert_installed(&fx, N2, true);
+        }
+    }
+
+    /// `NAV_CHANNEL=stable` goes back to the latest release at once.
+    #[test]
+    fn nightly_left() {
+        let fx = channel_fx("ch-leave", &[N1]);
+        join_nightly(&fx);
+        fx.fake_release(STABLE);
+        let o = run(online(&fx).env("NAV_CHANNEL", "stable"));
+        expect_ok(&o);
+        assert!(
+            out(&o).contains(&format!("Downgraded navctl {N1} -> {STABLE} in ")),
+            "{}",
+            out(&o)
+        );
+        assert_installed(&fx, STABLE, false);
+        // It stays stable without the variable.
+        expect_ok(&run(&mut online(&fx)));
+        assert_installed(&fx, STABLE, false);
+    }
+
+    /// The channel recorded for one install path doesn't apply to another.
+    #[test]
+    fn other_path_stable() {
+        let fx = channel_fx("ch-other", &[N1]);
+        join_nightly(&fx);
+        fx.fake_release(STABLE);
+        let o = run(online(&fx).env("NAV_INSTALL_DIR", fx.root.join("other")));
+        expect_ok(&o);
+        assert!(!receipt_text(&fx).contains("channel"));
+    }
+
+    /// An unknown recorded channel is refused before any lookup unless
+    /// `NAV_CHANNEL` decides; an explicit `"stable"` is known.
+    #[test]
+    fn unknown_channel() {
+        let fx = channel_fx("ch-unknown", &[N1]);
+        join_nightly(&fx);
+        fs::remove_file(fx.root.join("curl.log")).unwrap();
+        for bad in ["\"beta\"", "null", "5"] {
+            let r = receipt_text(&fx).replace("\"nightly\",", &format!("{bad},"));
+            fs::write(fx.receipt(), &r).unwrap();
+            fs::create_dir_all(fx.bin.join("sub")).unwrap();
+            let link = fx.root.join("link");
+            let _ = symlink(&fx.bin, &link);
+            let _ = fs::create_dir_all(fx.root.join("else/where"));
+            symlink(fx.root.join("else/where"), fx.bin.join("deep")).unwrap();
+            for long in ["in stall/sub/x/../..", "gone/../link", "in stall/deep/.."] {
+                let dir = fx.root.join(long);
+                let o = run(online(&fx).env("NAV_INSTALL_DIR", dir));
+                expect_fail(&o, "names a channel this script doesn't know");
+                assert_eq!(curl_log(&fx), "");
+            }
+            let o = run(&mut online(&fx));
+            expect_fail(&o, "names a channel this script doesn't know");
+            let again = format!(
+                "NAV_INSTALL_DIR='{}' NAV_CHANNEL=stable sh",
+                fx.bin.display()
+            );
+            assert!(err(&o).contains(&again), "{}", err(&o));
+            assert_eq!(receipt_text(&fx), r);
+            assert_eq!(curl_log(&fx), "");
+            // With the directory deleted too, it isn't left behind.
+            fs::remove_dir_all(&fx.bin).unwrap();
+            let o = run(&mut online(&fx));
+            expect_fail(&o, "names a channel this script doesn't know");
+            assert_eq!(curl_log(&fx), "");
+            assert!(!fx.bin.exists());
+            join_nightly(&fx);
+            assert_installed(&fx, N1, true);
+            fs::remove_file(fx.root.join("curl.log")).unwrap();
+        }
+        let r = receipt_text(&fx).replace("\"nightly\",", "\"stable\",");
+        fs::write(fx.receipt(), r).unwrap();
+        fx.fake_release(STABLE);
+        expect_ok(&run(&mut online(&fx)));
+        assert_installed(&fx, STABLE, false);
+    }
+
+    /// A refused run keeps an empty install dir that was already there, also
+    /// when a missing part before `..` hides it from the first lookup.
+    #[test]
+    fn empty_dir_kept() {
+        let fx = channel_fx("ch-empty-dir", &[N1]);
+        join_nightly(&fx);
+        fs::remove_file(fx.root.join("curl.log")).unwrap();
+        fs::remove_file(fx.installed()).unwrap();
+        fs::set_permissions(&fx.bin, fs::Permissions::from_mode(0o710)).unwrap();
+        let id = || {
+            let m = fs::metadata(&fx.bin).unwrap();
+            (m.ino(), m.mode())
+        };
+        let (before, r) = (id(), receipt_text(&fx));
+        for long in ["gone/../in stall", "in stall/gone/.."] {
+            let dir = fx.root.join(long);
+            assert!(!dir.exists());
+            let o = run(online(&fx)
+                .env("NAV_INSTALL_DIR", dir)
+                .env("NAV_VERSION", "bad"));
+            expect_fail(&o, "NAV_VERSION");
+            assert_eq!(id(), before);
+            assert_eq!(receipt_text(&fx), r);
+            assert_eq!(curl_log(&fx), "");
+        }
+    }
+
+    #[test]
+    fn bad_channel() {
+        let fx = channel_fx("ch-bad", &[N1]);
+        for bad in ["beta", "Nightly", "nightly "] {
+            let o = run(online(&fx).env("NAV_CHANNEL", bad));
+            expect_fail(&o, "NAV_CHANNEL must be nightly or stable");
+        }
+        assert_eq!(curl_log(&fx), "");
+        assert!(!fx.installed().exists());
+    }
+
+    /// A nightly pin needs the nightly channel; a stable pin keeps it.
+    #[test]
+    fn channel_pins() {
+        let fx = channel_fx("ch-pin", &[N1]);
+        let pin = |v: &str| {
+            let mut c = online(&fx);
+            c.env("NAV_VERSION", v);
+            c
+        };
+        let o = run(&mut pin(N1));
+        expect_fail(&o, "is a nightly build");
+        assert!(err(&o).contains("NAV_CHANNEL=nightly"), "{}", err(&o));
+        let big = "0.99.0-nightly.20261230.4294967296";
+        expect_fail(
+            &run(pin(big).env("NAV_CHANNEL", "nightly")),
+            "NAV_VERSION must look like 1.2.3",
+        );
+        assert_eq!(curl_log(&fx), "");
+
+        expect_ok(&run(pin(N1).env("NAV_CHANNEL", "nightly")));
+        assert_installed(&fx, N1, true);
+        fx.fake_release(STABLE);
+        expect_ok(&run(&mut pin(STABLE)));
+        assert_installed(&fx, STABLE, true);
+        assert!(!curl_log(&fx).contains("api.github.com"));
+    }
+
+    /// Builds are compared up to navctl's limit; one above it is skipped.
+    #[test]
+    fn build_limit() {
+        let max = "0.99.0-nightly.20261230.4294967295";
+        let fx = channel_fx("ch-max", &[max]);
+        let over = "0.99.0-nightly.20261230.4294967296";
+        list(&fx, &release_list(&[over, N2, max]));
+        join_nightly(&fx);
+        assert_installed(&fx, max, true);
+    }
+
+    /// The list is asked for without `.curlrc`, whose login could show drafts.
+    #[test]
+    fn drafts_unseen() {
+        let fx = channel_fx("ch-draft", &[N1]);
+        fs::write(fx.rel.join("drafts.json"), release_list(&[N2, N1])).unwrap();
+        join_nightly(&fx);
+        assert_installed(&fx, N1, true);
+    }
+
+    /// Only a release's own `tag_name` counts, and a draft listed anyway is
+    /// skipped; `draft` must be absent or false, as in navctl.
+    #[test]
+    fn list_fields() {
+        let fx = channel_fx("ch-fields", &[N1]);
+        let good = format!(r#"{{"tag_name":"v{N1}","draft":false}}"#);
+        for other in [
+            format!(r#"{{"tag_name":"v0.1.0","assets":[{{"tag_name":"v{N2}"}}]}}"#),
+            format!(r#"{{"draft":true,"tag_name":"v{N2}"}}"#),
+            format!(r#"{{"tag_name":"v{N2}","draft":null}}"#),
+            format!(r#"{{"tag_name":"v{N2}","draft":0}}"#),
+            format!(r#"{{"tag_name":"v{N2}","draft":"false"}}"#),
+            r#"{"tag_name":null,"body":null}"#.to_string(),
+            r#"{"tag_name":9}"#.to_string(),
+            format!(r#"{{"tag_name":"v{N2}\n"}}"#),
+            "7".to_string(),
+        ] {
+            for json in [format!("[{other},{good}]"), format!(" [{good},{other}] ")] {
+                list(&fx, &json);
+                join_nightly(&fx);
+                assert_installed(&fx, N1, true);
+            }
+        }
+    }
+
+    /// On a terminal: joining, a rerun that stays, and a refusal.
+    #[test]
+    fn channel_on_tty() {
+        let fx = channel_fx("ch-tty", &[N1]);
+        let mut c = online(&fx);
+        c.env("NAV_CHANNEL", "nightly").env("SHELL", "/bin/zsh");
+        let (ok, text) = run_pty(&mut c, "n\n");
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!("Installing navctl {N1} (nightly channel) for ")),
+            "{text}"
+        );
+        let mut c = online(&fx);
+        c.env("NAV_MODIFY_PATH", "0");
+        let (ok, text) = run_pty(&mut c, "");
+        assert!(ok, "{text}");
+        assert!(text.contains(&format!("Reinstalled navctl {N1}")), "{text}");
+        assert_installed(&fx, N1, true);
+
+        fs::write(fx.installed(), "mine").unwrap();
+        fs::remove_file(fx.receipt()).unwrap();
+        let (ok, text) = run_pty(online(&fx).env("NAV_CHANNEL", "nightly"), "");
+        assert!(!ok);
+        assert!(
+            text.contains("' NAV_FORCE=1 NAV_CHANNEL=nightly sh"),
+            "{text}"
+        );
+    }
+
+    /// A bad release list changes nothing and downloads nothing.
+    #[test]
+    fn bad_lists() {
+        let fx = channel_fx("ch-lists", &[N1]);
+        join_nightly(&fx);
+        let (bin, receipt) = (fs::read(fx.installed()).unwrap(), receipt_text(&fx));
+        let unread = "GitHub's release list could not be read";
+        let none = "GitHub lists no release this script can install";
+        let big = format!("[{}]", " ".repeat(5 * 1024 * 1024));
+        let cut = format!(r#"[{{"tag_name":"v{N2}","assets":[]"#);
+        let cut_text = format!(r#"[{{"tag_name":"v{N2}","body":"x ]}}]"#);
+        let object = format!(r#"{{"tag_name":"v{N2}"}}"#);
+        let draft = format!(r#"[{{"tag_name":"v{N2}","draft":true}}]"#);
+        let twice = format!("[{object}][{object}]");
+        let (comma, comment) = (format!("[{object},]"), format!("[{object}] // x"));
+        fx.fake_release(N2);
+        for (json, why) in [
+            ("[]", none),
+            (
+                r#"[{"tag_name":"0.99.0"},{"tag_name":"v0.99.0-beta.1"},{}]"#,
+                none,
+            ),
+            (&comma, unread),
+            (&comment, unread),
+            (&draft, none),
+            (&twice, unread),
+            (r#"<plist version="1.0"><array/></plist>"#, unread),
+            ("", unread),
+            (&object, unread),
+            (&cut, unread),
+            (&cut_text, unread),
+            (&big, "GitHub's release list is too large"),
+        ] {
+            list(&fx, json);
+            let _ = fs::remove_file(fx.root.join("curl.log"));
+            let o = run(&mut online(&fx));
+            expect_fail(&o, why);
+            assert!(err(&o).contains("Nothing was changed."), "{}", err(&o));
+            assert_eq!(curl_log(&fx).lines().count(), 1, "{}", curl_log(&fx));
+        }
+        let o = run(online(&fx).env("FAKE_API_EXIT", "63"));
+        expect_fail(&o, "GitHub's release list is too large");
+        // A deleted install directory isn't left behind by a failed lookup.
+        let aside = fx.root.join("aside");
+        fs::rename(&fx.bin, &aside).unwrap();
+        expect_fail(
+            &run(online(&fx).env("FAKE_API_EXIT", "6")),
+            "could not look up",
+        );
+        assert!(!fx.bin.exists());
+        fs::rename(&aside, &fx.bin).unwrap();
+        fs::remove_file(fx.rel.join("list.json")).unwrap();
+        expect_fail(
+            &run(&mut online(&fx)),
+            "could not look up releases on GitHub",
+        );
+        assert_eq!(fs::read(fx.installed()).unwrap(), bin);
+        assert_eq!(receipt_text(&fx), receipt);
+        fx.assert_clean();
+    }
+
+    /// The stable channel refuses a nightly from the latest-release redirect.
+    #[test]
+    fn redirect_nightly_refused() {
+        let fx = channel_fx("ch-redirect", &[N1]);
+        let url = format!("https://github.com/x/y/releases/tag/v{N1}");
+        let o = run(online(&fx).env("FAKE_LATEST", url));
+        expect_fail(&o, "unexpected latest-release URL");
+        assert!(!fx.installed().exists());
+    }
+
+    /// The version decides the signer, on either channel, and the other
+    /// signer's attestation doesn't pass.
+    #[test]
+    fn signer_by_version() {
+        let fx = channel_fx("ch-signer", &[N1]);
+        // Accepts only an attestation signed by $FAKE_SIGNED_BY.
+        script(
+            &fx.shims.join("gh"),
+            r#"case "$1" in
+--version) echo "gh version 2.102.0 (2026-01-01)";;
+attestation) for a; do last=$a; done; case $last in */"$FAKE_SIGNED_BY") ;; *) exit 1;; esac;;
+esac"#,
+        );
+        let nightly = "nightly.yml@refs/heads/staging";
+        let stable = "release.yml@refs/heads/main";
+        let go = |version: &str, signed_by: &str| {
+            fx.fake_release(version);
+            run(online(&fx)
+                .env("NAV_CHANNEL", "nightly")
+                .env("NAV_VERSION", version)
+                .env("FAKE_SIGNED_BY", signed_by))
+        };
+        expect_ok(&go(N1, nightly));
+        assert_installed(&fx, N1, true);
+        expect_fail(&go(N2, stable), "could not verify the build attestation");
+        expect_fail(
+            &go(STABLE, nightly),
+            "could not verify the build attestation",
+        );
+        assert_installed(&fx, N1, true);
+        expect_ok(&go(STABLE, stable));
+        assert_installed(&fx, STABLE, true);
+    }
+
+    /// A printed rerun command keeps an explicit channel and directory.
+    #[test]
+    fn hint_keeps_channel() {
+        let fx = channel_fx("ch-hint", &[N1]);
+        fs::create_dir_all(&fx.bin).unwrap();
+        fs::write(fx.installed(), "mine").unwrap();
+        let o = run(online(&fx).env("NAV_CHANNEL", "nightly"));
+        expect_fail(&o, "' NAV_FORCE=1 NAV_CHANNEL=nightly sh");
+        let o = run(&mut online(&fx));
+        expect_fail(&o, "' NAV_FORCE=1 sh");
+        // The default directory isn't spelled out.
+        let default = fx.home.join(".local/bin");
+        fs::create_dir_all(&default).unwrap();
+        fs::write(default.join("navctl"), "mine").unwrap();
+        let o = run(online(&fx).env_remove("NAV_INSTALL_DIR"));
+        expect_fail(&o, "| NAV_FORCE=1 sh");
+    }
+
+    /// The version table navctl's parser is tested against, in each shell
+    /// macOS can use as `/bin/sh`.
+    #[test]
+    fn versions_match_navctl() {
+        let sh = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh"));
+        let sh = sh.unwrap();
+        let lib = sh.strip_suffix("main \"$@\"\n").unwrap();
+        let prog = format!(
+            r#"{lib}
+prev=
+while read -r kind v; do
+    case $kind in
+    ok)
+        valid_release "$v" || echo "refused $v"
+        if [ -n "$prev" ]; then
+            newer_release "$v" "$prev" || echo "$v not above $prev"
+            if newer_release "$prev" "$v"; then echo "$prev above $v"; fi
+        fi
+        if newer_release "$v" "$v"; then echo "$v above itself"; fi
+        prev=$v
+        ;;
+    bad | navctl) if valid_release "$v"; then echo "took $v"; fi ;;
+    esac
+done
+echo "last $prev"
+"#
+        );
+        let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/release_versions.txt");
+        for shell in [
+            &["/bin/sh"][..],
+            &["/bin/dash"],
+            &["/bin/bash", "--posix"],
+            &["/bin/zsh", "--emulate", "sh"],
+        ] {
+            let o = run(Command::new(shell[0])
+                .args(&shell[1..])
+                .args(["-c", &prog])
+                .stdin(fs::File::open(&table).unwrap()));
+            assert_eq!(
+                out(&o),
+                "last 999999999999999999.0.0\n",
+                "{shell:?}: {}",
+                err(&o)
+            );
+        }
+    }
+
+    /// The whole nightly install works in every shell macOS can use as
+    /// `/bin/sh`.
+    #[test]
+    fn nightly_in_shells() {
+        let sh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh");
+        for (i, shell) in [
+            &["/bin/dash"][..],
+            &["/bin/bash", "--posix"],
+            &["/bin/zsh", "--emulate", "sh"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let fx = channel_fx(&format!("ch-sh{i}"), &[N1, N2]);
+            let base = online(&fx);
+            let mut c = Command::new(shell[0]);
+            c.args(&shell[1..]).arg(&sh).env_clear();
+            for (k, v) in base.get_envs() {
+                if let Some(v) = v {
+                    c.env(k, v);
+                }
+            }
+            c.env("NAV_CHANNEL", "nightly");
+            expect_ok(&run(&mut c));
+            assert_installed(&fx, N2, true);
+        }
     }
 }
