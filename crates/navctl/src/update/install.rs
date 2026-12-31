@@ -153,6 +153,29 @@ pub(super) fn stage_binary(
     Ok((staged, sha))
 }
 
+/// Writes `text` to a staged file beside the receipt, removed again on
+/// failure, and returns its path; renaming it over the receipt commits it.
+pub(super) fn stage_receipt(ctx: &Ctx, text: &str) -> Result<PathBuf, Failure> {
+    let receipt_path = ctx.who.receipt_path();
+    let receipt_tmp =
+        receipt_path.with_file_name(format!("{RECEIPT_TMP_PREFIX}{}", std::process::id()));
+    write_new_file(&receipt_tmp, text.as_bytes(), None).map_err(|e| {
+        let _ = fs::remove_file(&receipt_tmp);
+        let shown = ctx.who.show(receipt_path.parent().unwrap_or(&receipt_path));
+        let next = if denied(&e) {
+            format!("Nothing was changed. Fix the permissions on {shown}, then run:")
+        } else {
+            "Nothing was changed. Fix that, then run:".into()
+        };
+        Failure::new(
+            format!("cannot write the install receipt: {}", san(&io_text(&e))),
+            next,
+        )
+        .cmd(ctx.rerun(false))
+    })?;
+    Ok(receipt_tmp)
+}
+
 /// Swaps `staged` in for the running binary and rewrites the receipt last,
 /// keeping the old binary in `scratch` until the receipt is in place; on a
 /// failed receipt rename the old binary is put back.
@@ -178,22 +201,7 @@ pub(super) fn replace_binary(
         binary_sha256: sha,
         path_edit: managed.receipt.path_edit.as_deref(),
     });
-    let receipt_tmp =
-        receipt_path.with_file_name(format!("{RECEIPT_TMP_PREFIX}{}", std::process::id()));
-    write_new_file(&receipt_tmp, text.as_bytes(), None).map_err(|e| {
-        let _ = fs::remove_file(&receipt_tmp);
-        let shown = ctx.who.show(receipt_path.parent().unwrap_or(&receipt_path));
-        let next = if denied(&e) {
-            format!("Nothing was changed. Fix the permissions on {shown}, then run:")
-        } else {
-            "Nothing was changed. Fix that, then run:".into()
-        };
-        Failure::new(
-            format!("cannot write the install receipt: {}", san(&io_text(&e))),
-            next,
-        )
-        .cmd(ctx.rerun(false))
-    })?;
+    let receipt_tmp = stage_receipt(ctx, &text)?;
     let drop_tmp = |_: &Failure| {
         let _ = fs::remove_file(&receipt_tmp);
     };
