@@ -198,7 +198,7 @@ pub(super) fn module(
             }
             Item::Macro(m) if !skipped(&m.attrs) => {
                 if let Some(id) = &m.ident {
-                    if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) {
+                    if m.attrs.iter().any(|a| named(a, "macro_export")) {
                         let name = id.unraw().to_string();
                         let mut path = vec!["crate".to_string()];
                         path.extend(module.iter().cloned());
@@ -378,19 +378,19 @@ pub(super) fn item_attrs(item: &Item) -> &[Attribute] {
 /// or `#[test]` with no `#[cfg_attr]` beside it.
 pub(super) fn skipped(attrs: &[Attribute]) -> bool {
     let cfg_test = attrs.iter().any(|a| {
-        a.path().is_ident("cfg")
+        named(a, "cfg")
             && matches!(&a.meta, Meta::List(l) if l.parse_args().is_ok_and(|m: Meta| needs_test(&m)))
     });
-    let test_fn = attrs.iter().any(|a| a.path().is_ident("test"))
-        && !attrs.iter().any(|a| a.path().is_ident("cfg_attr"));
+    let test_fn =
+        attrs.iter().any(|a| named(a, "test")) && !attrs.iter().any(|a| named(a, "cfg_attr"));
     cfg_test || test_fn
 }
 
 /// Whether cfg predicate `m` holds only under `test`.
 fn needs_test(m: &Meta) -> bool {
     match m {
-        Meta::Path(p) => p.is_ident("test"),
-        Meta::List(l) if l.path.is_ident("all") => l
+        Meta::Path(p) => ident_is(p, "test"),
+        Meta::List(l) if ident_is(&l.path, "all") => l
             .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
             .is_ok_and(|args| args.iter().any(needs_test)),
         _ => false,
@@ -419,7 +419,7 @@ pub(super) fn expr_attrs(e: &Expr) -> &[Attribute] {
 pub(super) fn conditional(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
-        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+        .any(|a| named(a, "cfg") || named(a, "cfg_attr"))
 }
 
 /// An impl item's attributes; empty for verbatim tokens.
@@ -485,7 +485,12 @@ pub(super) fn has_path_attr(attrs: &[Attribute]) -> bool {
 
 /// Whether `a` is the one-segment attribute `name`, raw (`r#name`) or not.
 fn named(a: &Attribute, name: &str) -> bool {
-    a.path().get_ident().is_some_and(|i| i.unraw() == name)
+    ident_is(a.path(), name)
+}
+
+/// Whether `p` is the one-segment path `name`, raw (`r#name`) or not.
+fn ident_is(p: &syn::Path, name: &str) -> bool {
+    p.get_ident().is_some_and(|i| i.unraw() == name)
 }
 
 /// Whether the attributes a `cfg_attr(pred, ..)` applies (`ts`, without the

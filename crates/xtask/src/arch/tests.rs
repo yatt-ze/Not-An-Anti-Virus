@@ -286,10 +286,12 @@ fn skips_test_items() {
     let src = "#[cfg(test)]\nuse crate::a;\n#[cfg(test)] fn t() { crate::b::f(); }\n\
                #[cfg(test)] mod tests;\n#[test] fn u() { crate::c::f(); }\n\
                #[cfg_attr(unix, ignore)] #[test] fn v() { crate::model::x(); }\n\
+               #[r#test] fn w() { crate::d::f(); }\n\
+               #[r#cfg_attr(unix, ignore)] #[test] fn y() { crate::model::y(); }\n\
                use crate::model::Own;\n";
     assert_eq!(
         firsts(&[(TARGET, src)], TARGET),
-        ["crate::model::x", "crate::model::Own"]
+        ["crate::model::x", "crate::model::y", "crate::model::Own"]
     );
 }
 
@@ -305,6 +307,9 @@ fn test_only_code() {
         format!("fn f(x: u8) {{ match x {{ #[cfg(test)] 0 => {call}, _ => () }} }}\n"),
         format!("#[cfg(all(test, unix))] fn g() {{ {call}; }}\n"),
         format!("#[cfg(all(unix, all(test)))] fn g() {{ {call}; }}\n"),
+        format!("fn f() {{ #[r#cfg(test)] {call}; }}\n"),
+        format!("#[cfg(r#test)] fn g() {{ {call}; }}\n"),
+        format!("#[cfg(r#all(test, unix))] fn g() {{ {call}; }}\n"),
     ] {
         assert!(run_on(&[(TARGET, &skipped)]).is_empty(), "{skipped}");
     }
@@ -485,6 +490,24 @@ fn test_closure_params() {
     assert!(!run("").is_empty());
 }
 
+/// `#[r#macro_export]` exports a macro to the crate root like the plain form.
+#[test]
+fn raw_macro_export() {
+    let run = |attr: &str| {
+        let src = format!("mod hidden {{ {attr} macro_rules! pick {{ () => {{}} }} }}\n");
+        edges(&[
+            ("lib.rs", "pub use model::pick;\n"),
+            ("model/mod.rs", "pub fn pick() {}\n"),
+            ("formats/zip/mod.rs", "fn g() { crate::pick(); }\n"),
+            (TARGET, &src),
+        ])
+    };
+    let plain = run("#[macro_export]");
+    assert_eq!(plain.len(), 1);
+    assert_eq!(run("#[r#macro_export]"), plain);
+    assert!(run("").is_empty());
+}
+
 /// A block module in test-only code (fn arg, `let`, statement macro,
 /// expression, arm, field, impl or trait item) adds no exported macro.
 #[test]
@@ -553,7 +576,8 @@ fn cond_reached_mask() {
 }
 
 /// In a macro body parsed as statements, a `let` shadows calls after it
-/// and only inside that body; a `#[cfg(test)]` `let` binds nothing.
+/// and only inside that body; a `#[cfg(test)]` or `#[cfg_attr]` `let`,
+/// raw-spelled or not, hides no call.
 #[test]
 fn macro_let_shadows() {
     let glob = "use crate::engine::scan::*;\n";
@@ -577,6 +601,16 @@ fn macro_let_shadows() {
     let test_let =
         "macro_rules! m { () => {\n    #[cfg(test)] let pick = || ();\n    pick();\n} }\n";
     assert_eq!(lines(test_let), [4]);
+    for gate in [
+        "#[r#cfg(test)]",
+        "#[r#cfg(unix)]",
+        "#[r#cfg_attr(unix, cfg(test))]",
+    ] {
+        let raw = format!(
+            "macro_rules! m {{ () => {{\n    {gate} let pick = || ();\n    pick();\n}} }}\n"
+        );
+        assert_eq!(lines(&raw), [4], "{gate}");
+    }
 }
 
 /// `as $name` in a macro body's use group is a rename, not another leaf.
