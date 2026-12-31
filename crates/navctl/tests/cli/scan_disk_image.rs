@@ -14,6 +14,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use nav_core::engine::process::run_capped;
 use nav_core::PlistValue;
 
 const DROPPER_SH: &str = concat!(
@@ -25,15 +26,80 @@ const DROPPER_SH: &str = concat!(
 /// tests are off (see the module doc).
 macro_rules! sandbox {
     ($tag:expr) => {
-        if std::env::var_os("CI").is_some()
-            || std::env::var_os("NAV_DISK_IMAGE_TESTS").is_some_and(|v| v == "1")
-        {
+        // SAFETY: getuid takes no arguments and never fails.
+        if enabled(tests_wanted(), unsafe { libc::getuid() }) {
             Sandbox::new($tag)
         } else {
             nav_core::safe_eprintln!("skipped: set NAV_DISK_IMAGE_TESTS=1 to run disk-image tests");
             return;
         }
     };
+}
+
+fn tests_wanted() -> bool {
+    std::env::var_os("CI").is_some()
+        || std::env::var_os("NAV_DISK_IMAGE_TESTS").is_some_and(|v| v == "1")
+}
+
+/// Whether to run the disk-image tests. Panics if they are wanted as root,
+/// whose scratch root ignores `TMPDIR` and so is not the sandbox's (§6.2).
+fn enabled(wanted: bool, uid: libc::uid_t) -> bool {
+    assert!(!wanted || uid != 0, "disk-image tests can't run as root");
+    wanted
+}
+
+#[test]
+#[should_panic(expected = "can't run as root")]
+fn root_refused() {
+    enabled(true, 0);
+}
+
+/// Longest any helper tool may take.
+const TOOL_BOUND: Duration = Duration::from_secs(120);
+
+/// Runs `program args` with empty stdin; `None` if it was killed at `bound`.
+fn try_tool(program: &str, args: &[&std::ffi::OsStr], bound: Duration) -> Option<Output> {
+    let got = run_capped(program, args, bound, None).unwrap();
+    Some(Output {
+        status: got.status?,
+        stdout: got.stdout,
+        stderr: got.stderr,
+    })
+}
+
+/// As [`try_tool`] within [`TOOL_BOUND`]; panics if it was killed.
+fn tool(program: &str, args: &[&std::ffi::OsStr]) -> Output {
+    try_tool(program, args, TOOL_BOUND)
+        .unwrap_or_else(|| panic!("{program} {args:?} still running after {TOOL_BOUND:?}"))
+}
+
+/// Waits up to `bound` for `child`, then kills it and returns `None`.
+fn wait_child(child: &mut Child, bound: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + bound;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The pid of a process that has exited.
+fn dead_pid() -> u32 {
+    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+    assert!(wait_child(&mut gone, TOOL_BOUND).is_some());
+    gone.id()
+}
+
+#[test]
+fn hung_tool_killed() {
+    let start = Instant::now();
+    assert!(try_tool("/bin/sleep", &[os("60")], Duration::from_millis(200)).is_none());
+    assert!(start.elapsed() < Duration::from_secs(30));
 }
 
 /// A private temp tree; navctl runs with `TMPDIR` inside it, so its scratch
@@ -111,13 +177,7 @@ impl Sandbox {
     }
 
     fn navctl(&self, args: &[&str], target: &Path) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_navctl"))
-            .args(args)
-            .arg(target)
-            .env("TMPDIR", self.root.join("tmp"))
-            .stdin(Stdio::null())
-            .output()
-            .expect("navctl spawns")
+        Spawned::start(self, args, target).finish(RUN_BOUND)
     }
 
     fn mounts(&self) -> Vec<(String, String)> {
@@ -136,11 +196,15 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        self.detach_all();
-        let _ = Command::new("/usr/bin/chflags")
-            .args(["-R", "nouchg,nouappnd"])
-            .arg(&self.root)
-            .status();
+        // No panicking helper: this also runs while a failed test unwinds.
+        for (device, _) in try_mounts_under(&self.root).unwrap_or_default() {
+            hdiutil(&[os("detach"), os(&device), os("-force")]);
+        }
+        let _ = try_tool(
+            "/usr/bin/chflags",
+            &[os("-R"), os("nouchg,nouappnd"), os(&self.root)],
+            TOOL_BOUND,
+        );
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
@@ -148,14 +212,13 @@ impl Drop for Sandbox {
 /// Runs `/usr/bin/hdiutil args`, retrying while concurrent runs make it
 /// fail with EAGAIN, or a race with a scanner (XProtect on CI runners) with
 /// EBUSY. Never pass `-quiet`: it closes stderr, which hides
-/// the error and disables the retry (#243).
+/// the error and disables the retry (#243). False if it failed or hung.
 fn hdiutil(args: &[&std::ffi::OsStr]) -> bool {
     for attempt in 1..=10 {
-        let out = Command::new("/usr/bin/hdiutil")
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let Some(out) = try_tool("/usr/bin/hdiutil", args, TOOL_BOUND) else {
+            nav_core::safe_eprintln!("hdiutil {args:?} hung");
+            return false;
+        };
         if out.status.success() {
             return true;
         }
@@ -180,12 +243,14 @@ fn os<S: AsRef<std::ffi::OsStr> + ?Sized>(s: &S) -> &std::ffi::OsStr {
 /// (whole-disk device, mount point) of each image mounted under `dir`, or
 /// whose image file is under it (mount point then empty).
 fn mounts_under(dir: &Path) -> Vec<(String, String)> {
-    let out = Command::new("/usr/bin/hdiutil")
-        .args(["info", "-plist"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let info = nav_core::formats::plist::parse(&out.stdout).expect("hdiutil info plist");
+    try_mounts_under(dir).expect("hdiutil info plist")
+}
+
+/// As [`mounts_under`]; `None` if `hdiutil info` hung or gave no plist.
+fn try_mounts_under(dir: &Path) -> Option<Vec<(String, String)>> {
+    let args = [os("info"), os("-plist")];
+    let out = try_tool("/usr/bin/hdiutil", &args, TOOL_BOUND)?;
+    let info = nav_core::formats::plist::parse(&out.stdout)?;
     let mut found = Vec::new();
     for img in info
         .get("images")
@@ -213,7 +278,7 @@ fn mounts_under(dir: &Path) -> Vec<(String, String)> {
             found.push((device.to_string(), String::new()));
         }
     }
-    found
+    Some(found)
 }
 
 fn stdout(o: &Output) -> String {
@@ -390,7 +455,8 @@ fn encrypted_image(sb: &Sandbox, name: &str) -> PathBuf {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(b"pw").unwrap();
-    assert!(child.wait().unwrap().success());
+    let status = wait_child(&mut child, TOOL_BOUND).expect("hdiutil create hung");
+    assert!(status.success());
     sb.wait_released();
     image
 }
@@ -559,9 +625,7 @@ fn stale_mounts_from_a_dead_run_are_swept() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(sb.scratch(), std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
-    let dead_pid = gone.id();
-    gone.wait().unwrap();
+    let dead_pid = dead_pid();
     let live_pid = std::process::id();
     let run = |pid: u32, tag: &str| {
         let dir = sb.scratch().join(format!("{pid}-{tag}"));
@@ -628,15 +692,7 @@ fn an_interrupted_scan_detaches_and_exits_130() {
     let sb = sandbox!("sigint");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("sigint.dmg", "UDZO");
-    let child = Command::new(env!("CARGO_BIN_EXE_navctl"))
-        .arg("scan")
-        .arg(&image)
-        .env("TMPDIR", sb.root.join("tmp"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut run = Spawned::start(&sb, &["scan"], &image);
     // Wait for the run directory, which exists for the whole attach.
     let deadline = Instant::now() + Duration::from_secs(30);
     while std::fs::read_dir(sb.scratch()).map_or(true, |mut d| d.next().is_none()) {
@@ -644,9 +700,8 @@ fn an_interrupted_scan_detaches_and_exits_130() {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(300));
-    // SAFETY: plain kill(2) on our own child.
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let out = child.wait_with_output().unwrap();
+    run.signal(libc::SIGINT);
+    let out = run.finish(RUN_BOUND);
     // The attach may already have finished and the scan with it.
     if out.status.code() != Some(0) {
         assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
@@ -740,12 +795,8 @@ fn an_immutable_image_leaves_no_clone_behind() {
     let sb = sandbox!("uchg");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("locked.dmg", "UDZO");
-    assert!(Command::new("/usr/bin/chflags")
-        .arg("uchg,uappnd")
-        .arg(&image)
-        .status()
-        .unwrap()
-        .success());
+    let locked = tool("/usr/bin/chflags", &[os("uchg,uappnd"), os(&image)]);
+    assert!(locked.status.success());
     let out = sb.navctl(&["scan"], &image);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     sb.assert_clean();
@@ -764,11 +815,9 @@ fn scratch_volume(scratch: &Path) -> Option<PathBuf> {
 
 /// Whether process `pid` has a child (navctl's `hdiutil`).
 fn has_child(pid: i32) -> bool {
-    Command::new("/usr/bin/pgrep")
-        .args(["-P", &pid.to_string()])
-        .stdout(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    tool("/usr/bin/pgrep", &[os("-P"), os(&pid.to_string())])
+        .status
+        .success()
 }
 
 fn is_mount_point(path: &Path) -> bool {
@@ -804,17 +853,50 @@ fn reading_volume(pid: i32, volume: &Path) -> bool {
     let Ok(volume) = volume.canonicalize() else {
         return false;
     };
-    let Ok(out) = Command::new("/usr/sbin/lsof")
-        .args(["-a", "-p", &pid.to_string(), "-Fn"])
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return false;
-    };
+    let pid = pid.to_string();
+    let out = tool("/usr/sbin/lsof", &[os("-a"), os("-p"), os(&pid), os("-Fn")]);
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.strip_prefix('n'))
         .any(|name| Path::new(name).starts_with(&volume))
+}
+
+/// `waitpid` on our child `pid` without blocking: whether `flags` reports a
+/// state change.
+fn state_changed(pid: i32, flags: i32) -> bool {
+    let mut status = 0;
+    // SAFETY: plain waitpid(2) on our own child with a valid out-pointer.
+    unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG | flags) != 0 }
+}
+
+/// A process outside navctl's group, as a reused pid would be, is neither
+/// stopped nor continued.
+#[test]
+fn stranger_not_signalled() {
+    let sb = sandbox!("stranger");
+    let image = small_image(&sb);
+    let mut run = Spawned::start(&sb, &["scan"], &image);
+    let mut stranger = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let pid = stranger.id() as i32;
+    let paused = run.pause(pid);
+    std::thread::sleep(Duration::from_millis(100));
+    let stopped = state_changed(pid, libc::WUNTRACED);
+    signal(pid, libc::SIGSTOP);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !stopped && !state_changed(pid, libc::WUNTRACED) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let resumed = run.resume(pid);
+    std::thread::sleep(Duration::from_millis(100));
+    let continued = state_changed(pid, libc::WCONTINUED);
+    let alive = !run.exited();
+    stranger.kill().unwrap();
+    assert!(wait_child(&mut stranger, TOOL_BOUND).is_some());
+    assert!(alive, "navctl exited before the check");
+    assert!(!paused && !stopped, "the stranger was stopped");
+    assert!(!resumed && !continued, "the stranger was continued");
+    run.finish(RUN_BOUND);
+    sb.assert_clean();
 }
 
 /// Longest a normal navctl run may take before the test gives up on it.
@@ -887,11 +969,11 @@ impl Spawned {
     fn find_child(&mut self, verb: &str, bound: Duration) -> Option<i32> {
         let deadline = Instant::now() + bound;
         while !self.exited() {
-            let found = Command::new("/usr/bin/pgrep")
-                .args(["-P", &self.pid().to_string(), "-f"])
-                .arg(format!("hdiutil {verb}"))
-                .output()
-                .unwrap();
+            let (parent, name) = (self.pid().to_string(), format!("hdiutil {verb}"));
+            let found = tool(
+                "/usr/bin/pgrep",
+                &[os("-P"), os(&parent), os("-f"), os(&name)],
+            );
             let pid = String::from_utf8_lossy(&found.stdout)
                 .lines()
                 .find_map(|l| l.trim().parse::<i32>().ok());
@@ -904,18 +986,32 @@ impl Spawned {
         None
     }
 
+    /// Signals `pid` only if it is in navctl's process group. navctl is
+    /// stopped meanwhile, so it can't reap the child and free its pid.
+    fn signal_child(&mut self, pid: i32, sig: i32) -> bool {
+        let held = self.signal(libc::SIGSTOP);
+        // SAFETY: getpgid only reads.
+        let ours = unsafe { libc::getpgid(pid) } == self.pid();
+        let sent = ours && signal(pid, sig);
+        if held {
+            self.signal(libc::SIGCONT);
+        }
+        sent
+    }
+
     /// SIGSTOPs one of navctl's children; false if it was already gone.
     fn pause(&mut self, pid: i32) -> bool {
-        let stopped = signal(pid, libc::SIGSTOP);
+        let stopped = self.signal_child(pid, libc::SIGSTOP);
         if stopped {
             self.stopped.push(pid);
         }
         stopped
     }
 
-    fn resume(&mut self, pid: i32) {
-        signal(pid, libc::SIGCONT);
+    /// SIGCONTs a paused child; false if it is gone.
+    fn resume(&mut self, pid: i32) -> bool {
         self.stopped.retain(|p| *p != pid);
+        self.signal_child(pid, libc::SIGCONT)
     }
 
     /// Waits up to `bound` for navctl to exit, then returns its output. On
@@ -942,18 +1038,11 @@ impl Spawned {
 
 impl Drop for Spawned {
     fn drop(&mut self) {
-        let group = self.pid();
-        for pid in self.stopped.drain(..) {
-            // navctl may have reaped it, and the pid may since be reused.
-            // SAFETY: getpgid only reads.
-            if unsafe { libc::getpgid(pid) } == group {
-                signal(pid, libc::SIGKILL);
-            }
+        for pid in std::mem::take(&mut self.stopped) {
+            self.signal_child(pid, libc::SIGKILL);
         }
-        if self.child.try_wait().ok().flatten().is_none() {
-            signal(-self.pid(), libc::SIGKILL);
-            signal(self.pid(), libc::SIGKILL);
-            let _ = self.child.wait();
+        if self.signal_group(libc::SIGKILL) {
+            wait_child(&mut self.child, Duration::from_secs(10));
         }
     }
 }
@@ -1121,7 +1210,7 @@ fn foreign_attach_survives() {
         .filter(|(_, mount)| mount.is_empty())
         .collect();
     assert_eq!(held.len(), 1, "{:?}", sb.mounts());
-    run.resume(attach);
+    assert!(run.resume(attach), "the attach child was gone");
     let out = run.finish(RUN_BOUND);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
@@ -1194,7 +1283,7 @@ fn swap_during_info(sb: &Sandbox, target: &Path, with: &Path) -> Option<Output> 
         return None;
     };
     std::fs::rename(with, target).unwrap();
-    run.resume(info);
+    assert!(run.resume(info), "the imageinfo child was gone");
     Some(run.finish(RUN_BOUND))
 }
 
@@ -1306,9 +1395,7 @@ fn planted_run_dirs() {
     let image = small_image(&sb);
     std::fs::create_dir(sb.scratch()).unwrap();
     std::fs::set_permissions(sb.scratch(), PermissionsExt::from_mode(0o700)).unwrap();
-    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
-    let dead = gone.id();
-    gone.wait().unwrap();
+    let dead = dead_pid();
     let (empty, full) = (sb.root.join("victim-empty"), sb.root.join("victim-full"));
     std::fs::create_dir(&empty).unwrap();
     std::fs::create_dir(&full).unwrap();
@@ -1344,41 +1431,46 @@ fn planted_run_dirs() {
     assert_eq!(mounts_under(&sb.root), Vec::new());
 }
 
-/// Ctrl-C pressed repeatedly reaches navctl and its `hdiutil` children as
-/// SIGINT to the process group: navctl exits 130 and nothing stays attached
-/// once a follow-up scan has swept. Retries while a run finishes first.
+/// Ctrl-C pressed repeatedly while a volume is mounted reaches navctl and its
+/// `hdiutil` children as SIGINT to the process group: navctl exits 130 and
+/// nothing stays attached once a follow-up scan has swept. Retries until two
+/// were sent with the volume still mounted.
 #[test]
 fn repeated_sigint_exits_130() {
     let sb = sandbox!("sigint-group");
     let image = big_image(&sb);
-    for attempt in 1..=3 {
+    for _ in 0..5 {
         let mut run = Spawned::start(&sb, &["scan"], &image);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !run_dir_kept(&sb) && !run.exited() {
-            assert!(Instant::now() < deadline, "no run directory appeared");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while scratch_volume(&sb.scratch()).is_none() && !run.exited() {
+            assert!(Instant::now() < deadline, "no volume was mounted");
             std::thread::sleep(Duration::from_millis(2));
         }
-        for _ in 0..40 {
+        let mut while_mounted = 0;
+        for _ in 0..200 {
+            let mounted = scratch_volume(&sb.scratch()).is_some();
             if !run.signal_group(libc::SIGINT) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            while_mounted += u32::from(mounted);
+            std::thread::sleep(Duration::from_millis(10));
         }
         let out = run.finish(RUN_BOUND);
-        if out.status.code() == Some(0) {
-            sb.assert_clean();
-            assert!(attempt < 3, "never interrupted");
-            continue;
+        if out.status.code() != Some(0) {
+            assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
+            assert!(stderr(&out).contains("interrupted"), "{}", stderr(&out));
         }
-        assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
-        assert!(stderr(&out).contains("interrupted"), "{}", stderr(&out));
         if !sb.mounts().is_empty() || run_dir_kept(&sb) {
             let next = bounded(&sb, &["scan"], &image);
             assert_eq!(next.status.code(), Some(0), "{}", stderr(&next));
         }
         sb.assert_clean();
-        return;
+        nav_core::safe_eprintln!("SIGINTs sent while mounted: {while_mounted}");
+        if out.status.code() == Some(130) && while_mounted >= 2 {
+            return;
+        }
     }
+    panic!("never interrupted twice while mounted");
 }
 
 /// An image another process has mounted stays mounted, and is scanned
@@ -1415,11 +1507,7 @@ fn mounted_image_stays() {
 
 /// Runs `/usr/sbin/diskutil args` and returns its stdout.
 fn diskutil(args: &[&std::ffi::OsStr]) -> String {
-    let out = Command::new("/usr/sbin/diskutil")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = tool("/usr/sbin/diskutil", args);
     assert!(out.status.success(), "diskutil {args:?}: {}", stderr(&out));
     stdout(&out)
 }
@@ -1427,12 +1515,7 @@ fn diskutil(args: &[&std::ffi::OsStr]) -> String {
 /// `diskutil unmount dir`, retried while a scanner holds the volume (#243).
 fn unmount(dir: &Path) {
     for attempt in 1..=10 {
-        let out = Command::new("/usr/sbin/diskutil")
-            .arg("unmount")
-            .arg(dir)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = tool("/usr/sbin/diskutil", &[os("unmount"), os(dir)]);
         if out.status.success() {
             return;
         }
@@ -1657,11 +1740,8 @@ fn copy_adhoc(dest: &Path) {
     let mut perms = std::fs::metadata(dest).unwrap().permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(dest, perms).unwrap();
-    let signed = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(dest)
-        .output()
-        .unwrap();
+    let args = [os("--force"), os("--sign"), os("-"), os(dest)];
+    let signed = tool("/usr/bin/codesign", &args);
     assert!(signed.status.success(), "{}", stderr(&signed));
 }
 
