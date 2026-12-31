@@ -7,6 +7,10 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.137 (2026-12-31):** §8, §13: designed the nightly channel (#661), not built yet. `staging` is published daily as a dated pre-release, `X.Y.Z-nightly.YYYYMMDD`, and `navctl update --nightly` or `NAV_CHANNEL=nightly` follows it. The channel is recorded in the receipt rather than derived from the installed version, since a newer stable release would otherwise drop a nightly user off it silently. The version decides which workflow must have signed the download, so a nightly can't pass as a stable release. A scheduled run dispatches the build on `staging`, because GitHub runs schedules from `main` and the attestation would name the wrong commit. The 7 newest nightlies are kept.
+
+---
+
 **Changelog from v1.136 (2026-12-31):** §3: NAV supports macOS 26 and later. No minimum was defined, though §12 and the `navd` threat model rely on one, and the move from `hdiutil attach` to `diskutil image attach` (#678) depends on it. macOS 26 is the oldest version the release build and smoke test run on. Older versions are unsupported but not blocked: refusing them (a deployment target plus an installer check) was considered and declined.
 
 ---
