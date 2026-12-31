@@ -134,7 +134,10 @@ pub(super) fn error_line(out: &Captured) -> String {
     String::from_utf8_lossy(&out.stderr)
         .lines()
         .rev()
-        .find(|l| !l.trim().is_empty() && !l.contains("deprecated"))
+        .find(|l| {
+            let warning = l.contains("WARNING:") && l.contains("is deprecated");
+            !l.trim().is_empty() && !warning
+        })
         .map(|l| l.trim().trim_start_matches("hdiutil: ").to_string())
         .unwrap_or_else(|| "hdiutil reported no reason".into())
 }

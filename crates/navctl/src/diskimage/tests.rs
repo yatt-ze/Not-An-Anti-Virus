@@ -435,6 +435,7 @@ fn deprecation_warning_ignored() {
     assert_eq!(plist_result(&args, Ok(ok)), Ok(parsed));
 
     let reason = "hdiutil: attach failed - no mountable file systems\n";
+    let old_format = "hdiutil: attach failed - this format is deprecated\n";
     for (stderr, why) in [
         (
             format!("{reason}{DEPRECATED}"),
@@ -445,6 +446,14 @@ fn deprecation_warning_ignored() {
             "attach failed - no mountable file systems",
         ),
         (DEPRECATED.to_string(), "hdiutil reported no reason"),
+        (
+            format!("{old_format}{DEPRECATED}"),
+            "attach failed - this format is deprecated",
+        ),
+        (
+            format!("{DEPRECATED}{old_format}"),
+            "attach failed - this format is deprecated",
+        ),
     ] {
         assert_eq!(
             plist_result(&args, Ok(finished(1, "", &stderr))),
