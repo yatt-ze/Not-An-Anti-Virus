@@ -942,9 +942,13 @@ impl Spawned {
 
 impl Drop for Spawned {
     fn drop(&mut self) {
+        let group = self.pid();
         for pid in self.stopped.drain(..) {
-            signal(pid, libc::SIGKILL);
-            signal(pid, libc::SIGCONT);
+            // navctl may have reaped it, and the pid may since be reused.
+            // SAFETY: getpgid only reads.
+            if unsafe { libc::getpgid(pid) } == group {
+                signal(pid, libc::SIGKILL);
+            }
         }
         if self.child.try_wait().ok().flatten().is_none() {
             signal(-self.pid(), libc::SIGKILL);
