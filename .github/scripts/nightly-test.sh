@@ -100,6 +100,7 @@ plan_case() {
 run() {
   set +e
   (cd "$STUB" && PATH="$tmp/bin:$PATH" GH_REPO=o/r SHA=$A EVENT=${EVENT:-workflow_dispatch} \
+    GITHUB_REF=${REF:-refs/heads/staging} \
     DATE=20261222 GITHUB_OUTPUT="$STUB/output" "$BASH" "$script" "$@") >"$STUB/out" 2>&1
   status=$?
   set -e
@@ -123,6 +124,16 @@ deletions() { # exactly these DELETE paths, in order
   [ "$(sed -n 's/^DELETE \([^ ]*\) .*/\1/p' "$STUB/calls")" = "$(printf '%s\n' "$@")" ]
 }
 N=v0.26.2-nightly
+
+# Seven published nightlies, 20261215 to 20261221, with IDs 15 to 21; eight adds one to prune.
+seven=()
+seven_tags=()
+for d in 21 20 19 18 17 16 15; do
+  seven+=("$d $N.202612$d pre")
+  seven_tags+=("$N.202612$d")
+done
+eight=("${seven[@]}" "14 $N.20261214 pre")
+eight_tags=("${seven_tags[@]}" "$N.20261214")
 
 # --- versions: the table navctl and install.sh share
 new_case version-table
@@ -213,6 +224,54 @@ for lost in "$RELEASES" "$TAGS" "$R/git/ref/heads/staging" "$CI" "$R/git/commits
   check "fails on an empty $lost" refused
   check "no output on an empty $lost" no_output
 done
+
+# One bad record among good ones fails the list, for plan and prune alike.
+good_release="{\"id\":1,\"tag_name\":\"v0.26.1\",\"draft\":false,\"prerelease\":false}"
+good_tag="{\"ref\":\"refs/tags/v0.26.1\",\"object\":{\"sha\":\"$B\"}}"
+i=0
+while IFS='|' read -r list bad; do
+  i=$((i + 1))
+  case "$list" in releases) path=$RELEASES good=$good_release ;; tags) path=$TAGS good=$good_tag ;; esac
+  for cmd in plan prune; do
+    plan_case "malformed-$i-$cmd"
+    [ $cmd = plan ] || { releases "${eight[@]}"; tags "${eight_tags[@]}"; }
+    if [ "$bad" = object ]; then
+      reply "$path" '{"message":"oops"}'
+    else
+      jq -c --argjson good "$good" --argjson bad "$bad" '. + [$good, $bad]' "$(file "$path")" >"$STUB/new"
+      mv "$STUB/new" "$(file "$path")"
+    fi
+    run $cmd
+    check "fails on $list $bad" refused
+    check "no output" no_output
+    check "changes nothing" unchanged
+  done
+done <<BAD
+releases|{"id":9,"tag_name":"v0.27.0","draft":false}
+releases|{"id":9,"tag_name":"v0.27.0","draft":null,"prerelease":false}
+releases|{"id":9,"tag_name":null,"draft":false,"prerelease":false}
+releases|{"tag_name":"v0.27.0","draft":false,"prerelease":false}
+releases|object
+tags|{"ref":"refs/tags/$N.20261221","object":{"sha":"bad"}}
+tags|{"ref":"refs/tags/$N.20261221"}
+tags|{"object":{"sha":"$B"}}
+tags|object
+BAD
+
+plan_case suffix-exhausted
+tags v0.26.1 $N.20261222.4294967295
+run plan
+check "fails" refused
+check "no output" no_output
+
+# Workflow expressions ignore case, so this ref gets past nightly.yml's own check.
+plan_case other-case-branch
+REF=refs/heads/Staging run plan
+check "plan refuses" refused
+check "no output" no_output
+REF=refs/heads/Staging run tag 0.26.2-nightly.20261222
+check "tag refuses" refused
+check "creates nothing" unchanged
 
 plan_case bad-event
 EVENT=push run plan
@@ -312,7 +371,11 @@ run stamp 0.26.2-nightly.20261222
 check "fails" refused
 check "changes nothing" same_manifests
 
-for bad in "" 0.26.2 v0.26.2-nightly.20261222 0.26.2-nightly.20261322 0.26.2-nightly.20261222.1; do
+for bad in "" 0.26.2 v0.26.2-nightly.20261222 $(sed -n 's/^bad //p' "$versions"); do
+  plan_case "tag-bad-$bad"
+  run tag "$bad"
+  check "refuses '$bad'" refused
+  check "creates nothing" unchanged
   new_case "stamp-bad-$bad"
   manifests
   run stamp "$bad"
@@ -321,13 +384,6 @@ for bad in "" 0.26.2 v0.26.2-nightly.20261222 0.26.2-nightly.20261322 0.26.2-nig
 done
 
 # --- prune
-# Seven published nightlies, 20261215 to 20261221, with IDs 15 to 21.
-seven=()
-seven_tags=()
-for d in 21 20 19 18 17 16 15; do
-  seven+=("$d $N.202612$d pre")
-  seven_tags+=("$N.202612$d")
-done
 
 new_case prune
 releases "${seven[@]}" "14 $N.20261214 pre" "1 v0.26.1 stable" "2 v0.27.0 pre" "3 v0.25.9 draft"
@@ -337,8 +393,15 @@ check "ok" ok
 check "only the oldest nightly" deletions "$R/releases/14" "$R/git/refs/tags/$N.20261214"
 
 new_case prune-seven
-releases "${seven[@]}" "13 $N.20261213 draft" "1 v0.26.1 stable"
-tags "${seven_tags[@]}" $N.20261213 v0.26.1
+releases "22 $N.20261222 draft" "${seven[@]}" "13 $N.20261213 draft" "1 v0.26.1 stable"
+tags $N.20261222 "${seven_tags[@]}" $N.20261213 v0.26.1
+run prune
+check "ok" ok
+check "only the older draft" deletions "$R/releases/13" "$R/git/refs/tags/$N.20261213"
+
+new_case prune-six
+releases "${seven[@]:0:6}" "13 $N.20261213 draft" "1 v0.26.1 stable"
+tags "${seven_tags[@]:0:6}" $N.20261213 v0.26.1
 run prune
 check "ok" ok
 check "deletes nothing" unchanged

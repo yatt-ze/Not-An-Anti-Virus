@@ -264,12 +264,20 @@ check "refuses" refused
 check "no change" unchanged
 check "blames the tag" says "bad tag"
 
-for bad in v0.26.2-nightly v0.26.2-nightly.2026122 $nightly.3 v0.26.2-nightly.20261222.1 v0.26.2-beta.1; do
-  case_dir "nightly-bad-$bad"
-  release 7 "$bad" false true
-  run withdraw 7 "$bad"
-  check "refuses" refused
-  check "no change" unchanged
+# Every nightly-like version the table shared with navctl and install.sh refuses.
+versions="$(dirname "$script")/../../crates/navctl/tests/data/release_versions.txt"
+bad_nightlies=$(sed -n 's/^bad \([0-9].*-.*\)/v\1/p' "$versions")
+case_dir nightly-bad-table
+check "table has bad nightlies" [ "$(wc -l <<<"$bad_nightlies")" -ge 10 ]
+for bad in $bad_nightlies; do
+  for cmd in withdraw cleanup; do
+    case_dir "nightly-bad-$cmd-$bad"
+    if [ "$cmd" = cleanup ]; then release 7 "$bad" true true; else release 7 "$bad" false true; fi
+    run $cmd 7 "$bad"
+    check "refuses" refused
+    check "no change" unchanged
+    check "blames the tag" says "bad tag"
+  done
 done
 
 if [ "$fails" -gt 0 ]; then

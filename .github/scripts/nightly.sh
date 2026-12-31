@@ -4,7 +4,8 @@
 #   nightly.sh tag VERSION    tag $SHA, only if it is still staging's tip
 #   nightly.sh stamp VERSION  write VERSION into Cargo.toml and Cargo.lock
 #   nightly.sh prune          delete nightlies older than the 7 newest published
-#   nightly.sh keys           filter: tags on stdin to sortable keys (for tests)
+#   nightly.sh keys           filter: tags on stdin to sortable keys, see keys()
+# plan and tag also need $GITHUB_REF.
 # A failed or malformed lookup fails the run; it never counts as "none".
 set -euo pipefail
 cmd=${1:-}
@@ -32,7 +33,33 @@ keys() {
   done | LC_ALL=C sort -k1,1n -k2,2n -k3,3n -k4,4n -k5,5n
 }
 
-is_nightly() { [[ "$1" =~ $tag_re ]] && [ -n "${BASH_REMATCH[4]}" ]; }
+is_nightly() { [ -n "$1" ] && [ "$(keys <<<"$1" | awk '$4 != 99999999 { print $6 }')" = "$1" ]; }
+
+# "ID DRAFT PRERELEASE TAG" lines; one malformed record fails the whole list.
+list_releases() {
+  gh api --paginate "$api/releases?per_page=100" -q '
+    if type != "array" then error("not a list") else .[] end
+    | if (.id | type) == "number" and (.draft | type) == "boolean"
+        and (.prerelease | type) == "boolean" and (.tag_name | type) == "string"
+      then "\(.id) \(.draft) \(.prerelease) \(.tag_name)"
+      else error("malformed release") end' || fail "could not list the releases"
+}
+
+# "TAG SHA" lines, likewise.
+list_tags() {
+  gh api --paginate "$api/git/matching-refs/tags/v" -q '
+    if type != "array" then error("not a list") else .[] end
+    | if (.ref | type) == "string" and (.ref | startswith("refs/tags/v"))
+        and (.object.sha | type) == "string" and (.object.sha | test("^[0-9a-f]{40}$"))
+      then "\(.ref | ltrimstr("refs/tags/")) \(.object.sha)"
+      else error("malformed tag") end' || fail "could not list the tags"
+}
+
+# Workflow expressions compare without case, so `Staging` passes their check
+# but not the signer that navctl and install.sh pin.
+on_staging() {
+  [ "${GITHUB_REF:-}" = refs/heads/staging ] || fail "nightlies are built from staging only, not '${GITHUB_REF:-}'"
+}
 
 # sha WHAT PATH FILTER: a commit or tree id from the API.
 sha() {
@@ -56,19 +83,15 @@ output() { # output BUILD PUBLISH VERSION STABLE
 skip() { echo "::notice::no nightly: $*"; output false false "" ""; exit 0; }
 
 plan() {
-  local tags refs stable x y z base today n version newest newest_sha tree stable_tree tip ok
+  local rels tags refs stable x y z base today n version newest newest_sha tree stable_tree tip ok
   : "${SHA:?}" "${EVENT:?}" "${GITHUB_OUTPUT:?}"
   today=${DATE:-$(date -u +%Y%m%d)}
 
-  tags=$(gh api --paginate "$api/releases?per_page=100" \
-    -q '.[] | select(.draft == false and .prerelease == false) | .tag_name') ||
-    fail "could not list the releases"
-  stable=$(keys <<<"$tags" | awk '$4 == 99999999 { t = $6 } END { print t }')
+  rels=$(list_releases)
+  stable=$(awk '$2 == "false" && $3 == "false" { print $4 }' <<<"$rels" | keys | awk '$4 == 99999999 { t = $6 } END { print t }')
   [ -n "$stable" ] || fail "found no stable release"
   # Tags, not releases: a withdrawn nightly is a draft, which this token can't list.
-  refs=$(gh api --paginate "$api/git/matching-refs/tags/v" \
-    -q '.[] | (.ref | ltrimstr("refs/tags/")) + " " + .object.sha') ||
-    fail "could not list the tags"
+  refs=$(list_tags)
   tags=$(cut -d' ' -f1 <<<"$refs")
   grep -Fxq "$stable" <<<"$tags" || fail "the tag list lacks $stable"
 
@@ -85,7 +108,7 @@ plan() {
       output true false "$version" "$stable"
       return
       ;;
-    workflow_dispatch) ;;
+    workflow_dispatch) on_staging ;;
     *) fail "unexpected event '$EVENT'" ;;
   esac
 
@@ -110,10 +133,12 @@ plan() {
 }
 
 # Checked here as well as in plan: re-running failed jobs reuses the outputs
-# of an earlier plan, by when staging may have moved on.
+# of an earlier plan, by when staging may have moved on. A push between the
+# two calls below can still slip through; the tag then names the built commit.
 tag() {
   local tip
   : "${SHA:?}"
+  on_staging
   tip=$(staging_tip)
   [ "$tip" = "$SHA" ] ||
     fail "staging has moved from $SHA to $tip; nothing was tagged. Run the workflow again on staging."
@@ -153,18 +178,16 @@ stamp() {
 
 prune() {
   local rels tags published cutoff old t id draft pre rt kept status=0
-  rels=$(gh api --paginate "$api/releases?per_page=100" \
-    -q '.[] | "\(.id) \(.draft) \(.prerelease) \(.tag_name)"') || fail "could not list the releases"
-  tags=$(gh api --paginate "$api/git/matching-refs/tags/v" -q '.[].ref | ltrimstr("refs/tags/")') ||
-    fail "could not list the tags"
+  rels=$(list_releases)
+  tags=$(list_tags | cut -d' ' -f1)
   published=$(awk '$2 == "false" && $3 == "true" { print $4 }' <<<"$rels" | keys | awk '$4 != 99999999 { print $6 }')
-  if [ "$(grep -c . <<<"$published")" -le "$keep" ]; then
-    echo "$keep or fewer published nightlies; nothing to delete"
+  if [ "$(grep -c . <<<"$published")" -lt "$keep" ]; then
+    echo "fewer than $keep published nightlies; nothing to delete"
     return
   fi
   cutoff=$(awk -v k="$keep" '{ t[NR] = $0 } END { print t[NR - k + 1] }' <<<"$published")
   # Tags too: one is left behind when its release was deleted but it wasn't.
-  old=$({ cut -d' ' -f4 <<<"$rels"; echo "$tags"; } | sort -u | keys |
+  old=$({ cut -d' ' -f4- <<<"$rels"; echo "$tags"; } | sort -u | keys |
     awk -v c="$cutoff" '$6 == c { past = 1 } !past && $4 != 99999999 { print $6 }')
   for t in $old; do
     kept=false

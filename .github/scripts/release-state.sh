@@ -16,11 +16,13 @@ api="repos/$repo/releases/$id"
 fail() { echo "::error::$*"; exit 1; }
 
 nightly=false
-nightly_re='^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}(\.([2-9]|[1-9][0-9]+))?$'
-if [ "$cmd" != promote ] && [[ "$tag" =~ $nightly_re ]]; then
+if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  # nightly.sh decides what a nightly tag is.
+  known=$("$(dirname "$0")/nightly.sh" keys <<<"$tag" | cut -d' ' -f6)
+  if [ "$cmd" = promote ] || [ -z "$tag" ] || [ "$known" != "$tag" ]; then
+    fail "release-state: bad tag '$tag'"
+  fi
   nightly=true
-elif ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  fail "release-state: bad tag '$tag'"
 fi
 if [ -n "$id" ] || [ "$cmd" != cleanup ]; then
   [[ "$id" =~ ^[0-9]+$ ]] || fail "release-state: bad release ID '$id'"
