@@ -876,6 +876,12 @@ impl Spawned {
         signal(self.pid(), sig)
     }
 
+    /// Signals navctl's process group, as Ctrl-C does; false once navctl
+    /// has exited.
+    fn signal_group(&mut self, sig: i32) -> bool {
+        !self.exited() && signal(-self.pid(), sig)
+    }
+
     /// Pid of navctl's `hdiutil <verb>` child, once it exists; `None` if
     /// navctl exits first. Panics after `bound`.
     fn find_child(&mut self, verb: &str, bound: Duration) -> Option<i32> {
@@ -1331,6 +1337,181 @@ fn planted_run_dirs_do_no_harm() {
         "precious\n"
     );
     assert_eq!(mounts_under(&sb.root), Vec::new());
+}
+
+/// Ctrl-C pressed repeatedly reaches navctl and its `hdiutil` children as
+/// SIGINT to the process group: navctl exits 130 and nothing stays attached
+/// once a follow-up scan has swept. Retries while a run finishes first.
+#[test]
+fn repeated_sigint_exits_130() {
+    let sb = sandbox!("sigint-group");
+    let image = big_image(&sb);
+    for attempt in 1..=3 {
+        let mut run = Spawned::start(&sb, &["scan"], &image);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !run_dir_kept(&sb) && !run.exited() {
+            assert!(Instant::now() < deadline, "no run directory appeared");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for _ in 0..40 {
+            if !run.signal_group(libc::SIGINT) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let out = run.finish(RUN_BOUND);
+        if out.status.code() == Some(0) {
+            sb.assert_clean();
+            assert!(attempt < 3, "never interrupted");
+            continue;
+        }
+        assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
+        assert!(stderr(&out).contains("interrupted"), "{}", stderr(&out));
+        if !sb.mounts().is_empty() || run_dir_kept(&sb) {
+            let next = bounded(&sb, &["scan"], &image);
+            assert_eq!(next.status.code(), Some(0), "{}", stderr(&next));
+        }
+        sb.assert_clean();
+        return;
+    }
+}
+
+/// An image another process has mounted stays mounted, and is scanned
+/// through navctl's own clone.
+#[test]
+fn a_mounted_image_stays_mounted() {
+    let sb = sandbox!("premounted");
+    let image = small_image(&sb);
+    let vol = sb.root.join("vol");
+    std::fs::create_dir(&vol).unwrap();
+    assert!(hdiutil(&[
+        os("attach"),
+        os("-readonly"),
+        os("-nobrowse"),
+        os("-mountpoint"),
+        os(&vol),
+        os(&image),
+    ]));
+    let held = sb.mounts();
+    assert_eq!(held.len(), 1, "{held:?}");
+
+    let out = bounded(&sb, &["scan"], &image);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).ends_with("(disk image, 1 file)\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(sb.mounts(), held);
+    assert!(is_mount_point(&vol));
+    sb.detach_all();
+    sb.assert_clean();
+}
+
+/// Runs `/usr/sbin/diskutil args` and returns its stdout.
+fn diskutil(args: &[&std::ffi::OsStr]) -> String {
+    let out = Command::new("/usr/sbin/diskutil")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "diskutil {args:?}: {}", stderr(&out));
+    stdout(&out)
+}
+
+/// A sparse APFS image of two volumes: `install.sh` (the dropper) on the
+/// first, `notes.txt` on the second. Both are mounted only at points under
+/// the sandbox while the files are written, and detached before returning.
+fn two_volume_image(sb: &Sandbox) -> PathBuf {
+    let base = sb.root.join("two");
+    assert!(hdiutil(&[
+        os("create"),
+        os("-size"),
+        os("1g"),
+        os("-fs"),
+        os("APFS"),
+        os("-volname"),
+        os("NavOne"),
+        os("-type"),
+        os("SPARSE"),
+        os(&base),
+    ]));
+    let image = sb.root.join("two.sparseimage");
+    sb.wait_released();
+    let (one, two) = (sb.root.join("v1"), sb.root.join("v2"));
+    std::fs::create_dir(&one).unwrap();
+    std::fs::create_dir(&two).unwrap();
+    assert!(hdiutil(&[
+        os("attach"),
+        os("-nobrowse"),
+        os("-mountpoint"),
+        os(&one),
+        os(&image),
+    ]));
+    let info = diskutil(&[os("info"), os("-plist"), os(&one)]);
+    let info = nav_core::formats::plist::parse(info.as_bytes()).expect("diskutil info plist");
+    let container = info
+        .get("ParentWholeDisk")
+        .and_then(PlistValue::as_str)
+        .expect("APFS container of the first volume")
+        .to_owned();
+    // `-nomount`, then an explicit mount point: `addVolume` would mount
+    // under /Volumes, and a mount point there needs root.
+    let added = diskutil(&[
+        os("apfs"),
+        os("addVolume"),
+        os(&container),
+        os("APFS"),
+        os("NavTwo"),
+        os("-nomount"),
+    ]);
+    let second = added
+        .lines()
+        .find_map(|l| l.strip_prefix("Disk from APFS operation: "))
+        .expect("the new volume's device")
+        .trim()
+        .to_owned();
+    diskutil(&[os("mount"), os("-mountPoint"), os(&two), os(&second)]);
+    assert_eq!(sb.mounts().len(), 1, "{:?}", sb.mounts());
+    std::fs::copy(DROPPER_SH, one.join("install.sh")).unwrap();
+    std::fs::write(two.join("notes.txt"), "plain\n").unwrap();
+    diskutil(&[os("unmount"), os(&two)]);
+    assert!(hdiutil(&[os("detach"), os(&one)]));
+    sb.wait_released();
+    image
+}
+
+/// An image of two volumes is scanned end to end: each member is labelled
+/// with its own volume's number, the dropper on the first is found, and
+/// both volumes are detached afterwards.
+#[test]
+fn both_volumes_of_an_image_are_scanned() {
+    let sb = sandbox!("two-volumes");
+    let image = two_volume_image(&sb);
+    let name = image.file_name().unwrap().to_string_lossy().into_owned();
+
+    let out = bounded(&sb, &["scan", "--json"], &image);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let objects: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let (summary, members) = objects.split_last().unwrap();
+    assert_eq!(summary["kind"], "disk-image");
+    assert_eq!(summary["volumes"], 2, "{summary}");
+    assert_eq!(summary["files"], members.len(), "{summary}");
+    assert_eq!(summary["coverage_complete"], true, "{summary}");
+    let member = |suffix: String| {
+        members
+            .iter()
+            .find(|m| m["path"].as_str().is_some_and(|p| p.ends_with(&suffix)))
+            .unwrap_or_else(|| panic!("no member {suffix}: {members:?}"))
+    };
+    let dropper = member(format!("{name}!1/install.sh"));
+    assert_ne!(dropper["recommendation"], "no-action", "{dropper}");
+    let notes = member(format!("{name}!2/notes.txt"));
+    assert_eq!(notes["recommendation"], "no-action", "{notes}");
+    sb.assert_clean();
 }
 
 /// The summary line of `scan --json`.
