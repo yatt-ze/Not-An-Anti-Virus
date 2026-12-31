@@ -871,9 +871,9 @@ impl Spawned {
         self.child.try_wait().unwrap().is_some()
     }
 
-    /// Signals navctl itself.
-    fn signal(&self, sig: i32) -> bool {
-        signal(self.pid(), sig)
+    /// Signals navctl itself; false once it has exited.
+    fn signal(&mut self, sig: i32) -> bool {
+        !self.exited() && signal(self.pid(), sig)
     }
 
     /// Signals navctl's process group, as Ctrl-C does; false once navctl
@@ -994,7 +994,7 @@ fn a_signal_after_the_mount_detaches_and_exits_130() {
     let sb = sandbox!("sigint-mounted");
     let image = big_image(&sb);
     for attempt in 1..=3 {
-        let (run, mounted) = stop_when_mounted(&sb, &["scan"], &image);
+        let (mut run, mounted) = stop_when_mounted(&sb, &["scan"], &image);
         // The SIGINT is delivered on SIGCONT.
         run.signal(libc::SIGINT);
         run.signal(libc::SIGCONT);
@@ -1023,7 +1023,7 @@ fn a_volume_unmounted_during_the_scan_is_a_gap() {
     let sb = sandbox!("vanished");
     let image = big_image(&sb);
     for attempt in 1..=3 {
-        let (run, mounted) = stop_when_mounted(&sb, &["rules", "test", "--json"], &image);
+        let (mut run, mounted) = stop_when_mounted(&sb, &["rules", "test", "--json"], &image);
         if let Some(mp) = &mounted {
             assert!(hdiutil(&[os("detach"), os(mp), os("-force")]));
         }
@@ -1057,7 +1057,7 @@ fn run_dir_kept(sb: &Sandbox) -> bool {
 /// §6.2 an attach cut short that never lands keeps its run directory with a
 /// warning; one that lands is detached. The next scan's sweep clears either.
 #[test]
-fn a_hung_attach_times_out() {
+fn hung_attach_times_out() {
     let sb = sandbox!("hang-attach");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("hang.dmg", "UDZO");
@@ -1100,7 +1100,7 @@ fn a_hung_attach_times_out() {
 /// An image attached with `-nomount` while navctl's own attach is held up
 /// stays attached once navctl finishes; navctl scans its clone (#175).
 #[test]
-fn a_foreign_attach_during_the_scan_survives() {
+fn foreign_attach_survives() {
     let sb = sandbox!("race-nomount");
     std::fs::write(sb.src().join("readme.txt"), "hello\n").unwrap();
     let image = sb.image("race.dmg", "UDZO");
@@ -1142,7 +1142,7 @@ fn two_scans_overlap() {
     let sb = sandbox!("concurrent");
     let image = big_image(&sb);
     for attempt in 1..=3 {
-        let (first, mounted) = stop_when_mounted(&sb, &["scan"], &image);
+        let (mut first, mounted) = stop_when_mounted(&sb, &["scan"], &image);
         let Some(mount) = mounted else {
             // The first scan finished before it could be stopped.
             first.finish(RUN_BOUND);
@@ -1202,7 +1202,7 @@ fn swap_during_info(sb: &Sandbox, target: &Path, with: &Path) -> Option<Output> 
 /// not the one scanned: the clone is (§6.2). A plain and an encrypted
 /// replacement both leave the original's member in the report.
 #[test]
-fn a_replaced_image_is_not_scanned() {
+fn replaced_image_not_scanned() {
     let sb = sandbox!("replace");
     std::fs::write(sb.src().join("a-only.txt"), "original\n").unwrap();
     let original = sb.image("original.dmg", "UDZO");
@@ -1250,7 +1250,7 @@ fn small_image(sb: &Sandbox) -> PathBuf {
 /// A scratch root other users can read is refused, not repaired: the scan
 /// is `Partial`, no run directory is made and the mode is left as found.
 #[test]
-fn an_open_scratch_root_is_refused() {
+fn open_scratch_refused() {
     let sb = sandbox!("scratch-open");
     let image = small_image(&sb);
     std::fs::create_dir(sb.scratch()).unwrap();
@@ -1274,7 +1274,7 @@ fn an_open_scratch_root_is_refused() {
 /// A scratch root that is a symlink is refused, and nothing is written
 /// through it.
 #[test]
-fn a_symlinked_scratch_root_is_refused() {
+fn symlinked_scratch_refused() {
     let sb = sandbox!("scratch-link");
     let image = small_image(&sb);
     let elsewhere = sb.root.join("elsewhere");
@@ -1296,11 +1296,12 @@ fn a_symlinked_scratch_root_is_refused() {
     sb.assert_clean();
 }
 
-/// Run directories of a dead pid that a stranger planted are swept without
-/// following symlinks: links are removed as links, a directory holding a
-/// non-empty subdirectory is kept with a warning, and the targets stay.
+/// Planted run directories of a dead pid are swept without following
+/// symlinks: a symlinked one is left alone, symlinks inside a real one are
+/// unlinked, one with a non-empty subdirectory is kept with a warning, and
+/// the targets stay.
 #[test]
-fn planted_run_dirs_do_no_harm() {
+fn planted_run_dirs() {
     let sb = sandbox!("scratch-planted");
     let image = small_image(&sb);
     std::fs::create_dir(sb.scratch()).unwrap();
@@ -1383,7 +1384,7 @@ fn repeated_sigint_exits_130() {
 /// An image another process has mounted stays mounted, and is scanned
 /// through navctl's own clone.
 #[test]
-fn a_mounted_image_stays_mounted() {
+fn mounted_image_stays() {
     let sb = sandbox!("premounted");
     let image = small_image(&sb);
     let vol = sb.root.join("vol");
@@ -1421,6 +1422,27 @@ fn diskutil(args: &[&std::ffi::OsStr]) -> String {
         .unwrap();
     assert!(out.status.success(), "diskutil {args:?}: {}", stderr(&out));
     stdout(&out)
+}
+
+/// `diskutil unmount dir`, retried while a scanner holds the volume (#243).
+fn unmount(dir: &Path) {
+    for attempt in 1..=10 {
+        let out = Command::new("/usr/sbin/diskutil")
+            .arg("unmount")
+            .arg(dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return;
+        }
+        nav_core::safe_eprintln!(
+            "diskutil unmount attempt {attempt}: {}",
+            stderr(&out).trim()
+        );
+        std::thread::sleep(Duration::from_millis(200 * attempt));
+    }
+    panic!("{} stayed mounted", dir.display());
 }
 
 /// A sparse APFS image of two volumes: `install.sh` (the dropper) on the
@@ -1479,7 +1501,7 @@ fn two_volume_image(sb: &Sandbox) -> PathBuf {
     assert_eq!(sb.mounts().len(), 1, "{:?}", sb.mounts());
     std::fs::copy(DROPPER_SH, one.join("install.sh")).unwrap();
     std::fs::write(two.join("notes.txt"), "plain\n").unwrap();
-    diskutil(&[os("unmount"), os(&two)]);
+    unmount(&two);
     assert!(hdiutil(&[os("detach"), os(&one)]));
     sb.wait_released();
     image
@@ -1489,7 +1511,7 @@ fn two_volume_image(sb: &Sandbox) -> PathBuf {
 /// with its own volume's number, the dropper on the first is found, and
 /// both volumes are detached afterwards.
 #[test]
-fn both_volumes_of_an_image_are_scanned() {
+fn both_volumes_scanned() {
     let sb = sandbox!("two-volumes");
     let image = two_volume_image(&sb);
     let name = image.file_name().unwrap().to_string_lossy().into_owned();
