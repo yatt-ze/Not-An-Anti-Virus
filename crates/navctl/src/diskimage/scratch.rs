@@ -291,9 +291,15 @@ fn release(dir: &Path, stale: bool) -> Result<(), String> {
 
 /// Removes `dir`: the empty mount-point directories, the mount directory
 /// and the files directly in `dir`. Never recursive, so it cannot delete
-/// into a volume that is still mounted. Errors if `dir` is still there.
+/// into a volume that is still mounted, and neither directory is listed if
+/// it is a symlink when checked. Errors if `dir` is still there.
 pub(super) fn remove_run_dir(dir: &Path) -> Result<(), String> {
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     for d in [dir.join(MOUNT_DIR), dir.to_path_buf()] {
+        // `dir` first: a symlinked one would make its `mnt` look real.
+        if !real_dir(dir) || !real_dir(&d) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&d) else {
             continue;
         };
