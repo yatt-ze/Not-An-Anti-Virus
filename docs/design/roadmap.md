@@ -27,7 +27,7 @@ Daemon skeleton, `EventSource` abstraction + capability struct, FSEvents watcher
 - FSEvents behavior under high event volume (coalescing, loss/resync).
 - Broker/worker claims the design depends on and nobody has run on macOS (threat model §9):
   - An FDA grant still applies after the opener drops to another uid, and to a descriptor passed to a process without the grant (§11.13, A and C).
-  - The no-follow descriptor walk (§11.7) behaves the same on the minimum supported macOS (B).
+  - The no-follow descriptor walk (§11.7) behaves the same on the minimum supported macOS, 26 (§3) (B).
   - The worker can sandbox itself with a custom profile, and `codesign`/`spctl` still work inside it and on a bare clone outside its bundle (C, D).
   - Per-process memory limits are enforceable for the worker (C).
   - Reading a cloud placeholder can be made to fail instead of downloading (B).
