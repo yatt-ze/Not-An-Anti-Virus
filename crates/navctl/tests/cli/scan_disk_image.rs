@@ -988,6 +988,29 @@ fn orphan_not_signalled() {
     sb.assert_clean();
 }
 
+/// A child paused before navctl died can't be resumed, but Drop still kills it.
+#[test]
+fn paused_orphan_killed() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let sb = sandbox!("paused-orphan");
+    let image = small_image(&sb);
+    let mut run = Spawned::start(&sb, &["scan"], &image);
+    let mut orphan = Command::new("/bin/sleep")
+        .arg("300")
+        .process_group(run.pid())
+        .spawn()
+        .unwrap();
+    let pid = orphan.id() as i32;
+    let paused = run.pause(pid);
+    run.signal(libc::SIGKILL);
+    let exited = wait_child(&mut run.child, RUN_BOUND).is_some();
+    let resumed = run.resume(pid);
+    drop(run);
+    let status = wait_child(&mut orphan, Duration::from_secs(10));
+    assert!(paused && exited && !resumed);
+    assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGKILL));
+}
+
 /// `waitpid` on our child `pid` without blocking: whether `flags` reports a
 /// state change.
 fn state_changed(pid: i32, flags: i32) -> bool {
@@ -1136,10 +1159,14 @@ impl Spawned {
         stopped
     }
 
-    /// SIGCONTs a paused child; false if it is gone.
+    /// SIGCONTs a paused child; if that fails, returns false and leaves it to
+    /// Drop.
     fn resume(&mut self, pid: i32) -> bool {
-        self.stopped.retain(|p| *p != pid);
-        self.signal_child(pid, libc::SIGCONT)
+        let resumed = self.signal_child(pid, libc::SIGCONT);
+        if resumed {
+            self.stopped.retain(|p| *p != pid);
+        }
+        resumed
     }
 
     /// Waits up to `bound` for navctl to exit, then returns its output. On
