@@ -198,7 +198,7 @@ pub(super) fn module(
             }
             Item::Macro(m) if !skipped(&m.attrs) => {
                 if let Some(id) = &m.ident {
-                    if m.attrs.iter().any(|a| a.path().is_ident("macro_export")) {
+                    if m.attrs.iter().any(|a| named(a, "macro_export")) {
                         let name = id.unraw().to_string();
                         let mut path = vec!["crate".to_string()];
                         path.extend(module.iter().cloned());

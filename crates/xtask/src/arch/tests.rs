@@ -490,6 +490,24 @@ fn test_closure_params() {
     assert!(!run("").is_empty());
 }
 
+/// `#[r#macro_export]` exports a macro to the crate root like the plain form.
+#[test]
+fn raw_macro_export() {
+    let run = |attr: &str| {
+        let src = format!("mod hidden {{ {attr} macro_rules! pick {{ () => {{}} }} }}\n");
+        edges(&[
+            ("lib.rs", "pub use model::pick;\n"),
+            ("model/mod.rs", "pub fn pick() {}\n"),
+            ("formats/zip/mod.rs", "fn g() { crate::pick(); }\n"),
+            (TARGET, &src),
+        ])
+    };
+    let plain = run("#[macro_export]");
+    assert_eq!(plain.len(), 1);
+    assert_eq!(run("#[r#macro_export]"), plain);
+    assert!(run("").is_empty());
+}
+
 /// A block module in test-only code (fn arg, `let`, statement macro,
 /// expression, arm, field, impl or trait item) adds no exported macro.
 #[test]
@@ -583,7 +601,11 @@ fn macro_let_shadows() {
     let test_let =
         "macro_rules! m { () => {\n    #[cfg(test)] let pick = || ();\n    pick();\n} }\n";
     assert_eq!(lines(test_let), [4]);
-    for gate in ["#[r#cfg(test)]", "#[r#cfg_attr(unix, cfg(test))]"] {
+    for gate in [
+        "#[r#cfg(test)]",
+        "#[r#cfg(unix)]",
+        "#[r#cfg_attr(unix, cfg(test))]",
+    ] {
         let raw = format!(
             "macro_rules! m {{ () => {{\n    {gate} let pick = || ();\n    pick();\n}} }}\n"
         );
