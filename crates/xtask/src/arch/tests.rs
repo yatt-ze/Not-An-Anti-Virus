@@ -613,6 +613,50 @@ fn macro_let_shadows() {
     }
 }
 
+/// A `#[cfg]` on a struct-pattern field makes that field's bindings, and no
+/// sibling's, conditional: a later call still reaches the glob import.
+#[test]
+fn field_cfg_binds() {
+    let binders = [
+        "macro_rules! m { () => { let PAT = h(); pick(); } }",
+        "fn f() { let PAT = h(); pick(); }",
+        "fn f() { h(|PAT| pick()); }",
+        "fn f(PAT: Hooks) { pick(); }",
+        "fn f() { match h() { PAT => pick() } }",
+    ];
+    let run = |binder: &str, pat: &str| {
+        let src = format!(
+            "use crate::engine::scan::*;\n{}\n",
+            binder.replace("PAT", pat)
+        );
+        let rules: Vec<_> = run_on(&[SCAN_PICK, (TARGET, &src)])
+            .into_iter()
+            .map(|v| v.rule)
+            .collect();
+        rules
+    };
+    let gates = [
+        "#[cfg(test)]",
+        "#[cfg(unix)]",
+        "#[r#cfg(test)]",
+        "#[cfg_attr(unix, cfg(test))]",
+    ];
+    for binder in binders {
+        for field in ["pick", "select: pick", "select: Some(pick)"] {
+            for gate in gates {
+                let pat = format!("Hooks {{ {gate} {field}, .. }}");
+                assert_eq!(run(binder, &pat), [PICKS], "{binder} {pat}");
+            }
+            for pat in [
+                format!("Hooks {{ {field}, .. }}"),
+                format!("Hooks {{ #[cfg(test)] other, {field}, .. }}"),
+            ] {
+                assert!(run(binder, &pat).is_empty(), "{binder} {pat}");
+            }
+        }
+    }
+}
+
 /// `as $name` in a macro body's use group is a rename, not another leaf.
 #[test]
 fn dollar_rename() {

@@ -303,7 +303,9 @@ fn pat_binds(p: &Pat, cond: bool, out: &mut Frame) {
         Pat::Paren(x) => pat_binds(&x.pat, cond, out),
         Pat::Reference(x) => pat_binds(&x.pat, cond, out),
         Pat::Slice(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
-        Pat::Struct(x) => x.fields.iter().for_each(|f| pat_binds(&f.pat, cond, out)),
+        Pat::Struct(x) => x.fields.iter().for_each(|f| {
+            pat_binds(&f.pat, cond || collect::conditional(&f.attrs), out);
+        }),
         Pat::Tuple(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
         Pat::TupleStruct(x) => x.elems.iter().for_each(|c| pat_binds(c, cond, out)),
         Pat::Type(x) => pat_binds(&x.pat, cond || collect::conditional(&x.attrs), out),
