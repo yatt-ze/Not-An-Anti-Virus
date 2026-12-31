@@ -14,6 +14,7 @@ mod leftovers;
 #[cfg(test)]
 mod tests;
 mod verify;
+mod version;
 
 use std::ffi::OsStr;
 use std::process::{Command, ExitCode, Stdio};
@@ -27,6 +28,7 @@ use fetch::{download_release, latest_version};
 use install::{make_scratch, replace_binary, stage_binary};
 pub(crate) use leftovers::sweep_update_leftovers;
 use verify::verify_download;
+use version::Version;
 
 /// A command with stdin and stderr closed, so nothing it prints reaches the
 /// terminal; callers set stdout.
@@ -41,20 +43,9 @@ const SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh";
 const REPORT_URL: &str = "https://github.com/yatt-ze/Not-An-Anti-Virus/security/advisories/new";
 
-type Ver = (u64, u64, u64);
-
-/// Parses exactly `X.Y.Z`, digits only.
-fn parse_version(s: &str) -> Option<Ver> {
-    let mut it = s.split('.');
-    let mut next = || {
-        let p = it.next()?;
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        p.parse::<u64>().ok()
-    };
-    let v = (next()?, next()?, next()?);
-    it.next().is_none().then_some(v)
+/// `s` as a version, only when it is a stable release.
+fn stable(s: &str) -> Option<Version> {
+    Version::parse(s).filter(|v| !v.is_nightly())
 }
 
 fn arrow(ui: &Ui) -> &'static str {
@@ -66,7 +57,7 @@ fn arrow(ui: &Ui) -> &'static str {
 }
 
 /// `--check`: reports the versions and, when newer, how to update.
-fn run_check(ctx: &Ctx, ui: &Ui, json: bool, cur: Ver, latest: &str, lv: Ver) {
+fn run_check(ctx: &Ctx, ui: &Ui, json: bool, cur: Version, latest: &str, lv: Version) {
     let version = env!("CARGO_PKG_VERSION");
     let available = lv > cur;
     if json {
@@ -95,7 +86,7 @@ fn run_check(ctx: &Ctx, ui: &Ui, json: bool, cur: Ver, latest: &str, lv: Ver) {
     }
 }
 
-fn up_to_date(ui: &Ui, version: &str, cur: Ver, latest: &str, lv: Ver) {
+fn up_to_date(ui: &Ui, version: &str, cur: Version, latest: &str, lv: Version) {
     if lv == cur {
         ui.out(&format!("navctl {version} is already up to date."));
     } else {
@@ -108,7 +99,7 @@ fn up_to_date(ui: &Ui, version: &str, cur: Ver, latest: &str, lv: Ver) {
 fn execute(ui: &Ui, check: bool, json: bool) -> Result<(), Failure> {
     let ctx = resolve_ctx()?;
     let version = env!("CARGO_PKG_VERSION");
-    let cur = parse_version(version).ok_or_else(|| {
+    let cur = stable(version).ok_or_else(|| {
         Failure::new(
             format!("this navctl's version ({version}) isn't X.Y.Z"),
             "Nothing was changed. Reinstall with:",
@@ -116,7 +107,7 @@ fn execute(ui: &Ui, check: bool, json: bool) -> Result<(), Failure> {
         .cmd(ctx.reinstall_cmd())
     })?;
     let latest = latest_version(&ctx, check)?;
-    let lv = parse_version(&latest).ok_or_else(|| {
+    let lv = stable(&latest).ok_or_else(|| {
         Failure::new(
             "unexpected latest-release version",
             "Nothing was changed. Try again later.",

@@ -8,7 +8,8 @@ use crate::ui::Ui;
 
 use super::ctx::Ctx;
 use super::quiet;
-use super::{parse_version, REPO, SCRIPT_URL};
+use super::version::parse_version;
+use super::{REPO, SCRIPT_URL};
 
 const CURL: &str = "/usr/bin/curl";
 const ARCHIVE_MAX: u64 = 256 * 1024 * 1024;

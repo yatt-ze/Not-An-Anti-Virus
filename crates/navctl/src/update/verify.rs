@@ -11,7 +11,8 @@ use crate::lifecycle::{io_text, san, sha256_file, Failure};
 use crate::ui::Ui;
 
 use super::quiet;
-use super::{parse_version, REPO, REPORT_URL};
+use super::version::parse_version;
+use super::{REPO, REPORT_URL};
 
 /// Exact `--cert-identity` for `gh attestation verify` (§13).
 const SIGNER: &str =
