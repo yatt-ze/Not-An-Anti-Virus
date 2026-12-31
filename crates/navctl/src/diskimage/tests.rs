@@ -2,6 +2,7 @@ use super::attach::*;
 use super::hdiutil::*;
 use super::mount::*;
 use super::scratch::*;
+use nav_core::engine::process::Captured;
 use nav_core::PlistValue;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -404,4 +405,59 @@ fn run_dir_names_give_their_pid() {
         entity("/dev/disk5", None, false),
     ];
     assert_eq!(whole_disk(&entities).as_deref(), Some("/dev/disk5"));
+}
+
+/// What macOS 27.2 prints to stderr on an attach that succeeds.
+const DEPRECATED: &str = "hdiutil: WARNING: 'hdiutil attach -readonly -nobrowse ...' is deprecated. Please use 'diskutil image attach --readOnly --mountOptions nobrowse ...' instead.\n";
+
+fn finished(code: i32, stdout: &str, stderr: &str) -> Captured {
+    use std::os::unix::process::ExitStatusExt;
+    Captured {
+        status: Some(std::process::ExitStatus::from_raw(code << 8)),
+        stdout: stdout.into(),
+        stdout_cut: false,
+        stderr: stderr.into(),
+        stderr_cut: false,
+        timed_out: false,
+    }
+}
+
+/// hdiutil's deprecation warning neither fails a call nor hides why one
+/// failed (#678).
+#[test]
+fn deprecation_warning_ignored() {
+    let args = [os("attach")];
+    let plist = r#"<plist version="1.0"><dict><key>images</key><array/></dict></plist>"#;
+    let ok = finished(0, plist, DEPRECATED);
+    assert!(ok.success());
+    let parsed = captured_plist(&ok).expect("a plist");
+    assert_eq!(parse_info(&parsed), Some(vec![]));
+    assert_eq!(plist_result(&args, Ok(ok)), Ok(parsed));
+
+    let reason = "hdiutil: attach failed - no mountable file systems\n";
+    let old_format = "hdiutil: attach failed - this format is deprecated\n";
+    for (stderr, why) in [
+        (
+            format!("{reason}{DEPRECATED}"),
+            "attach failed - no mountable file systems",
+        ),
+        (
+            format!("{DEPRECATED}{reason}"),
+            "attach failed - no mountable file systems",
+        ),
+        (DEPRECATED.to_string(), "hdiutil reported no reason"),
+        (
+            format!("{old_format}{DEPRECATED}"),
+            "attach failed - this format is deprecated",
+        ),
+        (
+            format!("{DEPRECATED}{old_format}"),
+            "attach failed - this format is deprecated",
+        ),
+    ] {
+        assert_eq!(
+            plist_result(&args, Ok(finished(1, "", &stderr))),
+            Err(format!("hdiutil attach failed: {why}"))
+        );
+    }
 }
