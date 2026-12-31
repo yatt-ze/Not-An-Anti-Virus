@@ -467,7 +467,7 @@ impl Reader<'_> {
         };
         let cap = self.limits.max_member_bytes.min(max_paid).min(ratio_cap);
         let mut bytes = Vec::new();
-        let (used, work, capped, result) = match item.method {
+        let (used, work, refused, result) = match item.method {
             STORED => {
                 let n = input.len().min(cap);
                 bytes.extend_from_slice(&input[..n]);
@@ -486,7 +486,7 @@ impl Reader<'_> {
                 (
                     used,
                     paid.work.saturating_sub(paid.output),
-                    paid.capped,
+                    paid.refused,
                     result,
                 )
             }
@@ -515,8 +515,9 @@ impl Reader<'_> {
             }
             Ok(()) => cut = false,
             Err(DecodeError::BudgetExceeded) => {
-                // Output short of `cap` means the inflate work cap stopped it.
-                let limit = if capped || cap == max_paid || bytes.len() < cap {
+                // Output short of `cap` means the inflate work cap stopped it. A
+                // block the budget refused at `cap` is the budget's (§11.12).
+                let limit = if refused || cap == max_paid || bytes.len() < cap {
                     Limit::Budget
                 } else if cap == self.limits.max_member_bytes {
                     Limit::MemberSize

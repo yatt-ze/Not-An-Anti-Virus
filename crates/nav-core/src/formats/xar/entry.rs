@@ -300,7 +300,9 @@ pub(super) struct Decoded {
     pub(super) end: usize,
     /// Inflate's block work; 0 for other encodings.
     pub(super) blocks: usize,
-    /// `max_paid` alone stopped the decode ([`inflate::Paid::capped`]).
+    /// `max_paid` alone stopped the decode ([`inflate::Paid::capped`]). Not
+    /// `refused`: it can only matter to a non-nested read, whose stop at
+    /// `max_entry_bytes` is not the share's.
     pub(super) capped: bool,
     /// Read as a gzip or zlib stream (not stored bytes or bzip2).
     pub(super) stream: bool,

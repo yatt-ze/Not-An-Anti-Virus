@@ -639,6 +639,45 @@ fn member_size_and_ratio_limits_cut_the_member() {
     assert_eq!(seen[0].1.len(), 100 * bomb.payload.len());
 }
 
+/// Output fills `max_member_bytes` exactly, then the read-back budget
+/// refuses the next block (#679).
+#[test]
+fn refused_last_block() {
+    use crate::formats::inflate::BLOCK_WORK;
+    let zip = plain(&[Spec::two_blocks("full", &[b'a'; 1000], b"")]);
+    let enough = read_all(&zip).1.spent;
+    let limits = ZipLimits {
+        max_member_bytes: 1000,
+        max_read_back_bytes: enough,
+        ..ZipLimits::default()
+    };
+    let (_, r) = read_with(&zip, &limits);
+    assert!(r.gaps.is_empty(), "{r:?}");
+    let short = ZipLimits {
+        max_read_back_bytes: enough - 1,
+        ..limits
+    };
+    let (seen, r) = read_with(&zip, &short);
+    assert_eq!(kinds(&r), vec![GapKind::Limit(Limit::Budget)]);
+    assert_eq!((seen[0].1.len(), seen[0].2), (1000, true));
+    assert_eq!(
+        r.spent,
+        enough - BLOCK_WORK,
+        "a refused block is not charged"
+    );
+    // The size cap would stop a non-empty block too: still the budget's.
+    let zip = plain(&[Spec::two_blocks("full", &[b'a'; 1000], b"b")]);
+    let (_, r) = read_with(&zip, &short);
+    assert_eq!(kinds(&r), vec![GapKind::Limit(Limit::Budget)]);
+    // With budget to spare it is the size cap's.
+    let ample = ZipLimits {
+        max_read_back_bytes: ZipLimits::default().max_read_back_bytes,
+        ..limits
+    };
+    let (_, r) = read_with(&zip, &ample);
+    assert_eq!(kinds(&r), vec![GapKind::Limit(Limit::MemberSize)]);
+}
+
 #[test]
 fn an_overstated_size_does_not_lift_the_ratio_limit() {
     let mut bomb = Spec::deflated("bomb", b"");
