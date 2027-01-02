@@ -95,7 +95,7 @@ plan_case() {
   tip "$A"
   reply "$CI" '{"total_count":1}'
   reply "$R/git/commits/$A" "{\"tree\":{\"sha\":\"$T\"}}"
-  reply "$R/commits/tags/v0.26.1" "{\"commit\":{\"tree\":{\"sha\":\"$S\"}}}"
+  reply "$R/commits/refs/tags/v0.26.1" "{\"commit\":{\"tree\":{\"sha\":\"$S\"}}}"
 }
 run() {
   set +e
@@ -162,7 +162,7 @@ check "counts numerically" builds 0.26.2-nightly.20261222.11
 plan_case patch-carry
 releases "1 v0.26.9 stable" "2 v0.26.10 stable"
 tags v0.26.9 v0.26.10
-reply "$R/commits/tags/v0.26.10" "{\"commit\":{\"tree\":{\"sha\":\"$S\"}}}"
+reply "$R/commits/refs/tags/v0.26.10" "{\"commit\":{\"tree\":{\"sha\":\"$S\"}}}"
 run plan
 check "next patch" builds 0.26.11-nightly.20261222
 
@@ -191,7 +191,7 @@ for count in '"1"' '"0"' null true -1 1.5; do
 done
 
 plan_case same-tree
-reply "$R/commits/tags/v0.26.1" "{\"commit\":{\"tree\":{\"sha\":\"$T\"}}}"
+reply "$R/commits/refs/tags/v0.26.1" "{\"commit\":{\"tree\":{\"sha\":\"$T\"}}}"
 run plan
 check "skips" skips "same as v0.26.1"
 
@@ -208,7 +208,7 @@ check "builds" builds 0.26.2-nightly.20261222
 plan_case same-commit-newer-stable
 releases "1 v0.26.2 stable"
 tags v0.26.1 v0.26.2 "$N.20261221=$A"
-reply "$R/commits/tags/v0.26.2" "{\"commit\":{\"tree\":{\"sha\":\"$S\"}}}"
+reply "$R/commits/refs/tags/v0.26.2" "{\"commit\":{\"tree\":{\"sha\":\"$S\"}}}"
 run plan
 check "builds" builds 0.26.3-nightly.20261222
 
@@ -220,7 +220,7 @@ check "builds" has build=true
 check "never publishes" has publish=false
 check "has a version" has version=0.26.2-nightly.20261222
 
-for lost in "$RELEASES" "$TAGS" "$R/git/ref/heads/staging" "$CI" "$R/git/commits/$A" "$R/commits/tags/v0.26.1"; do
+for lost in "$RELEASES" "$TAGS" "$R/git/ref/heads/staging" "$CI" "$R/git/commits/$A" "$R/commits/refs/tags/v0.26.1"; do
   plan_case "lookup-fails-$(printf '%s' "$lost" | cksum | cut -d' ' -f1)"
   gone "$lost"
   run plan
