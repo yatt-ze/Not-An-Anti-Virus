@@ -1825,6 +1825,122 @@ esac"#;
         assert_installed(&fx, STABLE, false);
     }
 
+    /// A refused run removes every directory it made for a missing install
+    /// dir, but nothing that was there before or holds a file.
+    #[test]
+    fn made_dirs_removed() {
+        let fx = channel_fx("ch-made-dirs", &[N1]);
+        join_nightly(&fx);
+        fs::remove_file(fx.root.join("curl.log")).unwrap();
+        let r = receipt_text(&fx);
+        let (old, mkdir) = (fx.root.join("old"), fx.shims.join("mkdir"));
+        let top = old.join("a");
+        fs::create_dir(&old).unwrap();
+        let refused = |tail: &str, why: &str| {
+            let o = run(online(&fx)
+                .env("NAV_INSTALL_DIR", format!("{}/{tail}", fx.root.display()))
+                .env("NAV_VERSION", "bad"));
+            expect_fail(&o, why);
+            assert_eq!(receipt_text(&fx), r);
+            assert_eq!(curl_log(&fx), "");
+        };
+        for tail in [
+            "old/a",
+            "old/a/b/bin",
+            "old/a/b/bin/",
+            "old//a//b/bin",
+            "old/a/./b/bin",
+        ] {
+            refused(tail, "NAV_VERSION");
+            assert!(!top.exists(), "{tail}");
+            assert!(old.is_dir(), "{tail}");
+        }
+        // mkdir fails after making only the parents.
+        script(&mkdir, r#"/bin/mkdir -p "$(dirname "$2")"; exit 1"#);
+        refused("old/a/b/bin", "cannot create");
+        assert!(!top.exists());
+        assert!(old.is_dir());
+        // Something else puts a file in a parent meanwhile.
+        script(&mkdir, r#"/bin/mkdir "$@" && : >"$(dirname "$2")/theirs""#);
+        refused("old/a/b/bin", "NAV_VERSION");
+        assert!(!top.join("b/bin").exists());
+        assert!(top.join("b/theirs").exists());
+        fs::remove_dir_all(&top).unwrap();
+        // A symlink in the path moves to a tree with the same empty directories.
+        let (link, twin) = (fx.root.join("link"), fx.root.join("twin"));
+        symlink(&old, &link).unwrap();
+        fs::create_dir_all(twin.join("a/b/bin")).unwrap();
+        script(
+            &mkdir,
+            &format!(
+                r#"/bin/mkdir "$@" && ln -sfn '{}' '{}'"#,
+                twin.display(),
+                link.display()
+            ),
+        );
+        refused("link/a/b/bin", "NAV_VERSION");
+        assert!(!top.exists());
+        assert!(twin.join("a/b/bin").is_dir());
+        fs::remove_file(&mkdir).unwrap();
+        // A parent whose real name ends in a newline isn't taken for its twin.
+        let (odd, plain) = (fx.root.join("odd\n"), fx.root.join("odd"));
+        fs::create_dir(&odd).unwrap();
+        fs::create_dir_all(plain.join("a/b/bin")).unwrap();
+        symlink(&odd, fx.root.join("odd-link")).unwrap();
+        refused("odd-link/a/b/bin", "install path contains a control");
+        assert!(!odd.join("a").exists());
+        assert!(plain.join("a/b/bin").is_dir());
+
+        // The symlink moves to an empty tree during the download.
+        fx.fake_release(STABLE);
+        let (empty, shasum) = (fx.root.join("empty"), fx.shims.join("shasum"));
+        fs::create_dir(&empty).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(&old, &link).unwrap();
+        script(
+            &shasum,
+            &format!(
+                r#"ln -sfn '{}' '{}'; exec /usr/bin/shasum "$@""#,
+                empty.display(),
+                link.display()
+            ),
+        );
+        let o = run(online(&fx).env("NAV_INSTALL_DIR", link.join("a/b/bin")));
+        expect_fail(&o, "changed while installing");
+        assert!(out(&o).contains("Downloaded"), "{}", out(&o));
+        assert!(!top.exists());
+        assert!(!empty.join("a").exists());
+        fs::remove_file(&shasum).unwrap();
+
+        let dir = top.join("b/bin");
+        expect_ok(&run(online(&fx).env("NAV_INSTALL_DIR", &dir)));
+        assert!(dir.join("navctl").is_file());
+    }
+
+    /// A first install that fails at the copy removes the directories it made.
+    #[test]
+    fn first_dirs_removed() {
+        let fx = Fx::new("first-dirs");
+        fx.release(ARM);
+        let old = fx.root.join("old");
+        fs::create_dir(&old).unwrap();
+        let cp = fx.shims.join("cp");
+        script(&cp, "echo no space >&2; exit 1");
+        let dir = old.join("a/b/bin");
+        let install = || run(fx.cmd().env("NAV_INSTALL_DIR", &dir));
+        let o = install();
+        expect_fail(&o, "no space");
+        assert!(out(&o).contains("Downloaded"), "{}", out(&o));
+        assert!(!old.join("a").exists());
+        assert!(old.is_dir());
+        assert!(!fx.receipt().exists());
+        fx.assert_clean();
+
+        fs::remove_file(&cp).unwrap();
+        expect_ok(&install());
+        assert!(dir.join("navctl").is_file());
+    }
+
     /// A refused run keeps an empty install dir that was already there, also
     /// when a missing part before `..` hides it from the first lookup.
     #[test]
