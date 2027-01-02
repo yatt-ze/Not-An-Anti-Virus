@@ -120,8 +120,8 @@ plan() {
   [[ "$ok" =~ ^[0-9]+$ ]] || fail "bad reply for CI runs: '$ok'"
   [ "$ok" -gt 0 ] || skip "CI has not passed on a push of $SHA to staging"
   tree=$(sha "$SHA's tree" "$api/git/commits/$SHA" .tree.sha)
-  # commits/ also peels an annotated tag.
-  stable_tree=$(sha "$stable's tree" "$api/commits/tags/$stable" .commit.tree.sha)
+  # The full ref: commits/tags/X finds no annotated tag.
+  stable_tree=$(sha "$stable's tree" "$api/commits/refs/tags/$stable" .commit.tree.sha)
   [ "$tree" != "$stable_tree" ] || skip "staging is the same as $stable"
   # Empty when the stable release sorts above every nightly.
   newest=$(keys <<<"$tags" | awk -v s="$stable" '$4 != 99999999 { t = $6 } $6 == s { t = "" } END { print t }')
