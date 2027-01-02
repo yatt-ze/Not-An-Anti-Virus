@@ -4,9 +4,7 @@
 # comment; GitHub's cross-reference from the PR body links them (a reference
 # inside a code block gets no cross-reference). Run by staging-issues.yml.
 # Env: GH_REPO (owner/name), SHA (the pushed staging head); gh must be authenticated.
-# RETRY_DELAY: seconds between issue lookup tries (default 10).
 set -eu
-delay=${RETRY_DELAY:-10}
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
@@ -20,19 +18,24 @@ lookup() {
       return 0
     fi
     grep -qE '\(HTTP 4(04|10)\)' "$err" && return 1
-    [ "$try" = 3 ] || sleep "$delay"
+    [ "$try" = 3 ] || sleep 10
   done
   return 2
 }
 
-# The commit-to-PR link can lag the push, so retry before giving up.
+# The commit-to-PR link can lag the push, and a lookup can fail, so retry both.
 for try in 1 2 3 4; do
+  failed_lookup=
   # shellcheck disable=SC2016 # $ENV.SHA is jq's, not the shell's
   pr=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" -q '[.[] | select(.merge_commit_sha == $ENV.SHA
-         and .base.ref == "staging" and .merged_at != null)][0] // empty')
-  [ -n "$pr" ] && break
-  sleep 15
+         and .base.ref == "staging" and .merged_at != null)][0] // empty' 2>"$err") || failed_lookup=1
+  if [ -z "$failed_lookup" ] && [ -n "$pr" ]; then break; fi
+  [ "$try" = 4 ] || sleep 15
 done
+if [ -n "$failed_lookup" ]; then
+  echo "::error::PR lookup for $SHA failed: $(tr '\n' ' ' <"$err")"
+  exit 1
+fi
 [ -n "$pr" ] || { echo "::warning::no PR into staging merged as $SHA; nothing labelled"; exit 0; }
 BODY=$(jq -r '.body // ""' <<<"$pr")
 nums=$(printf '%s\n' "$BODY" \

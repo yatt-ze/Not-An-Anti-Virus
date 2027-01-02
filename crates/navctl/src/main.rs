@@ -170,9 +170,16 @@ enum Command {
         /// Only report whether a newer release exists.
         #[arg(long)]
         check: bool,
-        /// With --check, print `current`, `latest` and `update_available` as JSON.
+        /// With --check, print `current`, `latest`, `update_available` and `channel` as JSON.
         #[arg(long, requires = "check")]
         json: bool,
+        /// Follow the nightly channel: the newest nightly, release candidate or stable
+        /// release. Later updates stay on it.
+        #[arg(long, conflicts_with = "stable")]
+        nightly: bool,
+        /// Follow stable releases again. Later updates stay on them.
+        #[arg(long)]
+        stable: bool,
     },
     /// Remove navctl and the navd service, if installed. Removing the service needs root.
     Uninstall,
@@ -397,6 +404,11 @@ fn main() -> ExitCode {
             NotifyCommand::Status => "notify status",
         }),
         Command::Uninstall => uninstall::run(),
-        Command::Update { check, json } => update::run(check, json),
+        Command::Update {
+            check,
+            json,
+            nightly,
+            stable,
+        } => update::run(check, json, nightly, stable),
     }
 }

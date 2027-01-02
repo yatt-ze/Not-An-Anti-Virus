@@ -7,6 +7,30 @@ for the current document map. Newest first. Older entries are archived:
 
 ---
 
+**Changelog from v1.141 (2026-12-31):** §13: cleanup after a failed publish keeps the tag unless no release uses it (#682). It deleted the tag when no release ID was recorded, without looking for a release whose create reply was lost, and also when deleting the draft had failed; either could leave a draft with no tag. It now lists every release before any tag deletion and keeps the tag if one still carries it or the list can't be read. A release found that way is reported, not deleted: without the ID nothing shows this run made it.
+
+---
+
+**Changelog from v1.140 (2026-12-31):** §8, §13: added `nightly.yml`, which publishes the nightly builds (#661). Its decisions (whether to build, which version, what to prune) are in `nightly.sh`, tested against a stub `gh` and the version table `navctl` and `install.sh` share. A build is tagged only if `staging` still points at the planned commit: re-running failed jobs reuses an earlier plan, and could otherwise publish old code as the newest nightly. The cost is that a push during the build drops that night's nightly. A withdrawn nightly keeps its tag and counts as built, so a commit that failed smoke isn't rebuilt every night. Pruning runs only after a new nightly passed smoke, and a failed lookup deletes nothing. The schedule starts once the workflow is on `main`.
+
+---
+
+**Changelog from v1.139 (2026-12-31):** §8, §13: `install.sh` follows the nightly channel (#661). `NAV_CHANNEL` sets it, and unset keeps the channel recorded for that install path, read before anything is looked up so a deleted `navctl` stays on its channel. The release list is parsed with macOS's own `plutil`, since a stock Mac has no `jq` and splitting JSON as text can't tell a release's tag from a nested one; the reply must be one whole JSON array, checked against JSON's grammar too because `plutil` takes comments and trailing commas, and drafts are skipped. The commands the script prints now repeat an explicit `NAV_INSTALL_DIR`; without it they installed a second copy in the default directory. The request ignores `.curlrc`, because a saved login would list withdrawn drafts. One version table tests the script and `navctl` alike; the one intended difference is that the script takes at most 18 digits per number.
+
+---
+
+**Changelog from v1.138 (2026-12-31):** §8, §13: built the `navctl` half of the nightly channel (#661). `navctl update --nightly` and `--stable` choose the channel, and the receipt's `channel` remembers it; an unknown value is refused unless an option overrides it, and `uninstall` ignores it. The nightly channel reads the 30 newest releases from the GitHub API (4 MiB cap, drafts skipped, shape-checked) and offers the highest version, so a stable release or candidate sorts above its own nightlies. A switch with nothing newer rewrites only the receipt. The signer follows the version being installed, `nightly.yml@refs/heads/staging` for a nightly and `release.yml@refs/heads/main` otherwise. Every printed command keeps the option it was given. `install.sh` (`NAV_CHANNEL`) and `nightly.yml` are still to come.
+
+---
+
+**Changelog from v1.137 (2026-12-31):** §8, §13: designed the nightly channel (#661), not built yet. `staging` is published daily as a dated pre-release, `X.Y.Z-nightly.YYYYMMDD`, and `navctl update --nightly` or `NAV_CHANNEL=nightly` follows it. The channel is recorded in the receipt rather than derived from the installed version, since a newer stable release would otherwise drop a nightly user off it silently. The version decides which workflow must have signed the download, so a nightly can't pass as a stable release. A scheduled run dispatches the build on `staging`, because GitHub runs schedules from `main` and the attestation would name the wrong commit. The 7 newest nightlies are kept.
+
+---
+
+**Changelog from v1.136 (2026-12-31):** §3: NAV supports macOS 26 and later. No minimum was defined, though §12 and the `navd` threat model rely on one, and the move from `hdiutil attach` to `diskutil image attach` (#678) depends on it. macOS 26 is the oldest version the release build and smoke test run on. Older versions are unsupported but not blocked: refusing them (a deployment target plus an installer check) was considered and declined.
+
+---
+
 **Changelog from v1.135 (2026-12-21):** §11.12, §5.2: a flat package's xar TOC is parsed and charged once per scan (#507). `revoked-code-signature`, `installer-script-suspicious` and `unsigned-installer-package` each parsed it and charged its inflate work, so one package paid up to three times, and near `--max-total-bytes` whichever rule ran first lowered the next one's TOC cap: the script rule could find a dropper alone and be `NotApplicable` after the revocation check. The parse at the default limits is now cached on the scan's context; the first rule that needs it parses under the allowance it finds, charges the work once, and notes a budget hit there if a lowered cap halted it, and the others read that result. §11.12 also said a failed inflate is charged its full ceiling; it has been charged the work it did since metering (§5.2), and now says so.
 
 ---

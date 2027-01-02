@@ -2,6 +2,7 @@ use super::attach::*;
 use super::hdiutil::*;
 use super::mount::*;
 use super::scratch::*;
+use nav_core::engine::process::Captured;
 use nav_core::PlistValue;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -320,6 +321,64 @@ fn a_held_run_lock_is_seen_as_held_and_a_released_one_as_free() {
     let _ = std::fs::remove_dir(&root);
 }
 
+/// A temp root holding `victim`, which has a file, an empty directory and
+/// an `mnt` directory with a file.
+fn victim_root(name: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("navctl-{name}-{}", std::process::id()));
+    let victim = root.join("victim");
+    std::fs::create_dir_all(victim.join("empty")).unwrap();
+    std::fs::create_dir(victim.join("mnt")).unwrap();
+    std::fs::write(victim.join("keep"), "keep").unwrap();
+    std::fs::write(victim.join("mnt/keep"), "keep").unwrap();
+    (root, victim)
+}
+
+fn assert_victim_intact(victim: &Path) {
+    assert_eq!(std::fs::read(victim.join("keep")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(victim.join("mnt/keep")).unwrap(), b"keep");
+    assert!(victim.join("empty").is_dir());
+}
+
+/// A symlinked mount directory is removed as a link (#689).
+#[test]
+fn symlinked_mnt_kept_out() {
+    let (root, victim) = victim_root("mnt-link");
+    let dir = root.join("1-a");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("lock"), "").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join("mnt")).unwrap();
+    let removed = remove_run_dir(&dir);
+    assert_victim_intact(&victim);
+    assert_eq!(removed, Ok(()));
+    assert!(!dir.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A symlinked run directory is refused, its target untouched (#689).
+#[test]
+fn symlinked_run_dir_refused() {
+    let (root, victim) = victim_root("run-link");
+    let dir = root.join("1-a");
+    std::os::unix::fs::symlink(&victim, &dir).unwrap();
+    let removed = remove_run_dir(&dir);
+    assert_victim_intact(&victim);
+    assert!(removed.is_err());
+    assert!(dir.is_symlink());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn real_run_dir_removed() {
+    let (root, _) = victim_root("run-real");
+    let dir = root.join("1-a");
+    std::fs::create_dir_all(dir.join("mnt/vol")).unwrap();
+    std::fs::write(dir.join("mnt/stray"), "").unwrap();
+    std::fs::write(dir.join("image"), "").unwrap();
+    assert_eq!(remove_run_dir(&dir), Ok(()));
+    assert!(!dir.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn run_dir_names_give_their_pid() {
     assert_eq!(owner_pid(OsStr::new("123-00ff")), Some(123));
@@ -346,4 +405,59 @@ fn run_dir_names_give_their_pid() {
         entity("/dev/disk5", None, false),
     ];
     assert_eq!(whole_disk(&entities).as_deref(), Some("/dev/disk5"));
+}
+
+/// What macOS 27.2 prints to stderr on an attach that succeeds.
+const DEPRECATED: &str = "hdiutil: WARNING: 'hdiutil attach -readonly -nobrowse ...' is deprecated. Please use 'diskutil image attach --readOnly --mountOptions nobrowse ...' instead.\n";
+
+fn finished(code: i32, stdout: &str, stderr: &str) -> Captured {
+    use std::os::unix::process::ExitStatusExt;
+    Captured {
+        status: Some(std::process::ExitStatus::from_raw(code << 8)),
+        stdout: stdout.into(),
+        stdout_cut: false,
+        stderr: stderr.into(),
+        stderr_cut: false,
+        timed_out: false,
+    }
+}
+
+/// hdiutil's deprecation warning neither fails a call nor hides why one
+/// failed (#678).
+#[test]
+fn deprecation_warning_ignored() {
+    let args = [os("attach")];
+    let plist = r#"<plist version="1.0"><dict><key>images</key><array/></dict></plist>"#;
+    let ok = finished(0, plist, DEPRECATED);
+    assert!(ok.success());
+    let parsed = captured_plist(&ok).expect("a plist");
+    assert_eq!(parse_info(&parsed), Some(vec![]));
+    assert_eq!(plist_result(&args, Ok(ok)), Ok(parsed));
+
+    let reason = "hdiutil: attach failed - no mountable file systems\n";
+    let old_format = "hdiutil: attach failed - this format is deprecated\n";
+    for (stderr, why) in [
+        (
+            format!("{reason}{DEPRECATED}"),
+            "attach failed - no mountable file systems",
+        ),
+        (
+            format!("{DEPRECATED}{reason}"),
+            "attach failed - no mountable file systems",
+        ),
+        (DEPRECATED.to_string(), "hdiutil reported no reason"),
+        (
+            format!("{old_format}{DEPRECATED}"),
+            "attach failed - this format is deprecated",
+        ),
+        (
+            format!("{DEPRECATED}{old_format}"),
+            "attach failed - this format is deprecated",
+        ),
+    ] {
+        assert_eq!(
+            plist_result(&args, Ok(finished(1, "", &stderr))),
+            Err(format!("hdiutil attach failed: {why}"))
+        );
+    }
 }

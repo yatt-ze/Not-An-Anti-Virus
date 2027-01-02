@@ -11,7 +11,10 @@ run the software it inspects; it may call macOS verification utilities such as
 
 ## Install
 
-On macOS, the install script downloads a released `navctl`, verifies it and
+NAV supports macOS 26 and later. Older versions may work, but they are
+untested and unsupported.
+
+The install script downloads a released `navctl`, verifies it and
 puts it in `~/.local/bin`:
 
 ```sh
@@ -24,7 +27,9 @@ Set these on the `sh` side of the pipe, where the script runs:
 
 | Variable | Effect |
 | --- | --- |
-| `NAV_VERSION=X.Y.Z` | Install that version (no leading `v`) instead of the latest release |
+| `NAV_VERSION=X.Y.Z` | Install that version (no leading `v`) instead of the latest release. On the nightly channel it can also name a nightly build |
+| `NAV_CHANNEL=nightly` | Follow the nightly channel, now and in later updates |
+| `NAV_CHANNEL=stable` | Go back to the latest stable release, even if it is older |
 | `NAV_INSTALL_DIR` | Install directory (default `$HOME/.local/bin`) |
 | `NAV_FORCE=1` | Replace a `navctl` the script did not install |
 | `NAV_MODIFY_PATH=1` | Add the install directory to `PATH` without asking |
@@ -34,6 +39,8 @@ Set these on the `sh` side of the pipe, where the script runs:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yatt-ze/Not-An-Anti-Virus/main/install.sh | NAV_VERSION=0.23.0 sh
 ```
+
+Without `NAV_CHANNEL`, a rerun keeps the channel of the `navctl` it replaces.
 
 The script never needs root. If the install directory is not on your `PATH`,
 it asks before adding it to `~/.zshrc` (or `~/.bash_profile` for bash), and
@@ -67,7 +74,16 @@ This puts `navctl` in `~/.cargo/bin`. A Homebrew tap is planned, not available.
   only when you run it; NAV never checks for updates on its own. It only works
   for a `navctl` the install script installed.
 - `navctl update --check` reports whether a newer release exists; with
-  `--json` it prints `current`, `latest` and `update_available`.
+  `--json` it prints `current`, `latest`, `update_available` and `channel`.
+- `navctl update --nightly` follows the nightly channel: the newest build of
+  `staging` (published daily), or a newer release or candidate if there is
+  one. NAV remembers the choice, so a plain `navctl update` stays on it. If
+  nothing on the channel is newer, only the choice changes and the installed
+  version stays. `navctl update --stable` goes back to stable releases; it
+  never downgrades, and when you are on a newer nightly it prints the install
+  command that goes back at once (`NAV_CHANNEL=stable`). The two options
+  can't be combined. With `--check` they report on that channel. Nightly builds get less testing than
+  releases and may break.
 - `navctl uninstall` removes `navctl`, its install record, and the `PATH` line
   the script added (when nothing else is in that directory). If the `navd`
   service is installed, it removes that first, which needs
@@ -80,7 +96,7 @@ This puts `navctl` in `~/.cargo/bin`. A Homebrew tap is planned, not available.
 | `navctl scan <PATH>` | One verdict for a file, folder, `.app` bundle or disk image |
 | `navctl rules test <PATH>` | The signal-by-signal evidence behind that verdict |
 | `navctl rules list` | The active ruleset: each rule id and its category |
-| `navctl update [--check]` | Update `navctl` |
+| `navctl update [--check] [--nightly \| --stable]` | Update `navctl`, on the stable or nightly channel |
 | `navctl uninstall` | Remove `navctl` (and `navd`, if installed) |
 | `navctl service install \| uninstall \| status` | Manage the `navd` LaunchDaemon (see below) |
 

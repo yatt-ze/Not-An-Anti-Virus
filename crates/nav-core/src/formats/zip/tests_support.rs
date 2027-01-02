@@ -180,6 +180,14 @@ impl Spec {
         Spec::new(name, 8, deflate_stored(data), data)
     }
 
+    /// Deflated: `first` and `last` (each under 64 KiB) in a stored block each.
+    pub(crate) fn two_blocks(name: &str, first: &[u8], last: &[u8]) -> Self {
+        let mut payload = deflate_stored(first);
+        payload[0] = 0;
+        payload.extend(deflate_stored(last));
+        Spec::new(name, 8, payload, &[first, last].concat())
+    }
+
     /// Deflated: `n` copies of `byte`, compressed (under 300:1).
     pub(crate) fn run(name: &str, byte: u8, n: usize) -> Self {
         Spec::new(name, 8, deflate_run(byte, n), &vec![byte; n])

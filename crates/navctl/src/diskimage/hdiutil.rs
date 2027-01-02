@@ -134,7 +134,10 @@ pub(super) fn error_line(out: &Captured) -> String {
     String::from_utf8_lossy(&out.stderr)
         .lines()
         .rev()
-        .find(|l| !l.trim().is_empty() && !l.contains("deprecated"))
+        .find(|l| {
+            let warning = l.contains("WARNING:") && l.contains("is deprecated");
+            !l.trim().is_empty() && !warning
+        })
         .map(|l| l.trim().trim_start_matches("hdiutil: ").to_string())
         .unwrap_or_else(|| "hdiutil reported no reason".into())
 }
@@ -144,7 +147,10 @@ pub(super) fn query_plist(args: &[&OsStr]) -> Result<PlistValue, String> {
 }
 
 /// The plist an `hdiutil args` run printed, or why there is none.
-fn plist_result(args: &[&OsStr], out: io::Result<Captured>) -> Result<PlistValue, String> {
+pub(super) fn plist_result(
+    args: &[&OsStr],
+    out: io::Result<Captured>,
+) -> Result<PlistValue, String> {
     let verb = args[0].to_string_lossy().into_owned();
     let out = out.map_err(|e| format!("hdiutil {verb}: {e}"))?;
     if out.timed_out {
