@@ -29,11 +29,16 @@ if [ -n "$id" ] || [ "$cmd" != cleanup ]; then
   [[ "$id" =~ ^[0-9]+$ ]] || fail "release-state: bad release ID '$id'"
 fi
 
-# Sets rtag, rdraft and rpre from the release; returns 1 if it can't be read.
+# Sets rtag, rdraft and rpre from the release; returns 1 if it can't be read or
+# a field has the wrong type (an empty one would shift the next into its place).
 load() {
-  local rel
+  local rel line
   rel=$(gh api "$api") || return 1
-  IFS=$'\t' read -r rtag rdraft rpre < <(jq -r '[.tag_name, .draft, .prerelease] | @tsv' <<<"$rel") || return 1
+  line=$(jq -r '
+    if (.tag_name | type) == "string" and (.tag_name | test("^\\S+$"))
+        and (.draft | type) == "boolean" and (.prerelease | type) == "boolean"
+    then "\(.tag_name) \(.draft) \(.prerelease)" else error("malformed release") end' <<<"$rel") || return 1
+  read -r rtag rdraft rpre <<<"$line"
 }
 
 # Exits unless the release is the published pre-release for TAG.

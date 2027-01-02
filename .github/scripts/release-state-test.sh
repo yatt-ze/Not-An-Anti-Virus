@@ -378,6 +378,41 @@ for bad in $bad_nightlies; do
   done
 done
 
+# A release reply with a missing or wrongly typed field is never acted on.
+# Each line: the command it would otherwise let through, then the fields.
+n=0
+while read -r cmd fields; do
+  n=$((n + 1))
+  for t in v0.26.2 $nightly; do
+    [ "$cmd $t" != "promote $nightly" ] || continue
+    case_dir "malformed-$n-$cmd-$t"
+    stable v0.26.1
+    reply repos/o/r/releases/7 "$(jq -c --arg t "$t" '{tag_name: $t} + .' <<<"$fields")"
+    run $cmd 7 "$t"
+    check "fails" refused
+    check "changes nothing" unchanged
+    if [ "$cmd" = cleanup ]; then
+      check "names the release ID" says "release 7"
+    else
+      check "says it can't be read" says "could not read release 7"
+    fi
+  done
+done <<'CASES'
+cleanup {"prerelease":true}
+cleanup {"draft":null,"prerelease":true}
+cleanup {"draft":"true","prerelease":true}
+cleanup {"draft":true}
+cleanup {"draft":true,"prerelease":null}
+cleanup {"draft":true,"prerelease":"true"}
+cleanup {"tag_name":null,"draft":true,"prerelease":true}
+withdraw {"draft":"false","prerelease":true}
+withdraw {"draft":false,"prerelease":"true"}
+withdraw {"draft":null,"prerelease":true}
+promote {"draft":"false","prerelease":true}
+promote {"draft":false,"prerelease":"true"}
+promote {"draft":null,"prerelease":true}
+CASES
+
 if [ "$fails" -gt 0 ]; then
   echo "$fails release-state check(s) failed"
   exit 1
