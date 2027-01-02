@@ -163,7 +163,7 @@ fn hung_tool_killed() {
 
 /// A private temp tree; navctl runs with `TMPDIR` inside it, so its scratch
 /// root is per test. Drop detaches anything left mounted there, then
-/// removes the tree.
+/// removes the tree, or keeps it if something may still be attached.
 struct Sandbox {
     root: PathBuf,
     _serial: std::sync::MutexGuard<'static, ()>,
@@ -256,15 +256,69 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         // No panicking helper: this also runs while a failed test unwinds.
-        for (device, _) in try_mounts_under(&self.root).unwrap_or_default() {
-            hdiutil(&[os("detach"), os(&device), os("-force")]);
+        let detach = |device: &str| {
+            hdiutil(&[os("detach"), os(device), os("-force")]);
+        };
+        if !teardown(&self.root, || try_mounts_under(&self.root), detach) {
+            nav_core::safe_eprintln!(
+                "kept {}: an image may still be attached under it",
+                self.root.display()
+            );
         }
-        let _ = try_tool(
-            "/usr/bin/chflags",
-            &[os("-R"), os("nouchg,nouappnd"), os(&self.root)],
-            TOOL_BOUND,
+    }
+}
+
+/// Detaches what `lookup` lists, then deletes `root`. Returns false and keeps
+/// `root` unless a lookup confirmed that nothing is attached: the delete would
+/// go into a mounted volume.
+fn teardown(
+    root: &Path,
+    mut lookup: impl FnMut() -> Option<Vec<(String, String)>>,
+    mut detach: impl FnMut(&str),
+) -> bool {
+    let Some(attached) = lookup() else {
+        return false;
+    };
+    for (device, _) in &attached {
+        detach(device);
+    }
+    if !attached.is_empty() && !lookup().is_some_and(|left| left.is_empty()) {
+        return false;
+    }
+    let _ = try_tool(
+        "/usr/bin/chflags",
+        &[os("-R"), os("nouchg,nouappnd"), os(root)],
+        TOOL_BOUND,
+    );
+    let _ = std::fs::remove_dir_all(root);
+    true
+}
+
+/// Teardown deletes the tree only after a lookup that lists nothing.
+#[test]
+fn teardown_keeps_unsure() {
+    let image = || Some(vec![("/dev/disk9".to_string(), String::new())]);
+    let none = || Some(Vec::new());
+    for (name, lookups, detached, deleted) in [
+        ("nothing attached", vec![none()], 0, true),
+        ("detached", vec![image(), none()], 1, true),
+        ("first lookup failed", vec![None], 0, false),
+        ("still attached", vec![image(), image()], 1, false),
+        ("second lookup failed", vec![image(), None], 1, false),
+    ] {
+        let root = std::env::temp_dir().join(format!("navctl-teardown-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let mut lookups = lookups.into_iter();
+        let mut devices = Vec::new();
+        let done = teardown(
+            &root,
+            || lookups.next().expect("an extra lookup"),
+            |device| devices.push(device.to_string()),
         );
-        let _ = std::fs::remove_dir_all(&self.root);
+        let exists = root.join("sub").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!((done, exists), (deleted, !deleted), "{name}");
+        assert_eq!(devices, vec!["/dev/disk9"; detached], "{name}");
     }
 }
 
@@ -305,10 +359,17 @@ fn mounts_under(dir: &Path) -> Vec<(String, String)> {
     try_mounts_under(dir).expect("hdiutil info plist")
 }
 
-/// As [`mounts_under`]; `None` if `hdiutil info` hung or gave no plist.
+/// As [`mounts_under`]; `None` if `hdiutil info` hung, failed or gave no
+/// image list.
 fn try_mounts_under(dir: &Path) -> Option<Vec<(String, String)>> {
     let args = [os("info"), os("-plist")];
     let out = try_tool("/usr/bin/hdiutil", &args, TOOL_BOUND)?;
+    listed_under(&out, dir)
+}
+
+/// [`attached_under`] for the finished `hdiutil info`; `None` if it failed.
+fn listed_under(out: &Output, dir: &Path) -> Option<Vec<(String, String)>> {
+    out.status.success().then_some(())?;
     attached_under(&out.stdout, dir)
 }
 
@@ -317,11 +378,7 @@ fn try_mounts_under(dir: &Path) -> Option<Vec<(String, String)>> {
 fn attached_under(plist: &[u8], dir: &Path) -> Option<Vec<(String, String)>> {
     let info = nav_core::formats::plist::parse(plist)?;
     let mut found = Vec::new();
-    for img in info
-        .get("images")
-        .and_then(PlistValue::as_array)
-        .unwrap_or_default()
-    {
+    for img in info.get("images").and_then(PlistValue::as_array)? {
         let entities = img
             .get("system-entities")
             .and_then(PlistValue::as_array)
@@ -377,6 +434,25 @@ fn clone_not_matched() {
         under("/t/race.dmg"),
         [("/dev/disk9".to_string(), String::new())]
     );
+}
+
+/// A failed `hdiutil info`, or one without an image list, isn't "none attached".
+#[test]
+fn failed_lookup_is_none() {
+    use std::os::unix::process::ExitStatusExt;
+    let listed = |code: i32, plist: &str| {
+        let out = Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: plist.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        };
+        listed_under(&out, Path::new("/t"))
+    };
+    let empty = info_plist(&[]);
+    assert_eq!(listed(0, &empty), Some(Vec::new()));
+    assert_eq!(listed(1, &empty), None);
+    assert_eq!(listed(0, &empty.replace("images", "other")), None);
+    assert_eq!(listed(0, ""), None);
 }
 
 fn stdout(o: &Output) -> String {
