@@ -309,7 +309,13 @@ fn mounts_under(dir: &Path) -> Vec<(String, String)> {
 fn try_mounts_under(dir: &Path) -> Option<Vec<(String, String)>> {
     let args = [os("info"), os("-plist")];
     let out = try_tool("/usr/bin/hdiutil", &args, TOOL_BOUND)?;
-    let info = nav_core::formats::plist::parse(&out.stdout)?;
+    attached_under(&out.stdout, dir)
+}
+
+/// The [`mounts_under`] entries in `plist`, the output of `hdiutil info -plist`.
+/// `dir` may be an image file, which matches only that image's attachments.
+fn attached_under(plist: &[u8], dir: &Path) -> Option<Vec<(String, String)>> {
+    let info = nav_core::formats::plist::parse(plist)?;
     let mut found = Vec::new();
     for img in info
         .get("images")
@@ -338,6 +344,39 @@ fn try_mounts_under(dir: &Path) -> Option<Vec<(String, String)>> {
         }
     }
     Some(found)
+}
+
+/// `hdiutil info -plist` output for unmounted `(image path, device)` pairs.
+fn info_plist(images: &[(&str, &str)]) -> String {
+    let images: String = images
+        .iter()
+        .map(|(path, device)| {
+            format!(
+                "<dict><key>image-path</key><string>{path}</string>\
+                 <key>system-entities</key><array><dict>\
+                 <key>dev-entry</key><string>{device}</string></dict></array></dict>"
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <plist version=\"1.0\"><dict><key>images</key><array>{images}</array></dict></plist>"
+    )
+}
+
+/// An image's own attachment is told apart from an unmounted one of its clone.
+#[test]
+fn clone_not_matched() {
+    let plist = info_plist(&[
+        ("/t/tmp/navctl-scratch/run/race.dmg", "/dev/disk7"),
+        ("/t/race.dmg", "/dev/disk9"),
+    ]);
+    let under = |dir: &str| attached_under(plist.as_bytes(), Path::new(dir)).unwrap();
+    assert_eq!(under("/t").len(), 2);
+    assert_eq!(
+        under("/t/race.dmg"),
+        [("/dev/disk9".to_string(), String::new())]
+    );
 }
 
 fn stdout(o: &Output) -> String {
@@ -1361,12 +1400,10 @@ fn foreign_attach_survives() {
         os("-readonly"),
         os(&image)
     ]));
-    let held: Vec<_> = sb
-        .mounts()
-        .into_iter()
-        .filter(|(_, mount)| mount.is_empty())
-        .collect();
+    // navctl's paused attach may already have a device for its clone.
+    let held = mounts_under(&image);
     assert_eq!(held.len(), 1, "{:?}", sb.mounts());
+    assert_eq!(held[0].1, "", "mounted despite -nomount");
     assert!(run.resume(attach), "the attach child was gone");
     let out = run.finish(RUN_BOUND);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
