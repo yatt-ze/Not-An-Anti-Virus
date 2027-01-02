@@ -55,7 +55,7 @@ release() {
 }
 # stable TAG...: the published stable releases (plus a draft and a pre-release, to be ignored)
 stable() {
-  local list='{"tag_name":"v9.9.9","draft":true,"prerelease":false},{"tag_name":"v8.8.8","draft":false,"prerelease":true}'
+  local t list='{"tag_name":"v9.9.9","draft":true,"prerelease":false},{"tag_name":"v8.8.8","draft":false,"prerelease":true}'
   for t in "$@"; do list="$list,{\"tag_name\":\"$t\",\"draft\":false,\"prerelease\":false}"; done
   reply "repos/o/r/releases?per_page=100" "[$list]"
 }
@@ -377,6 +377,96 @@ for bad in $bad_nightlies; do
     check "blames the tag" says "bad tag"
   done
 done
+
+# A release reply with a missing or wrongly typed field is never acted on.
+# Each line: the command it would otherwise let through, then the fields.
+n=0
+while read -r cmd fields; do
+  n=$((n + 1))
+  for tag in v0.26.2 $nightly; do
+    t=$tag
+    [ "$cmd $t" != "promote $nightly" ] || continue
+    case_dir "malformed-$n-$cmd-$t"
+    stable v0.26.1
+    # A tag_name of false leaves it out; "empty" is an empty body.
+    if [ "$fields" = empty ]; then body=; else
+      body=$(jq -c --arg t "$t" '{tag_name: $t} + . | if .tag_name == false then del(.tag_name) else . end' <<<"$fields")
+    fi
+    reply repos/o/r/releases/7 "$body"
+    run $cmd 7 "$t"
+    check "fails" refused
+    check "changes nothing" unchanged
+    check "ran on its own tag" [ "$t" = "$tag" ]
+    if [ "$cmd" = cleanup ]; then
+      check "takes it as unreadable" says "after release 7 was made"
+    else
+      check "says it can't be read" says "could not read release 7"
+    fi
+  done
+done <<'CASES'
+cleanup {"prerelease":true}
+cleanup {"draft":null,"prerelease":true}
+cleanup {"draft":"true","prerelease":true}
+cleanup {"draft":true}
+cleanup {"draft":true,"prerelease":null}
+cleanup {"draft":true,"prerelease":"true"}
+cleanup {"tag_name":null,"draft":true,"prerelease":true}
+cleanup {"tag_name":false,"draft":true,"prerelease":true}
+cleanup empty
+withdraw empty
+withdraw {"draft":"false","prerelease":true}
+withdraw {"draft":false,"prerelease":"true"}
+withdraw {"draft":null,"prerelease":true}
+promote {"draft":"false","prerelease":true}
+promote {"draft":false,"prerelease":"true"}
+promote {"draft":null,"prerelease":true}
+promote empty
+CASES
+
+# A valid reply for another tag is a mismatch, even if that tag has an odd space.
+for cmd in cleanup withdraw promote; do
+  for other in v0.26.1 $'v1\302\240test'; do
+    case_dir "mismatch-$cmd-$other"
+    if [ "$cmd" = cleanup ]; then release 7 "$other" true true; else release 7 "$other" false true; fi
+    stable v0.26.1
+    run $cmd 7 v0.26.2
+    check "exits 1" [ "$status" = 1 ]
+    check "no change" unchanged
+    check "names both tags" says "release 7 is $other, not v0.26.2"
+  done
+done
+
+# promote must not skip a list entry it can't read: it may be a newer release.
+n=0
+old='{"tag_name":"v0.26.1","draft":false,"prerelease":false}'
+for bad in '{"tag_name":"v0.26.3","prerelease":false}' '{"tag_name":"v0.26.3","draft":"false","prerelease":false}' \
+  '{"tag_name":"v0.26.3","draft":false}' '{"tag_name":"v0.26.3","draft":false,"prerelease":null}' \
+  '{"draft":false,"prerelease":false}' '{"tag_name":3,"draft":false,"prerelease":false}' 7; do
+  n=$((n + 1))
+  case_dir "promote-list-malformed-$n"
+  release 7 v0.26.2 false true; reply "$list_path" "[$old,$bad]"
+  run promote 7 v0.26.2
+  check "refuses" refused
+  check "no change" unchanged
+  check "blames the list" says "could not list the stable releases"
+done
+case_dir promote-list-not-array
+release 7 v0.26.2 false true; reply "$list_path" '{}'
+run promote 7 v0.26.2
+check "refuses" refused
+check "no change" unchanged
+
+# Controls: an empty list, and tags that aren't versions.
+case_dir promote-list-empty
+release 7 v0.26.2 false true; listed
+run promote 7 v0.26.2
+check "promotes" ok
+check "one PATCH" patches 1
+case_dir promote-list-other-tags
+release 7 v0.26.2 false true; stable v0.26.1 nightly v0.9 v0.26.3-nightly.20261222
+run promote 7 v0.26.2
+check "promotes" ok
+check "one PATCH" patches 1
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails release-state check(s) failed"
