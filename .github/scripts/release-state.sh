@@ -38,6 +38,7 @@ load() {
     if (.tag_name | type) == "string" and (.tag_name | test("^\\S+$"))
         and (.draft | type) == "boolean" and (.prerelease | type) == "boolean"
     then "\(.tag_name) \(.draft) \(.prerelease)" else error("malformed release") end' <<<"$rel") || return 1
+  [ -n "$line" ] || return 1 # an empty reply
   read -r rtag rdraft rpre <<<"$line"
 }
 
@@ -86,7 +87,10 @@ case "$cmd" in
   promote)
     require_candidate
     stable=$(gh api --paginate "repos/$repo/releases?per_page=100" \
-      -q '.[] | select(.draft == false and .prerelease == false) | .tag_name') ||
+      -q 'if type != "array" then error("not a list") else .[] end
+        | if (.tag_name | type) == "string" and (.draft | type) == "boolean" and (.prerelease | type) == "boolean"
+          then select(.draft == false and .prerelease == false) | .tag_name
+          else error("malformed release") end') ||
       fail "could not list the stable releases; nothing was changed"
     while IFS= read -r t; do
       [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
