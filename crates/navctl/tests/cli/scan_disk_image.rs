@@ -69,8 +69,12 @@ fn try_tool(program: &str, args: &[&std::ffi::OsStr], bound: Duration) -> Option
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let stdout = drain(child.stdout.take()?);
-    let stderr = drain(child.stderr.take()?);
+    let stdout = child.stdout.take().and_then(drain);
+    let stderr = child.stderr.take().and_then(drain);
+    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+        wait_child(&mut child, Duration::ZERO);
+        return None;
+    };
     let status = wait_child(&mut child, bound)?;
     // A helper that outlives the tool may hold the pipes open.
     Some(Output {
@@ -80,15 +84,20 @@ fn try_tool(program: &str, args: &[&std::ffi::OsStr], bound: Duration) -> Option
     })
 }
 
-/// Reads `pipe` to its end on a thread.
-fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+/// Reads `pipe` to its end on a thread; `None` if the thread can't start.
+fn drain(
+    mut pipe: impl std::io::Read + Send + 'static,
+) -> Option<std::sync::mpsc::Receiver<Vec<u8>>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        let _ = pipe.read_to_end(&mut all);
-        let _ = tx.send(all);
-    });
-    rx
+    // `thread::spawn` would panic instead.
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut all = Vec::new();
+            let _ = pipe.read_to_end(&mut all);
+            let _ = tx.send(all);
+        })
+        .ok()?;
+    Some(rx)
 }
 
 /// As [`try_tool`] within [`TOOL_BOUND`]; panics if it was killed.
@@ -369,7 +378,10 @@ fn try_mounts_under(dir: &Path) -> Option<Vec<(String, String)>> {
 
 /// [`attached_under`] for the finished `hdiutil info`; `None` if it failed.
 fn listed_under(out: &Output, dir: &Path) -> Option<Vec<(String, String)>> {
-    out.status.success().then_some(())?;
+    if !out.status.success() {
+        nav_core::safe_eprintln!("hdiutil info: {}: {}", out.status, stderr(out).trim());
+        return None;
+    }
     attached_under(&out.stdout, dir)
 }
 
