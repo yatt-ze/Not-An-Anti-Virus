@@ -35,6 +35,7 @@ WORK=
 TMP_BIN=
 TMP_RECEIPT=
 MADE_DIR=
+MADE_TOP=
 PREV_VERSION=
 PREV_PATH_EDIT=
 PATH_EDIT=
@@ -100,8 +101,20 @@ cleanup() {
     [ -z "$TMP_BIN" ] || rm -f "$TMP_BIN"
     [ -z "$TMP_RECEIPT" ] || rm -f "$TMP_RECEIPT"
     [ -z "$WORK" ] || rm -rf "$WORK"
-    # Only if still empty.
-    [ -z "$MADE_DIR" ] || rmdir "$MADE_DIR" 2>/dev/null || :
+    [ -z "$MADE_DIR" ] || drop_made_dirs
+}
+
+# Removes $MADE_DIR and its parents up to $MADE_TOP, each only if empty. One
+# that can't be removed doesn't end it: mkdir may have made only the parents.
+drop_made_dirs() {
+    _made=$MADE_DIR
+    while :; do
+        rmdir "$_made" 2>/dev/null || :
+        case $_made in
+            "$MADE_TOP" | /) return 0 ;;
+        esac
+        _made=$(dirname "$_made") || return 0
+    done
 }
 
 # Exactly X.Y.Z, digits only.
@@ -753,10 +766,15 @@ main() {
     # A deleted install dir is created now, so its receipt can be matched by
     # the real path; a run that then fails removes it again.
     if [ ! -d "$dir" ] && [ -f "$RECEIPT" ]; then
-        # Past a `..`, mkdir can end at a directory that was already there.
+        # A path with a `..` is not cleaned up: past it, mkdir can end at a
+        # directory that was already there.
         case $dir/ in
             */../*) ;;
-            *) MADE_DIR=$dir ;;
+            *)
+                MADE_TOP=$dir
+                while _up=$(dirname "$MADE_TOP") && [ ! -e "$_up" ]; do MADE_TOP=$_up; done
+                MADE_DIR=$dir
+                ;;
         esac
         mkdir -p "$dir" || die "cannot create $dir" "Choose another NAV_INSTALL_DIR."
     fi

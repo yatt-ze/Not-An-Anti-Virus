@@ -1825,6 +1825,50 @@ esac"#;
         assert_installed(&fx, STABLE, false);
     }
 
+    /// A refused run removes every directory it made for a missing install
+    /// dir, but nothing that was there before or holds a file.
+    #[test]
+    fn made_dirs_removed() {
+        let fx = channel_fx("ch-made-dirs", &[N1]);
+        join_nightly(&fx);
+        fs::remove_file(fx.root.join("curl.log")).unwrap();
+        let r = receipt_text(&fx);
+        let (old, mkdir) = (fx.root.join("old"), fx.shims.join("mkdir"));
+        let top = old.join("a");
+        fs::create_dir(&old).unwrap();
+        let refused = |tail: &str, why: &str| {
+            let dir = format!("{}/{tail}", old.display());
+            let o = run(online(&fx)
+                .env("NAV_INSTALL_DIR", dir)
+                .env("NAV_VERSION", "bad"));
+            expect_fail(&o, why);
+            assert_eq!(receipt_text(&fx), r);
+            assert_eq!(curl_log(&fx), "");
+        };
+        for tail in ["a", "a/b/bin", "a/b/bin/", "a//b/bin", "a/./b/bin"] {
+            refused(tail, "NAV_VERSION");
+            assert!(!top.exists(), "{tail}");
+            assert!(old.is_dir(), "{tail}");
+        }
+        // mkdir fails after making only the parents.
+        script(&mkdir, r#"/bin/mkdir -p "$(dirname "$2")"; exit 1"#);
+        refused("a/b/bin", "cannot create");
+        assert!(!top.exists());
+        assert!(old.is_dir());
+        // Something else puts a file in a parent meanwhile.
+        script(&mkdir, r#"/bin/mkdir "$@" && : >"$(dirname "$2")/theirs""#);
+        refused("a/b/bin", "NAV_VERSION");
+        assert!(!top.join("b/bin").exists());
+        assert!(top.join("b/theirs").exists());
+        fs::remove_file(&mkdir).unwrap();
+        fs::remove_dir_all(&top).unwrap();
+
+        fx.fake_release(STABLE);
+        let dir = top.join("b/bin");
+        expect_ok(&run(online(&fx).env("NAV_INSTALL_DIR", &dir)));
+        assert!(dir.join("navctl").is_file());
+    }
+
     /// A refused run keeps an empty install dir that was already there, also
     /// when a missing part before `..` hides it from the first lookup.
     #[test]
