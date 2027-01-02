@@ -35,11 +35,10 @@ load() {
   local rel line
   rel=$(gh api "$api") || return 1
   line=$(jq -r '
-    if (.tag_name | type) == "string" and (.tag_name | test("^\\S+$"))
-        and (.draft | type) == "boolean" and (.prerelease | type) == "boolean"
-    then "\(.tag_name) \(.draft) \(.prerelease)" else error("malformed release") end' <<<"$rel") || return 1
+    if (.tag_name | type) == "string" and (.draft | type) == "boolean" and (.prerelease | type) == "boolean"
+    then "\(.draft) \(.prerelease) \(.tag_name)" else error("malformed release") end' <<<"$rel") || return 1
   [ -n "$line" ] || return 1 # an empty reply
-  read -r rtag rdraft rpre <<<"$line"
+  read -r rdraft rpre rtag <<<"$line"
 }
 
 # Exits unless the release is the published pre-release for TAG.

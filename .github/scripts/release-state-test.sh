@@ -423,6 +423,19 @@ promote {"draft":null,"prerelease":true}
 promote empty
 CASES
 
+# A valid reply for another tag is a mismatch, even if that tag has an odd space.
+for cmd in cleanup withdraw promote; do
+  for other in v0.26.1 $'v1\302\240test'; do
+    case_dir "mismatch-$cmd-$other"
+    if [ "$cmd" = cleanup ]; then release 7 "$other" true true; else release 7 "$other" false true; fi
+    stable v0.26.1
+    run $cmd 7 v0.26.2
+    check "exits 1" [ "$status" = 1 ]
+    check "no change" unchanged
+    check "names both tags" says "release 7 is $other, not v0.26.2"
+  done
+done
+
 # promote must not skip a list entry it can't read: it may be a newer release.
 n=0
 old='{"tag_name":"v0.26.1","draft":false,"prerelease":false}'
