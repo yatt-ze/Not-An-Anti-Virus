@@ -35,7 +35,7 @@ WORK=
 TMP_BIN=
 TMP_RECEIPT=
 MADE_DIR=
-MADE_TOP=
+MADE_ROOT=
 PREV_VERSION=
 PREV_PATH_EDIT=
 PATH_EDIT=
@@ -104,15 +104,33 @@ cleanup() {
     [ -z "$MADE_DIR" ] || drop_made_dirs
 }
 
-# Removes $MADE_DIR and its parents up to $MADE_TOP, each only if empty. One
+# Creates install dir $1 if missing, and has cleanup remove what it made.
+make_dir() {
+    [ ! -d "$1" ] || return 0
+    # A path with a `..` is not cleaned up: past it, mkdir can end at a
+    # directory that was already there.
+    case $1/ in
+        */../*) ;;
+        *)
+            _up=$(dirname "$1")
+            while [ ! -e "$_up" ]; do _up=$(dirname "$_up"); done
+            # By its real path, so a symlink changed later can't redirect cleanup.
+            if phys_dir "$_up"; then
+                check_path_chars "install path" "$PHYS"
+                MADE_ROOT=$PHYS
+                MADE_DIR=$PHYS/${1#"$_up"}
+            fi
+            ;;
+    esac
+    mkdir -p "$1" || die "cannot create $1" "Choose another NAV_INSTALL_DIR."
+}
+
+# Removes $MADE_DIR and its parents below $MADE_ROOT, each only if empty. One
 # that can't be removed doesn't end it: mkdir may have made only the parents.
 drop_made_dirs() {
     _made=$MADE_DIR
-    while :; do
+    while [ "$_made" != "$MADE_ROOT" ] && [ "$_made" != / ]; do
         rmdir "$_made" 2>/dev/null || :
-        case $_made in
-            "$MADE_TOP" | /) return 0 ;;
-        esac
         _made=$(dirname "$_made") || return 0
     done
 }
@@ -765,19 +783,7 @@ main() {
     trap 'exit 129' HUP
     # A deleted install dir is created now, so its receipt can be matched by
     # the real path; a run that then fails removes it again.
-    if [ ! -d "$dir" ] && [ -f "$RECEIPT" ]; then
-        # A path with a `..` is not cleaned up: past it, mkdir can end at a
-        # directory that was already there.
-        case $dir/ in
-            */../*) ;;
-            *)
-                MADE_TOP=$dir
-                while _up=$(dirname "$MADE_TOP") && [ ! -e "$_up" ]; do MADE_TOP=$_up; done
-                MADE_DIR=$dir
-                ;;
-        esac
-        mkdir -p "$dir" || die "cannot create $dir" "Choose another NAV_INSTALL_DIR."
-    fi
+    [ ! -f "$RECEIPT" ] || make_dir "$dir"
     checked=
     if [ -d "$dir" ]; then
         canon=$(cd "$dir" && pwd -P) || die "cannot enter $dir" "Check its permissions."
@@ -818,7 +824,9 @@ main() {
     extract_and_check "$version" "$asset"
     [ -z "$EXIST_NOTE" ] || note "$EXIST_NOTE"
 
-    mkdir -p "$dir" || die "cannot create $dir" "Choose another NAV_INSTALL_DIR."
+    # Already checked: if it's gone now, something else moved it.
+    [ -z "$checked" ] || [ -d "$dir" ] || die "$dir changed while installing" "Nothing was installed. Run the script again."
+    make_dir "$dir"
     canon=$(cd "$dir" && pwd -P) || die "cannot enter $dir" "Check its permissions."
     check_path_chars "install path" "$canon"
     dest=$canon/navctl
